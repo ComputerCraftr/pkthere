@@ -814,13 +814,19 @@ fn assert_certified_peer_reserve_ready(flows: &[serde_json::Value]) {
     for flow in flows {
         let target = flow["icmp_ready_session_target"]
             .as_u64()
-            .expect("peer-backed ready-session target");
+            .unwrap_or_else(|| {
+                panic!("peer-backed ready-session target missing from flow: {flow}")
+            });
         let ready = flow["icmp_transmit_ready_session_count"]
             .as_u64()
-            .expect("peer-backed transmit-ready count");
+            .unwrap_or_else(|| {
+                panic!("peer-backed transmit-ready count missing from flow: {flow}")
+            });
         let publications = flow["icmp_ready_session_publications"]
             .as_u64()
-            .expect("peer-backed ready-session publications");
+            .unwrap_or_else(|| {
+                panic!("peer-backed ready-session publications missing from flow: {flow}")
+            });
         assert_eq!(
             target,
             peer_reserve_plan().default_ready_session_target() as u64,
