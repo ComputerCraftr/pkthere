@@ -978,6 +978,7 @@ impl BoundReadyAckPublicationV1<'_, '_> {
 }
 
 impl Drop for BoundReadyAckPublicationV1<'_, '_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-ready-ack-publication|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]

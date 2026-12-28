@@ -20,6 +20,7 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 #[test]
+#[doc = "pkthere-allocation-supplement|skip-rejected-active-reserve-v1"]
 fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
     let state = FlowRuntimeStateV1::with_ready_session_target(2);
     let rejected = activate_fresh_upstream_session(&state);
@@ -310,6 +311,7 @@ fn failed_first_session_send_retries_with_fresh_sequences_and_one_payload_owner(
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|deferred-first-payload-retry-v1"]
 fn reset_during_first_payload_retry_defers_recovery_until_ownership_returns() {
     let state = FlowRuntimeStateV1::new();
     activate_upstream_session(&state, 45);

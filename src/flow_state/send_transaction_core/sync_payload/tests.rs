@@ -79,6 +79,7 @@ fn controlled_failed_recovery_backend(
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-supplement|deferred-recovery-packet-return-v1"]
 fn controlled_deferred_recovery_returns_exact_packet_without_allocating() {
     let mut lanes = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).unwrap();
     let mut worker = lanes.take_worker(0).unwrap();
@@ -112,6 +113,7 @@ fn controlled_deferred_recovery_returns_exact_packet_without_allocating() {
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-supplement|reset-recovery-packet-retirement-v1"]
 fn controlled_reset_before_deferred_recovery_retires_exact_packet() {
     let mut lanes = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).unwrap();
     let mut worker = lanes.take_worker(0).unwrap();

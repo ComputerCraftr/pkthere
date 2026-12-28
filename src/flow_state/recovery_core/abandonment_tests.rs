@@ -1,5 +1,6 @@
 use super::{
     BoundRecoveryCustodySlotV1, RecoveryInitialSendCompletionV1, RecoveryPayloadCustodyV1,
+    RecoveryPhysicalPayloadV1,
 };
 use crate::allocation_test_support::count_allocations;
 use crate::flow_state::FlowOwnershipIdV1;
@@ -36,10 +37,15 @@ fn shutdown_evidence() -> RecoveryShutdownEvidenceV1 {
 #[doc = "pkthere-evidence|recovery-payload-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native|net::flow_state::recovery_core::abandonment_tests::armed_recovery_custody_drop_is_allocation_free_and_retains_the_physical_payload"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-recovery-core-recoveryphysicalpayload-drop|drop"]
 fn armed_recovery_custody_drop_is_allocation_free_and_retains_the_physical_payload() {
-    assert_ne!(
-        std::mem::size_of::<super::RecoveryPhysicalPayloadV1<Arc<()>>>(),
-        0
-    );
+    // First measure the armed physical owner itself, then the complete
+    // custody path. A wrapper drop alone cannot prove which field ran.
+    let anchor = Arc::new(());
+    let payload: RecoveryPhysicalPayloadV1<Arc<()>> =
+        RecoveryPhysicalPayloadV1::bind(Arc::clone(&anchor));
+    let ((), physical_allocations) = count_allocations(|| drop(payload));
+    assert_eq!(physical_allocations, 0);
+    assert_eq!(Arc::strong_count(&anchor), 2);
+
     let physical = Arc::new(());
     let owner = awaiting_payload(Arc::clone(&physical));
     assert_eq!(Arc::strong_count(&physical), 2);

@@ -1,8 +1,8 @@
 //! Actual observed ACK requests enter the production preparation operation.
 //! Fault injection below changes only the proposed owner/key, not its core.
 use super::{
-    PendingReadySessionAckV1, SequenceControlCoreV1, TxHandshakeAckPublicationV1,
-    UpstreamHandshakeCommitRequestV1,
+    BoundReadyAckPublicationV1, PendingReadySessionAckV1, SequenceControlCoreV1,
+    TxHandshakeAckPublicationV1, UpstreamHandshakeCommitRequestV1, WorkerSequenceCapabilitySetV1,
 };
 use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::app_runtime::SequenceControlWorkspaceDimensionV1;
@@ -367,14 +367,36 @@ fn foreign_ready_core_rejection_releases_original_flow_writer() {
 }
 
 #[test]
-#[doc = "pkthere-allocation-supplement|ready-publication-test-drop-v1"]
+#[doc = "pkthere-allocation-evidence|allocation-drop-ready-ack-publication|drop"]
 fn abandoned_ready_publication_retains_writer_and_pending_candidate() {
     let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
     let mut core = ready_core(&flow);
     let receipt = actual_pending_ready(&flow, &mut core);
-    let bound = core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow());
-    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(bound)));
-    assert_eq!((allocations, frees), (0, 0));
+    let bound: BoundReadyAckPublicationV1<'_, '_> =
+        core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow());
+    let (((), frees), allocations) = count_allocations(|| count_deallocations(|| drop(bound)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
     assert!(flow.try_reserve_client_flow().is_err());
     assert_eq!((ready_count(&flow), active_control_count(&core)), (0, 1));
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-staged-worker-sequence-set|drop"]
+fn abandoned_worker_sequence_set_retains_both_directional_capabilities() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let core = ready_core(&flow);
+    let [client, upstream] = core.worker_capability_pair(0).unwrap();
+    let incoming = WorkerSequenceCapabilitySetV1::new(core.worker_capabilities().unwrap());
+    let client_refs = client.physical_owner_strong_count_for_test();
+    let upstream_refs = upstream.physical_owner_strong_count_for_test();
+    let ((), allocations) = count_allocations(|| drop(incoming));
+    assert_eq!(allocations, 0);
+    assert_eq!(client.physical_owner_strong_count_for_test(), client_refs);
+    assert_eq!(
+        upstream.physical_owner_strong_count_for_test(),
+        upstream_refs
+    );
+    client.retire_control_plane();
+    upstream.retire_control_plane();
 }

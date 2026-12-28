@@ -14,7 +14,6 @@ fn identity() -> WorkerPublicationGenerationIdentityV1 {
 }
 
 #[test]
-#[doc = "pkthere-allocation-supplement|test-only-publication-activation-abandonment-v1"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-publication-drainedworkerpublicationworkspace-drop|drop"]
 fn activation_and_drained_workspace_abandonment_are_allocation_free_and_retain_exact_owners() {
     let anchor = std::sync::Arc::new(());

@@ -131,6 +131,7 @@ fn bound_reply_payload_normal_terminal_is_allocation_free_and_exact() {
 
 #[test]
 #[cfg(not(loom))]
+#[doc = "pkthere-allocation-supplement|rejected-recovery-reply-retention-v1"]
 fn controlled_rejected_recovery_completion_keeps_retryable_reply_owner() {
     let _test_lock = ABANDONMENT_TEST_LOCK_V1.lock().unwrap();
     super::reset_reply_payload_abandonments_v1();

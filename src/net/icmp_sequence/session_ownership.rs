@@ -120,6 +120,7 @@ impl WorkerSequenceCapabilitySetV1 {
 }
 
 impl Drop for WorkerSequenceCapabilitySetV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-staged-worker-sequence-set|drop"]
     fn drop(&mut self) {
         if self.capabilities.is_some() {
             #[cfg(not(test))]
