@@ -95,6 +95,9 @@ libc = "0.2.192"
 nix = { version = "0.32.0", features = ["user"] }
 signal-hook = "0.4.7"
 
+[target.'cfg(target_os = "freebsd")'.dependencies]
+nix = { version = "0.32.0", features = ["feature"] }
+
 [target.'cfg(windows)'.dependencies]
 ctrlc = { version = "3.5.4", features = ["termination"] }
 windows-sys = { version = "0.101.0", features = [

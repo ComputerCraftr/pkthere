@@ -136,7 +136,20 @@ fn verify_target_identity(uid: Uid, gid: Gid) -> io::Result<()> {
             io::Error::last_os_error()
         )));
     }
-    if group_count != 0 {
+    #[cfg(target_os = "freebsd")]
+    let groups_cleared = {
+        let kernel = nix::sys::utsname::uname().map_err(io::Error::from)?;
+        let release = kernel
+            .release()
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid FreeBSD release"))?;
+        let groups = unistd::getgroups().map_err(io::Error::from)?;
+        usize::try_from(group_count) == Ok(groups.len())
+            && freebsd_groups_cleared(release, gid, &groups)
+    };
+    #[cfg(not(target_os = "freebsd"))]
+    let groups_cleared = group_count == 0;
+    if !groups_cleared {
         return Err(io::Error::other(
             "supplementary groups remain after privilege drop",
         ));
@@ -208,3 +221,36 @@ fn verify_root_cannot_be_regained() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+// FreeBSD getgroups(2) included the effective GID in slot zero before
+// 15.0. Only that exact slot is permitted on the legacy ABI.
+#[cfg(any(target_os = "freebsd", test))]
+fn freebsd_groups_cleared(release: &str, effective: Gid, groups: &[Gid]) -> bool {
+    match release
+        .split_once('.')
+        .and_then(|(major, _)| major.parse::<u32>().ok())
+    {
+        Some(1..=14) => groups == [effective],
+        Some(15..) => groups.is_empty(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gid, freebsd_groups_cleared};
+
+    #[test]
+    fn freebsd_group_verification_excludes_every_supplementary_identity() {
+        let gid = Gid::from_raw(1001);
+        let extra = Gid::from_raw(1002);
+        assert!(freebsd_groups_cleared("14.4-RELEASE", gid, &[gid]));
+        assert!(freebsd_groups_cleared("15.1-RELEASE", gid, &[]));
+        assert!(!freebsd_groups_cleared("14.4", gid, &[]));
+        assert!(!freebsd_groups_cleared("14.4", gid, &[extra]));
+        assert!(!freebsd_groups_cleared("14.4", gid, &[gid, extra]));
+        assert!(!freebsd_groups_cleared("14.4", gid, &[gid, gid]));
+        assert!(!freebsd_groups_cleared("15.1", gid, &[gid]));
+        assert!(!freebsd_groups_cleared("unknown", gid, &[]));
+    }
+}
