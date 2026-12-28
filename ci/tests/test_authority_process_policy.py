@@ -425,7 +425,61 @@ def test_authority_audit_accepts_an_external_target_directory(
 
 def test_freebsd_authority_audit_does_not_duplicate_release_stress(
     noncandidate_runner_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    native = CargoTestSelection(
+        evidence_id="fixture-native",
+        package="pkthere",
+        target_flag="--bin",
+        target_name="pkthere",
+        test_name="fixture::native",
+        staged_executable="fixture-native",
+        required_platforms=frozenset({"freebsd"}),
+        ignored=False,
+        evidence_class="production-core",
+        ci_phase="authority",
+    )
+    loom = replace(
+        native,
+        evidence_id="fixture-loom",
+        test_name="fixture::loom",
+        scheduler=TestScheduler.LOOM,
+    )
+    stress = replace(
+        native,
+        evidence_id="fixture-stress",
+        test_name="fixture::stress",
+        target_flag="--test",
+        target_name="stress",
+        staged_executable="stress-test",
+        ci_phase="stress",
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.positive_authority_tests",
+        lambda: (native, loom),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.negative_authority_smoke_tests",
+        lambda: (),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.native_authority_stress_tests",
+        lambda: (stress,),
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.authority_tests_for_platform",
+        lambda _platform, scheduler: (
+            ((native,) if scheduler is TestScheduler.NATIVE else (loom,)),
+            (),
+        ),
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.test_manifest.evidence_contracts",
+        lambda: {
+            item.evidence_id: EvidenceContract("fixture-invariant", item.evidence_class)
+            for item in (native, loom)
+        },
+    )
     mocked_runner = Mock(spec=CommandRunner)
     with tempfile.TemporaryDirectory() as temporary:
         app_executable = str(Path(temporary) / "pkthere-authority-audit-app")
@@ -440,9 +494,10 @@ def test_freebsd_authority_audit_does_not_duplicate_release_stress(
             platform=NativePlatform.FREEBSD,
         )
         runner.authority_audit()
-    selection = native_authority_stress_tests()[0]
     observed = {tuple(call.args[0]) for call in mocked_runner.run.call_args_list}
-    assert selection.executable_arguments(stress_executable) not in observed
+    assert native.executable_arguments(test_executable) in observed
+    assert loom.executable_arguments(test_executable) in observed
+    assert stress.executable_arguments(stress_executable) not in observed
 
 
 def renamed_stress_selections() -> tuple[CargoTestSelection, ...]:
