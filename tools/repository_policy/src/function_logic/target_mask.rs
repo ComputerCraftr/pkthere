@@ -326,6 +326,11 @@ fn name_value_target_truth(value: &syn::MetaNameValue) -> (TargetMask, TargetMas
         (Some(key), value) if key == "target_os" && value == "freebsd" => {
             exact_target_truth(TARGET_FREEBSD)
         }
+        // The scheduling universe is the four standard GitHub/FreeBSD target
+        // domains above. Among those targets only macOS has Apple as vendor.
+        (Some(key), value) if key == "target_vendor" && value == "apple" => {
+            exact_target_truth(TARGET_MACOS)
+        }
         (Some(key), value) if key == "target_family" && value == "unix" => {
             exact_target_truth(TARGET_LINUX | TARGET_MACOS | TARGET_FREEBSD)
         }
@@ -342,8 +347,8 @@ fn name_value_target_truth(value: &syn::MetaNameValue) -> (TargetMask, TargetMas
 #[cfg(test)]
 mod tests {
     use super::{
-        TARGET_LINUX, TARGET_MACOS, TargetMask, cfg_target_domain, loom_condition_requirements,
-        meta_target_truth,
+        TARGET_FREEBSD, TARGET_LINUX, TARGET_MACOS, TARGET_WINDOWS, TargetMask, cfg_target_domain,
+        loom_condition_requirements, meta_target_truth,
     };
 
     #[test]
@@ -370,6 +375,36 @@ mod tests {
         assert_eq!(mask("any()"), TargetMask::from_bits(0));
         assert_eq!(mask("not(any())"), TargetMask::all());
         assert_eq!(mask("not(all())"), TargetMask::from_bits(0));
+    }
+
+    #[test]
+    fn apple_vendor_and_nested_evidence_module_preserve_exact_host_domains() {
+        let parse = |condition| meta_target_truth(&syn::parse_str(condition).unwrap());
+        let apple = TargetMask::from_bits(TARGET_MACOS);
+        let non_apple = TargetMask::from_bits(TARGET_LINUX | TARGET_WINDOWS | TARGET_FREEBSD);
+        assert_eq!(parse("target_vendor = \"apple\""), (apple, non_apple));
+        assert_eq!(parse("not(target_vendor = \"apple\")"), (non_apple, apple));
+        assert_eq!(
+            parse("target_vendor = \"unrecognized\""),
+            (TargetMask::all(), TargetMask::all())
+        );
+        let syntax = syn::parse_file(
+            "#[cfg(all(test, any(windows, target_vendor = \"apple\")))] mod renamed { #[test] fn deep_v91() {} }",
+        ).unwrap();
+        let records = crate::function_logic::collect_function_records("fixture.rs", &syntax, false);
+        let record = records
+            .iter()
+            .find(|record| record.name == "deep_v91")
+            .expect("nested test");
+        assert_eq!(
+            record.target_mask,
+            TargetMask::from_bits(TARGET_WINDOWS | TARGET_MACOS)
+        );
+        assert!(
+            !record
+                .target_mask
+                .overlaps(TargetMask::from_bits(TARGET_LINUX | TARGET_FREEBSD))
+        );
     }
 
     #[test]
