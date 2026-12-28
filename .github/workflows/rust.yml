@@ -433,6 +433,8 @@ jobs:
             docker-artifacts/*.log
             docker-artifacts/portable-artifact-evidence.json
             .artifacts/alpine/*-image-candidate-binding.json
+            .artifacts/alpine/reality-services.out
+            .artifacts/alpine/reality-services.err
             .artifacts/alpine/reality/runtime/single-owner-icmp-timing.*.log
             .artifacts/alpine/reality/runtime/release-pressure-*.json
             .artifacts/alpine/reality/runtime/lossy-ordinal-zero-smoke.json
