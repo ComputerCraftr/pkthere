@@ -14,6 +14,7 @@ from ci.pkthere_ci.candidate_plan import (
     LocalExecutionOperation,
     candidate_execution_is_claimed,
     candidate_plan_path,
+    candidate_plan_phase,
     execution_owner_platforms,
     load_catalog,
     local_execution_operations,
@@ -1158,24 +1159,25 @@ class TestRunner(RealityRunnerMixin):
             "socket_reality",
             "--no-run",
         )
-        candidate_claimed = self._begin_behavioral_phase(
-            "platform-native",
-            (
-                ("cargo", *app_arguments),
-                workspace_compile,
-                doc_command,
-                socket_reality_compile,
-            ),
-        )
-        succeeded = False
-        try:
-            self._platform_ci_bound(
-                app_bin=app_bin,
-                privileged_app_bin=privileged_app_bin,
+        with candidate_plan_phase(ROOT):
+            candidate_claimed = self._begin_behavioral_phase(
+                "platform-native",
+                (
+                    ("cargo", *app_arguments),
+                    workspace_compile,
+                    doc_command,
+                    socket_reality_compile,
+                ),
             )
-            succeeded = True
-        finally:
-            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+            succeeded = False
+            try:
+                self._platform_ci_bound(
+                    app_bin=app_bin,
+                    privileged_app_bin=privileged_app_bin,
+                )
+                succeeded = True
+            finally:
+                self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def _platform_ci_bound(
         self,

@@ -2021,6 +2021,7 @@ def test_platform_ci_runs_every_phase_before_reporting_failures(
             raise subprocess.CalledProcessError(101, ("raw-reality",))
 
         with (
+            patch("ci.pkthere_ci.runner.candidate_plan_phase", lambda _: nullcontext()),
             patch.object(runner, "_configure_freebsd_privilege_drop"),
             patch.object(
                 runner,

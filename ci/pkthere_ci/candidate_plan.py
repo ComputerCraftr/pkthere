@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -163,9 +165,47 @@ def _repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+_phase_plan: ContextVar[tuple[Path, Path, bytes] | None] = ContextVar(
+    "pkthere_phase_plan", default=None
+)
+
+
+@contextmanager
+def candidate_plan_phase(repository: Path) -> Iterator[None]:
+    """Reuse one mutable-checkout plan only within a recaptured phase."""
+    if candidate_execution_is_claimed():
+        yield
+        return
+    if _phase_plan.get() is not None:
+        raise RuntimeError("candidate plan phases cannot overlap")
+    repository = repository.resolve()
+    path = candidate_plan_path(repository).resolve()
+    original = path.read_bytes()
+    token = _phase_plan.set((repository, path, original))
+    try:
+        yield
+    finally:
+        _phase_plan.reset(token)
+        if os.environ.get("PKTHERE_CANDIDATE_PLAN") is not None:
+            raise RuntimeError("candidate plan mode changed during phase")
+        if path.read_bytes() != original:
+            raise RuntimeError("candidate plan changed during phase")
+        final = candidate_plan_path(repository).resolve()
+        if final != path or final.read_bytes() != original:
+            raise RuntimeError("candidate tree changed during phase")
+
+
 def candidate_plan_path(root: Path | None = None) -> Path:
     repository = _repository_root() if root is None else root.resolve()
     configured = os.environ.get("PKTHERE_CANDIDATE_PLAN")
+    active = _phase_plan.get()
+    if active is not None:
+        scoped_repository, path, original = active
+        if configured is not None or repository != scoped_repository:
+            raise RuntimeError("candidate plan phase identity changed")
+        if path.read_bytes() != original:
+            raise RuntimeError("candidate plan changed during phase")
+        return path
     if configured is None:
         generated, failure = _generated_candidate_plan_result(repository)
         if generated is None:

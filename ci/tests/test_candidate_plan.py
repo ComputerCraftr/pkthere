@@ -20,6 +20,7 @@ from ci.pkthere_ci.candidate_plan import (
     candidate_execution_is_claimed,
     candidate_phase_target,
     candidate_plan_path,
+    candidate_plan_phase,
     candidate_shared_cache_root,
     current_plan,
     evidence_records,
@@ -195,6 +196,83 @@ def test_mutable_plan_query_observes_a_new_tree_in_the_same_process(
 
     assert current_plan(tmp_path)["candidate_tree"] == "sha1-first"
     assert current_plan(tmp_path)["candidate_tree"] == "sha1-second"
+
+
+def test_mutable_phase_reuses_plan_only_between_exact_recaptures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = tmp_path / "sha1-tree/candidate-plan.json"
+    plan.parent.mkdir()
+    plan.write_text("stable", encoding="utf-8")
+    captures: list[Path] = []
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+
+    def capture(root: Path) -> tuple[Path, str]:
+        captures.append(root)
+        return plan, ""
+
+    monkeypatch.setattr(
+        candidate_plan_module, "_generated_candidate_plan_result", capture
+    )
+    with candidate_plan_phase(tmp_path):
+        for _ in range(12):
+            assert candidate_plan_path(tmp_path) == plan
+        assert captures == [tmp_path.resolve()]
+    assert captures == [tmp_path.resolve(), tmp_path.resolve()]
+    assert candidate_plan_path(tmp_path) == plan
+    assert len(captures) == 3
+
+
+@pytest.mark.parametrize("defect", ["plan", "tree", "mode"])
+def test_mutable_phase_rejects_changed_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    first = tmp_path / "first/candidate-plan.json"
+    second = tmp_path / "second/candidate-plan.json"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    calls = 0
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+
+    def capture(_root: Path) -> tuple[Path, str]:
+        nonlocal calls
+        calls += 1
+        return (second if defect == "tree" and calls > 1 else first), ""
+
+    monkeypatch.setattr(
+        candidate_plan_module, "_generated_candidate_plan_result", capture
+    )
+    with (
+        pytest.raises(RuntimeError, match="candidate (plan|tree).*(changed|mode)"),
+        candidate_plan_phase(tmp_path),
+    ):
+        if defect == "plan":
+            first.write_text("tampered", encoding="utf-8")
+        elif defect == "mode":
+            monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(first))
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+    assert candidate_plan_path(tmp_path) in (first, second)
+
+
+def test_mutable_phase_rejects_changed_plan_during_a_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = tmp_path / "candidate-plan.json"
+    plan.write_text("original", encoding="utf-8")
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+    monkeypatch.setattr(
+        candidate_plan_module,
+        "_generated_candidate_plan_result",
+        lambda _repository: (plan, ""),
+    )
+    with (
+        pytest.raises(RuntimeError, match="candidate plan changed during phase"),
+        candidate_plan_phase(tmp_path),
+    ):
+        plan.write_text("changed", encoding="utf-8")
+        candidate_plan_path(tmp_path)
 
 
 @pytest.mark.parametrize("phase", ("", "platform_native", "../authority"))
