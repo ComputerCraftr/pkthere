@@ -69,21 +69,35 @@ def cargo_executables(
             f"{' '.join(command)} emitted invalid Cargo JSON: {error}"
         ) from error
     if evidence_prefix is not None:
-        artifacts = [message for message in messages if message.get("reason") == "compiler-artifact"]
+        artifacts = [
+            message
+            for message in messages
+            if message.get("reason") == "compiler-artifact"
+        ]
         evidence_prefix.with_suffix(".build.json").write_text(
-            json.dumps({
-                "kind": "compilation-telemetry",
-                "behavioral_credit": False,
-                "command": command,
-                "duration_seconds": completed.duration_seconds,
-                "exit_code": completed.returncode,
-                "compiler_artifacts": len(artifacts),
-                "fresh_artifacts": sum(message.get("fresh") is True for message in artifacts),
-                "rebuilt_artifacts": sum(message.get("fresh") is False for message in artifacts),
-                "unknown_freshness": sum(
-                    not isinstance(message.get("fresh"), bool) for message in artifacts
-                ),
-            }, indent=2, sort_keys=True) + "\n",
+            json.dumps(
+                {
+                    "kind": "compilation-telemetry",
+                    "behavioral_credit": False,
+                    "command": command,
+                    "duration_seconds": completed.duration_seconds,
+                    "exit_code": completed.returncode,
+                    "compiler_artifacts": len(artifacts),
+                    "fresh_artifacts": sum(
+                        message.get("fresh") is True for message in artifacts
+                    ),
+                    "rebuilt_artifacts": sum(
+                        message.get("fresh") is False for message in artifacts
+                    ),
+                    "unknown_freshness": sum(
+                        not isinstance(message.get("fresh"), bool)
+                        for message in artifacts
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
             encoding="utf-8",
         )
     if completed.returncode != 0:
@@ -92,7 +106,9 @@ def cargo_executables(
         raise RuntimeError(
             f"{' '.join(command)} exited with status {completed.returncode}"
         )
-    terminals = [message for message in messages if message.get("reason") == "build-finished"]
+    terminals = [
+        message for message in messages if message.get("reason") == "build-finished"
+    ]
     if len(terminals) != 1 or terminals[0].get("success") is not True:
         raise RuntimeError("Cargo output lacks exactly one successful build terminal")
 
@@ -107,12 +123,16 @@ def cargo_executables(
         name = target.get("name")
         if isinstance(name, str) and name in target_names:
             if name in found:
-                raise RuntimeError(f"Cargo emitted duplicate requested executable: {name}")
+                raise RuntimeError(
+                    f"Cargo emitted duplicate requested executable: {name}"
+                )
             executable_path = Path(executable)
             if container_target_dir is not None:
                 container_path = PurePosixPath(executable)
                 if not container_path.is_absolute() or ".." in container_path.parts:
-                    raise RuntimeError(f"Cargo emitted an invalid container executable path for {name}")
+                    raise RuntimeError(
+                        f"Cargo emitted an invalid container executable path for {name}"
+                    )
                 try:
                     relative = container_path.relative_to("/target")
                 except ValueError as error:
@@ -121,7 +141,9 @@ def cargo_executables(
                     ) from error
                 executable_path = container_target_dir / relative
             elif not executable_path.is_absolute() or ".." in executable_path.parts:
-                raise RuntimeError(f"Cargo emitted an invalid executable path for {name}")
+                raise RuntimeError(
+                    f"Cargo emitted an invalid executable path for {name}"
+                )
             found[name] = executable_path
 
     missing = target_names.difference(found)

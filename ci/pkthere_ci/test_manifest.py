@@ -27,17 +27,25 @@ RAW_ICMP_TEST_ENVIRONMENT = MappingProxyType({"PKTHERE_ALLOW_RAW_ICMP": "1"})
 
 
 def evidence_contracts() -> Mapping[str, EvidenceContract]:
-    return MappingProxyType({**authority_evidence_contracts(), **release_evidence_contracts()})
+    return MappingProxyType(
+        {**authority_evidence_contracts(), **release_evidence_contracts()}
+    )
 
 
 def privileged_icmp_tests() -> tuple[CargoTestSelection, ...]:
     return (
-        *(selection for selection in selections_by_executable("icmp-integration-test")
-          if selection.evidence_class == "platform-reality"
-          and selection.ci_phase == "platform-reality-native"),
+        *(
+            selection
+            for selection in selections_by_executable("icmp-integration-test")
+            if selection.evidence_class == "platform-reality"
+            and selection.ci_phase == "platform-reality-native"
+        ),
         *selections_by_executable("pkthere-test-support-test"),
-        *(selection for selection in release_evidence_tests()
-          if selection.execution_isolation is ExecutionIsolation.NATIVE_RAW),
+        *(
+            selection
+            for selection in release_evidence_tests()
+            if selection.execution_isolation is ExecutionIsolation.NATIVE_RAW
+        ),
     )
 
 
@@ -46,8 +54,11 @@ def raw_socket_reality_test() -> CargoTestSelection:
 
 
 def unprivileged_socket_reality_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in selections_by_executable("socket-reality-test")
-                 if selection.evidence_id != "raw-socket-reality")
+    return tuple(
+        selection
+        for selection in selections_by_executable("socket-reality-test")
+        if selection.evidence_id != "raw-socket-reality"
+    )
 
 
 def runtime_capability_probe_tests() -> tuple[CargoTestSelection, ...]:
@@ -75,19 +86,28 @@ def runtime_capability_probe_tests() -> tuple[CargoTestSelection, ...]:
 
 
 def capability_owned_semantic_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in release_evidence_tests()
-                 if selection.evidence_class == "capability-semantic"
-                 and selection.execution_isolation is not ExecutionIsolation.NATIVE_RAW)
+    return tuple(
+        selection
+        for selection in release_evidence_tests()
+        if selection.evidence_class == "capability-semantic"
+        and selection.execution_isolation is not ExecutionIsolation.NATIVE_RAW
+    )
 
 
 def alpine_concurrency_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in release_evidence_tests()
-                 if selection.execution_isolation is ExecutionIsolation.ALPINE_MUSL)
+    return tuple(
+        selection
+        for selection in release_evidence_tests()
+        if selection.execution_isolation is ExecutionIsolation.ALPINE_MUSL
+    )
 
 
 def native_authority_stress_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in selections_by_executable("stress-test")
-                 if selection not in alpine_concurrency_tests())
+    return tuple(
+        selection
+        for selection in selections_by_executable("stress-test")
+        if selection not in alpine_concurrency_tests()
+    )
 
 
 def core_authority_tests() -> tuple[CargoTestSelection, ...]:
@@ -99,13 +119,19 @@ def positive_authority_tests() -> tuple[CargoTestSelection, ...]:
 
 
 def native_authority_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in positive_authority_tests()
-                 if selection.scheduler is TestScheduler.NATIVE)
+    return tuple(
+        selection
+        for selection in positive_authority_tests()
+        if selection.scheduler is TestScheduler.NATIVE
+    )
 
 
 def loom_authority_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in positive_authority_tests()
-                 if selection.scheduler is TestScheduler.LOOM)
+    return tuple(
+        selection
+        for selection in positive_authority_tests()
+        if selection.scheduler is TestScheduler.LOOM
+    )
 
 
 def structural_authority_tests() -> tuple[CargoTestSelection, ...]:
@@ -114,11 +140,16 @@ def structural_authority_tests() -> tuple[CargoTestSelection, ...]:
 
 def all_release_test_selections() -> tuple[CargoTestSelection, ...]:
     return (
-        *positive_authority_tests(), *negative_authority_smoke_tests(),
-        *structural_authority_tests(), *privileged_icmp_tests(),
-        *unprivileged_socket_reality_tests(), *runtime_capability_probe_tests(),
+        *positive_authority_tests(),
+        *negative_authority_smoke_tests(),
+        *structural_authority_tests(),
+        *privileged_icmp_tests(),
+        *unprivileged_socket_reality_tests(),
+        *runtime_capability_probe_tests(),
         *capability_owned_semantic_tests(),
-        raw_socket_reality_test(), *alpine_concurrency_tests(), *native_authority_stress_tests(),
+        raw_socket_reality_test(),
+        *alpine_concurrency_tests(),
+        *native_authority_stress_tests(),
     )
 
 

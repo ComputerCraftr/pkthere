@@ -20,24 +20,35 @@ from ci.pkthere_ci.cargo import (
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 
 
-def test_build_telemetry_uses_cargo_freshness_not_candidate_cache_labels(tmp_path: Path) -> None:
+def test_build_telemetry_uses_cargo_freshness_not_candidate_cache_labels(
+    tmp_path: Path,
+) -> None:
     executable = tmp_path / "renamed-target"
     messages = [
         {"reason": "compiler-artifact", "fresh": True},
         {"reason": "compiler-artifact", "fresh": False},
-        {"reason": "compiler-artifact", "target": {"name": "renamed-target"},
-         "executable": str(executable)},
+        {
+            "reason": "compiler-artifact",
+            "target": {"name": "renamed-target"},
+            "executable": str(executable),
+        },
         {"reason": "build-finished", "success": True},
     ]
     runner = Mock(spec=CommandRunner)
     runner.run.return_value = CommandResult(
-        argv=("cargo", "build"), returncode=0,
-        stdout="\n".join(map(json.dumps, messages)), stderr="", duration_seconds=12.25,
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="\n".join(map(json.dumps, messages)),
+        stderr="",
+        duration_seconds=12.25,
     )
     prefix = tmp_path / "one-owner"
     assert cargo_executables(
-        ["build", "--locked"], {"renamed-target"}, root=tmp_path,
-        runner=runner, evidence_prefix=prefix,
+        ["build", "--locked"],
+        {"renamed-target"},
+        root=tmp_path,
+        runner=runner,
+        evidence_prefix=prefix,
     ) == {"renamed-target": executable}
     report = json.loads(prefix.with_suffix(".build.json").read_text())
     assert report["duration_seconds"] == 12.25
@@ -147,12 +158,22 @@ def test_cross_container_artifact_path_maps_to_host_target_mount() -> None:
     )
 
 
-@pytest.mark.parametrize("case", (
-    "missing-terminal", "duplicate-terminal", "failed-terminal", "numeric-terminal",
-    "duplicate-artifact", "relative-path", "parent-path", "outside-container-mount",
-))
+@pytest.mark.parametrize(
+    "case",
+    (
+        "missing-terminal",
+        "duplicate-terminal",
+        "failed-terminal",
+        "numeric-terminal",
+        "duplicate-artifact",
+        "relative-path",
+        "parent-path",
+        "outside-container-mount",
+    ),
+)
 def test_ambiguous_or_incomplete_cargo_artifacts_are_rejected(
-    tmp_path: Path, case: str,
+    tmp_path: Path,
+    case: str,
 ) -> None:
     executable = {
         "relative-path": "target/renamed",
@@ -160,7 +181,8 @@ def test_ambiguous_or_incomplete_cargo_artifacts_are_rejected(
         "outside-container-mount": "/host/target/renamed",
     }.get(case, "/target/debug/renamed")
     artifact: dict[str, object] = {
-        "reason": "compiler-artifact", "target": {"name": "renamed"},
+        "reason": "compiler-artifact",
+        "target": {"name": "renamed"},
         "executable": executable,
     }
     terminal: dict[str, object] = {"reason": "build-finished", "success": True}
@@ -177,13 +199,18 @@ def test_ambiguous_or_incomplete_cargo_artifacts_are_rejected(
         messages.insert(1, artifact)
     runner = Mock(spec=CommandRunner)
     runner.run.return_value = CommandResult(
-        argv=("cargo", "build"), returncode=0,
-        stdout="\n".join(json.dumps(message) for message in messages), stderr="",
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="\n".join(json.dumps(message) for message in messages),
+        stderr="",
         duration_seconds=0.1,
     )
     with pytest.raises(RuntimeError, match="Cargo"):
         cargo_executables(
-            ["build", "--locked"], {"renamed"}, root=tmp_path, runner=runner,
+            ["build", "--locked"],
+            {"renamed"},
+            root=tmp_path,
+            runner=runner,
             container_target_dir=tmp_path / "container-target",
         )
 

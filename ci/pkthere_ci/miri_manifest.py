@@ -99,7 +99,12 @@ def miri_boundary_tests() -> tuple[MiriBoundarySelection, ...]:
     if not selections:
         raise RuntimeError("generated Miri registry is empty")
     identities = [
-        (selection.package, selection.target_flag, selection.target_name, selection.test_name)
+        (
+            selection.package,
+            selection.target_flag,
+            selection.target_name,
+            selection.test_name,
+        )
         for selection in selections
     ]
     if len(set(identities)) != len(identities):

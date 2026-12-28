@@ -170,12 +170,16 @@ def test_ready_peer_acknowledges_requested_reserves_without_sizing_policy(
     script.validate_ready_transport()
 
 
-@pytest.mark.parametrize("ordinals,reason", [
-    ((0, 0), "did not exercise reserve"),
-    ((1, 2), "did not acknowledge the active session"),
-])
+@pytest.mark.parametrize(
+    "ordinals,reason",
+    [
+        ((0, 0), "did not exercise reserve"),
+        ((1, 2), "did not acknowledge the active session"),
+    ],
+)
 def test_ready_peer_requires_actual_active_and_reserve_negotiation(
-    ordinals: tuple[int, ...], reason: str,
+    ordinals: tuple[int, ...],
+    reason: str,
 ) -> None:
     script = LossyNegotiationScriptV1((FaultStepV1.pass_controls(),))
     for ordinal in ordinals:

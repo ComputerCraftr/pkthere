@@ -30,12 +30,16 @@ def require_selected_panic_message(output: str, test: str, expected: str) -> Non
     multiple selected panic headers fail closed instead of donating credit.
     """
     messages = [
-        match.group("message") for match in _RUST_PANIC_MESSAGE.finditer(output)
+        match.group("message")
+        for match in _RUST_PANIC_MESSAGE.finditer(output)
         if match.group("name") == test
     ]
     if (
-        not expected or "\n" in expected or "\r" in expected
-        or len(messages) != 1 or expected not in messages[0]
+        not expected
+        or "\n" in expected
+        or "\r" in expected
+        or len(messages) != 1
+        or expected not in messages[0]
         or f"test {test} - should panic ... ok" not in output
     ):
         raise RuntimeError("test execution lacks its exact weakened-control failure")
@@ -74,7 +78,9 @@ def _require_harness_boundaries(output: str, owner: str) -> None:
             counts = {
                 status: int(match.group(field))
                 for status, field in (
-                    ("ok", "passed"), ("FAILED", "failed"), ("ignored", "ignored"),
+                    ("ok", "passed"),
+                    ("FAILED", "failed"),
+                    ("ignored", "ignored"),
                 )
             }
             if (

@@ -22,13 +22,20 @@ def authority_evidence_contracts() -> dict[str, EvidenceContract]:
 
 
 def production_core_authority_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(record.selection() for record in authority_evidence_records()
-                 if record.evidence_class == "production-core")
+    return tuple(
+        record.selection()
+        for record in authority_evidence_records()
+        if record.evidence_class == "production-core"
+    )
 
 
 def supporting_authority_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(record.selection() for record in authority_evidence_records()
-                 if record.evidence_class in {"primitive-only", "explanatory-model", "bounded-model"})
+    return tuple(
+        record.selection()
+        for record in authority_evidence_records()
+        if record.evidence_class
+        in {"primitive-only", "explanatory-model", "bounded-model"}
+    )
 
 
 def all_positive_authority_tests() -> tuple[CargoTestSelection, ...]:
@@ -36,8 +43,11 @@ def all_positive_authority_tests() -> tuple[CargoTestSelection, ...]:
 
 
 def negative_authority_smoke_tests() -> tuple[CargoTestSelection, ...]:
-    return tuple(record.selection() for record in authority_evidence_records()
-                 if record.evidence_class == "negative-control")
+    return tuple(
+        record.selection()
+        for record in authority_evidence_records()
+        if record.evidence_class == "negative-control"
+    )
 
 
 def release_evidence_records() -> tuple[CatalogEvidenceRecord, ...]:
@@ -56,13 +66,19 @@ def release_evidence_tests() -> tuple[CargoTestSelection, ...]:
 
 
 def selections_by_executable(executable: str) -> tuple[CargoTestSelection, ...]:
-    return tuple(selection for selection in release_evidence_tests()
-                 if selection.staged_executable == executable)
+    return tuple(
+        selection
+        for selection in release_evidence_tests()
+        if selection.staged_executable == executable
+    )
 
 
 def selection_by_id(evidence_id: str) -> CargoTestSelection:
-    matches = tuple(selection for selection in release_evidence_tests()
-                    if selection.evidence_id == evidence_id)
+    matches = tuple(
+        selection
+        for selection in release_evidence_tests()
+        if selection.evidence_id == evidence_id
+    )
     if len(matches) != 1:
         raise RuntimeError(
             f"generated release evidence must contain exactly one {evidence_id!r}"
