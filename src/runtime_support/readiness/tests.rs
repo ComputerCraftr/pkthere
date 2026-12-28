@@ -4,8 +4,12 @@ use super::{
     RuntimeReadinessError, WorkerAuditIdentity, WorkerBootstrapTokenV1,
 };
 use crate::allocation_test_support::count_allocations;
+use crate::app_runtime::ReturnedWorkerResourcesV1;
 use crate::authority::AuditDirection;
-use crate::runtime_support::ShutdownControllerV1;
+use crate::runtime_support::{
+    PanicTerminalGuardV1, RuntimeFailure, ShutdownControllerV1, ThreadOutcome, ThreadRole,
+    ThreadTerminalEvidenceV1, WorkerCleanup,
+};
 use crate::test_timing::RUNTIME_READINESS_WAIT;
 use crate::worker_support::test_support::TestInitializedWorkerResources;
 use std::sync::Arc;
@@ -23,6 +27,35 @@ fn initialized(identity: WorkerAuditIdentity) -> TestInitializedWorkerResources 
 
 fn constructed() -> RuntimeConstructedV1 {
     RuntimeConstructedV1::new(1, Instant::now() + RUNTIME_READINESS_WAIT).expect("readiness")
+}
+
+#[test]
+fn failed_bootstrap_is_published_before_its_readiness_is_invalidated() {
+    let mut startup = constructed();
+    let readiness = Arc::clone(&startup.readiness);
+    let identity = identity(0, AuditDirection::ClientToUpstream);
+    let token = startup
+        .take_worker(identity)
+        .expect("exact bootstrap owner");
+    let shutdown = ShutdownControllerV1::new(3).expect("shutdown");
+    let mut resources = ReturnedWorkerResourcesV1::none();
+    resources.retain_failed_startup(Some(token));
+    assert_ne!(readiness.core.lifecycle.load_acquire(), RUNTIME_FAILED);
+    let execution = PanicTerminalGuardV1::new(&shutdown, 1, ThreadRole::ClientWorker).begin();
+    let terminal = ThreadTerminalEvidenceV1 {
+        outcome: ThreadOutcome::Failed(RuntimeFailure::fatal_static(
+            "exact worker startup failure",
+        )),
+        cleanup: WorkerCleanup::none(),
+        execution,
+        returned_resources: resources,
+    };
+    let resources = terminal.complete_for_supervisor();
+    assert!(
+        matches!(shutdown.primary_fatal_outcome(), Some(ThreadOutcome::Failed(failure)) if failure.message.as_str() == "exact worker startup failure")
+    );
+    assert_eq!(readiness.core.lifecycle.load_acquire(), RUNTIME_FAILED);
+    resources.retire_on_supervisor();
 }
 
 fn activate_control_plane(
