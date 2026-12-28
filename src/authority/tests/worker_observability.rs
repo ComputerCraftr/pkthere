@@ -11,6 +11,24 @@ use crate::authority::{
 };
 use std::sync::Arc;
 
+#[cfg(not(loom))]
+fn publish_terminal_records(registry: &WorkerAuditRegistry, expected: &[WorkerAuditIdentity]) {
+    for (slot, identity) in expected.iter().copied().enumerate() {
+        let registration = registry
+            .register(slot, identity)
+            .expect("registered worker");
+        std::thread::spawn(move || {
+            let worker = registration.begin().expect("worker begins");
+            record_complete_worker(identity);
+            worker
+                .seal_completed_for_test()
+                .expect("terminal audit publication");
+        })
+        .join()
+        .expect("terminal worker");
+    }
+}
+
 #[test]
 #[cfg(not(loom))]
 #[doc = "pkthere-evidence|terminal-audit-planned-record-storage|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
@@ -27,20 +45,7 @@ fn terminal_audit_aggregation_never_grows_or_allocates_auxiliary_storage() {
             direction: AuditDirection::UpstreamToClient,
         },
     ];
-    for (slot, identity) in expected.iter().copied().enumerate() {
-        let registration = registry
-            .register(slot, identity)
-            .expect("registered worker");
-        std::thread::spawn(move || {
-            let worker = registration.begin().expect("worker begins");
-            record_complete_worker(identity);
-            worker
-                .seal_completed_for_test()
-                .expect("terminal audit publication");
-        })
-        .join()
-        .expect("terminal worker");
-    }
+    publish_terminal_records(&registry, &expected);
     let mut records = Vec::with_capacity(expected.len());
     let pointer = records.as_ptr();
     let (result, allocations) =

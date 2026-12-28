@@ -1,7 +1,8 @@
 use super::{
     COMPACT_QUEUE_CAPACITY, CORRELATION_RETENTION, DETAIL_BLOCK_COUNT, DiagnosticCodeV1,
-    DiagnosticDirectionV1, DiagnosticLevelV1, DiagnosticPublishResultV1, DiagnosticRecordV1,
-    DiagnosticRuntimeV1, PACKET_DETAIL_BYTES, install_worker_diagnostics_v1, render,
+    DiagnosticConsumerBootstrapV1, DiagnosticDirectionV1, DiagnosticLevelV1,
+    DiagnosticPublishResultV1, DiagnosticRecordV1, DiagnosticRuntimeV1, PACKET_DETAIL_BYTES,
+    WorkerDiagnosticProducerV1, install_worker_diagnostics_v1, render,
 };
 use crate::allocation_test_support::count_allocation_bytes;
 use crate::allocation_test_support::{count_allocations, count_deallocations};
@@ -56,17 +57,16 @@ fn correlation_storage_matches_the_consumed_dimension_without_growth() {
     }
 }
 
-#[test]
-#[doc = "pkthere-allocation-supplement|diagnostic-sink-preallocated-binding-v1"]
-fn diagnostic_sink_binding_never_allocates_correlation_storage() {
-    let mut runtime = DiagnosticRuntimeV1::bootstrap_from_workspace(
-        DiagnosticWorkspaceDimensionV1::for_test(2, false),
-    )
-    .expect("pre-start planned diagnostics");
+fn seal_diagnostic_producers(
+    runtime: &mut DiagnosticRuntimeV1,
+    expected_details: usize,
+) -> DiagnosticConsumerBootstrapV1 {
     for producer in runtime.producers.iter_mut().filter_map(Option::take) {
+        assert_eq!(producer.details.iter().flatten().count(), expected_details);
         producer.seal();
     }
     for producer in runtime.auxiliaries.iter_mut().filter_map(Option::take) {
+        assert_eq!(producer.details.iter().flatten().count(), 0);
         producer.seal();
     }
     runtime
@@ -74,7 +74,17 @@ fn diagnostic_sink_binding_never_allocates_correlation_storage() {
         .expect("stats output")
         .terminal_release();
     runtime.take_supervisor().expect("supervisor").finish();
-    let consumer = runtime.take_consumer().expect("prepared consumer");
+    runtime.take_consumer().expect("prepared consumer")
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|diagnostic-sink-preallocated-binding-v1"]
+fn diagnostic_sink_binding_never_allocates_correlation_storage() {
+    let mut runtime = DiagnosticRuntimeV1::bootstrap_from_workspace(
+        DiagnosticWorkspaceDimensionV1::for_test(2, false),
+    )
+    .expect("pre-start planned diagnostics");
+    let consumer = seal_diagnostic_producers(&mut runtime, 0);
     let printer = StartupSinkTransactionV1::active_printer_for_test();
     let (active, allocations) = count_allocations(|| consumer.bind_sink(printer));
     assert_eq!(
@@ -97,23 +107,7 @@ fn diagnostic_detail_allocation_matches_the_issued_workspace() {
         });
         allocations[index] = allocated;
         let expected_details = if enabled { DETAIL_BLOCK_COUNT } else { 0 };
-        for producer in runtime.producers.iter_mut().filter_map(Option::take) {
-            assert_eq!(producer.details.iter().flatten().count(), expected_details);
-            producer.seal();
-        }
-        for producer in runtime.auxiliaries.iter_mut().filter_map(Option::take) {
-            assert_eq!(producer.details.iter().flatten().count(), 0);
-            producer.seal();
-        }
-        runtime
-            .take_stats_output()
-            .expect("stats output")
-            .terminal_release();
-        runtime.take_supervisor().expect("supervisor").finish();
-        runtime
-            .take_consumer()
-            .expect("consumer")
-            .release_terminal_resources();
+        seal_diagnostic_producers(&mut runtime, expected_details).release_terminal_resources();
     }
     assert!(allocations[0] <= super::workspace_bytes_v1(workers));
     assert_eq!(
@@ -306,6 +300,15 @@ fn worker_diagnostic_installation_is_unique_and_consuming() {
     );
 }
 
+fn fill_compact_queue(producer: &mut WorkerDiagnosticProducerV1, record: DiagnosticRecordV1) {
+    for _ in 0..COMPACT_QUEUE_CAPACITY {
+        assert_eq!(
+            producer.try_publish(record, None),
+            DiagnosticPublishResultV1::Published
+        );
+    }
+}
+
 #[test]
 #[doc = "pkthere-evidence|diagnostic-overflow-bounded|DIAGNOSTIC-OVERFLOW-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|diagnostic-full-queue-no-growth-v1"]
@@ -319,12 +322,7 @@ fn full_queue_returns_detail_to_the_unique_producer() {
         DiagnosticDirectionV1::ClientToUpstream,
     );
     let packet = [7_u8; PACKET_DETAIL_BYTES];
-    for _ in 0..COMPACT_QUEUE_CAPACITY {
-        assert_eq!(
-            producer.try_publish(record, None),
-            DiagnosticPublishResultV1::Published
-        );
-    }
+    fill_compact_queue(&mut producer, record);
     let (outcome, allocations) = count_allocations(|| producer.try_publish(record, Some(&packet)));
     assert_eq!(outcome, DiagnosticPublishResultV1::DroppedFull);
     assert_eq!(allocations, 0, "full diagnostic storage cannot grow");
