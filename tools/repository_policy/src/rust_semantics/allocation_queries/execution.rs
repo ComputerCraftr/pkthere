@@ -24,6 +24,7 @@ enum Value {
     Tuple(Vec<Value>),
     Array(Vec<Value>),
     CheckedPayload(Box<Value>),
+    Optional(Option<Box<Value>>),
     Spawned {
         id: usize,
         closure: Box<Closure>,
@@ -51,6 +52,7 @@ struct Closure {
 struct Environment {
     values: BTreeMap<String, Value>,
     stopped: bool,
+    writes: BTreeSet<String>,
 }
 
 impl Environment {
@@ -261,6 +263,33 @@ impl<'a, 'index> Execution<'a, 'index> {
         }
     }
 
+    fn option_variant(
+        &self,
+        function: &FunctionRecord,
+        path: &syn::Path,
+        environment: &Environment,
+    ) -> Option<bool> {
+        if path.segments.first().is_some_and(|first| {
+            environment.get(&first.ident.to_string()).is_some()
+                || function
+                    .qualifier_bindings
+                    .contains(&first.ident.to_string())
+        }) {
+            return None;
+        }
+        let resolved = self.bindings.standard_path(function, path)?;
+        match resolved
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["std" | "core", "option", "Option", "Some"] => Some(true),
+            ["std" | "core", "option", "Option", "None"] => Some(false),
+            _ => None,
+        }
+    }
+
     fn block(
         &mut self,
         function: &FunctionRecord,
@@ -312,7 +341,7 @@ impl<'a, 'index> Execution<'a, 'index> {
                     {
                         value = self.local_type(function, &typed.ty, environment);
                     }
-                    bind_pattern(&local.pat, value, environment);
+                    self.bind_pattern(function, &local.pat, value, environment);
                     result = Value::Unknown;
                 }
                 syn::Stmt::Expr(expression, semicolon) => {
@@ -349,8 +378,21 @@ impl<'a, 'index> Execution<'a, 'index> {
         measured: bool,
     ) -> Value {
         let mut nested = environment.clone();
+        nested.writes.clear();
+        let mut locals = BTreeSet::new();
+        for statement in &block.stmts {
+            if let syn::Stmt::Local(local) = statement {
+                collect_pattern_identifiers(&local.pat, &mut locals);
+            }
+        }
         let result = self.block(function, block, &mut nested, measured);
         environment.stopped |= nested.stopped;
+        for name in nested.writes.difference(&locals) {
+            if let Some(value) = nested.get(name) {
+                environment.insert(name.clone(), value.clone());
+                environment.writes.insert(name.clone());
+            }
+        }
         // Assignment in an executed nested block invalidates outer provenance;
         // a same-spelled shadow must never substitute a new count for it.
         for (name, value) in &mut environment.values {
@@ -385,7 +427,7 @@ impl<'a, 'index> Execution<'a, 'index> {
                 {
                     for value in values {
                         let mut iteration = environment.clone();
-                        bind_pattern(&repetition.pat, value, &mut iteration);
+                        self.bind_pattern(function, &repetition.pat, value, &mut iteration);
                         self.block(function, &repetition.body, &mut iteration, measured);
                         if iteration.stopped {
                             environment.stopped = true;
@@ -421,6 +463,10 @@ impl<'a, 'index> Execution<'a, 'index> {
                         .get(index.index as usize)
                         .cloned()
                         .unwrap_or_default(),
+                    (Value::Owner(owner), member) => self.project_field(&owner, member, None),
+                    (Value::Borrowed { owner, mutable }, member) => {
+                        self.project_field(&owner, member, Some(mutable))
+                    }
                     _ => Value::Unknown,
                 }
             }
@@ -429,6 +475,9 @@ impl<'a, 'index> Execution<'a, 'index> {
                     && let Some(value) = environment.get(&ident.to_string())
                 {
                     return value.clone();
+                }
+                if self.option_variant(function, &path.path, environment) == Some(false) {
+                    return Value::Optional(None);
                 }
                 self.enum_variant_value(function, &path.path)
                     .unwrap_or_else(|| self.lexical_nominal(function, &path.path, environment))
@@ -471,6 +520,15 @@ impl<'a, 'index> Execution<'a, 'index> {
                 self.lexical_nominal(function, &value.path, environment)
             }
             syn::Expr::Reference(reference) => {
+                if reference.mutability.is_some()
+                    && let syn::Expr::Path(path) = reference.expr.as_ref()
+                    && let Some(name) = path.path.get_ident()
+                    && matches!(environment.get(&name.to_string()), Some(Value::Optional(_)))
+                {
+                    let name = name.to_string();
+                    environment.insert(name.clone(), Value::Unknown);
+                    environment.writes.insert(name);
+                }
                 match self.expression(function, &reference.expr, environment, measured) {
                     Value::Owner(owner) => Value::Borrowed {
                         owner,
@@ -504,6 +562,68 @@ impl<'a, 'index> Execution<'a, 'index> {
                     .unwrap_or_default()
             }
             syn::Expr::If(branch) => {
+                if let syn::Expr::Let(condition) = branch.cond.as_ref() {
+                    let selected = match (
+                        condition.pat.as_ref(),
+                        self.expression(function, &condition.expr, environment, measured),
+                    ) {
+                        (syn::Pat::TupleStruct(pattern), Value::Optional(Some(payload)))
+                            if pattern.elems.len() == 1
+                                && self.option_variant(function, &pattern.path, environment)
+                                    == Some(true) =>
+                        {
+                            Some((true, Some((&pattern.elems[0], *payload))))
+                        }
+                        (syn::Pat::TupleStruct(pattern), Value::Optional(None))
+                            if pattern.elems.len() == 1
+                                && self.option_variant(function, &pattern.path, environment)
+                                    == Some(true) =>
+                        {
+                            Some((false, None))
+                        }
+                        (syn::Pat::Path(pattern), Value::Optional(payload))
+                            if self.option_variant(function, &pattern.path, environment)
+                                == Some(false) =>
+                        {
+                            Some((payload.is_none(), None))
+                        }
+                        _ => None,
+                    };
+                    return match selected {
+                        Some((true, binding)) => {
+                            let mut nested = environment.clone();
+                            nested.writes.clear();
+                            let mut locals = BTreeSet::new();
+                            if let Some((pattern, payload)) = binding {
+                                collect_pattern_identifiers(pattern, &mut locals);
+                                self.bind_pattern(function, pattern, payload, &mut nested);
+                            }
+                            let result = self.scoped_block(
+                                function,
+                                &branch.then_branch,
+                                &mut nested,
+                                measured,
+                            );
+                            environment.stopped |= nested.stopped;
+                            for name in nested.writes.difference(&locals) {
+                                if let Some(value) = nested.get(name) {
+                                    environment.insert(name.clone(), value.clone());
+                                    environment.writes.insert(name.clone());
+                                }
+                            }
+                            result
+                        }
+                        Some((false, _)) => branch
+                            .else_branch
+                            .as_ref()
+                            .map(|(_, body)| self.expression(function, body, environment, measured))
+                            .unwrap_or_default(),
+                        None => {
+                            environment.stopped = true;
+                            Value::Unknown
+                        }
+                    };
+                }
                 match self.expression(function, &branch.cond, environment, measured) {
                     Value::Boolean(true) => {
                         self.scoped_block(function, &branch.then_branch, environment, measured)
@@ -594,11 +714,14 @@ impl<'a, 'index> Execution<'a, 'index> {
                 Value::Unknown
             }
             syn::Expr::Assign(assign) => {
-                self.expression(function, &assign.right, environment, measured);
+                let value = self.expression(function, &assign.right, environment, measured);
                 if let syn::Expr::Path(path) = assign.left.as_ref()
                     && let Some(name) = path.path.get_ident()
+                    && environment.get(&name.to_string()).is_some()
                 {
-                    environment.insert(name.to_string(), Value::Unknown);
+                    let name = name.to_string();
+                    environment.insert(name.clone(), value);
+                    environment.writes.insert(name);
                 }
                 Value::Unknown
             }
@@ -613,18 +736,27 @@ impl<'a, 'index> Execution<'a, 'index> {
         expected_owner: &str,
         expected_variant: &str,
     ) -> bool {
-        let path = match pattern {
-            syn::Pat::Path(path) => &path.path,
-            syn::Pat::TupleStruct(tuple) => &tuple.path,
-            syn::Pat::Struct(value) => &value.path,
-            _ => return false,
-        };
-        let parts = path_parts(path);
-        let Some((variant, owner)) = parts.split_last() else {
-            return false;
-        };
-        variant == expected_variant
-            && self.bindings.nominal(function, owner).as_deref() == Some(expected_owner)
+        let mut pending = vec![pattern];
+        while let Some(pattern) = pending.pop() {
+            let path = match pattern {
+                syn::Pat::Or(or) => {
+                    pending.extend(&or.cases);
+                    continue;
+                }
+                syn::Pat::Path(path) => &path.path,
+                syn::Pat::TupleStruct(tuple) => &tuple.path,
+                syn::Pat::Struct(value) => &value.path,
+                _ => continue,
+            };
+            let parts = path_parts(path);
+            if let Some((variant, owner)) = parts.split_last()
+                && variant == expected_variant
+                && self.bindings.nominal(function, owner).as_deref() == Some(expected_owner)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn invoke_closure(&mut self, value: Value, arguments: Vec<Value>, measured: bool) -> Value {
@@ -634,13 +766,13 @@ impl<'a, 'index> Execution<'a, 'index> {
         if closure.parameters.len() != arguments.len() {
             return Value::Unknown;
         }
-        for (parameter, argument) in closure.parameters.iter().zip(arguments) {
-            bind_pattern(parameter, argument, &mut closure.environment);
-        }
         let bindings = self.bindings;
         let Some(function) = bindings.resolver.function(&closure.function) else {
             return Value::Unknown;
         };
+        for (parameter, argument) in closure.parameters.iter().zip(arguments) {
+            self.bind_pattern(function, parameter, argument, &mut closure.environment);
+        }
         self.expression(function, &closure.body, &mut closure.environment, measured)
     }
 
@@ -702,6 +834,11 @@ impl<'a, 'index> Execution<'a, 'index> {
                 return Value::Tuple(vec![result, Value::Count(scope)]);
             }
             return self.invoke(target, arguments, measured);
+        }
+        if arguments.len() == 1
+            && self.option_variant(function, &path.path, environment) == Some(true)
+        {
+            return Value::Optional(arguments.into_iter().next().map(Box::new));
         }
         if arguments.len() == 1
             && bindings
@@ -781,6 +918,116 @@ impl<'a, 'index> Execution<'a, 'index> {
             })
     }
 
+    fn project_field(&self, owner: &str, member: &syn::Member, borrowed: Option<bool>) -> Value {
+        let member = match member {
+            syn::Member::Named(name) => name.to_string(),
+            syn::Member::Unnamed(index) => index.index.to_string(),
+        };
+        let resolver = &self.bindings.resolver;
+        let Some(field) = resolver.field_owner(owner, &member) else {
+            return Value::Unknown;
+        };
+        let Some(reference) = resolver.field_is_reference(owner, &member) else {
+            return Value::Unknown;
+        };
+        match (borrowed, reference) {
+            // Even an owned reference cannot grant ownership or mutability.
+            (_, true) => Value::Borrowed {
+                owner: field,
+                mutable: false,
+            },
+            (Some(mutable), false) => Value::Borrowed {
+                owner: field,
+                mutable,
+            },
+            (None, false) => Value::Owner(field),
+        }
+    }
+
+    fn bind_pattern(
+        &self,
+        function: &FunctionRecord,
+        pattern: &syn::Pat,
+        value: Value,
+        environment: &mut Environment,
+    ) {
+        // An unsupported destructuring pattern still shadows every name it binds.
+        // Leaving an older same-spelled owner/count here would invent execution or
+        // zero-allocation credit from an unrelated value.
+        let mut names = BTreeSet::new();
+        collect_pattern_identifiers(pattern, &mut names);
+        for name in names {
+            environment.insert(name, Value::Unknown);
+        }
+        let mut pending = vec![(pattern, value)];
+        while let Some((pattern, value)) = pending.pop() {
+            match pattern {
+                syn::Pat::Ident(name) => {
+                    let value = if name.subpat.is_some() {
+                        // Until the nested pattern is proven, an @ binding cannot
+                        // turn an unsupported match into exact owner evidence.
+                        Value::Unknown
+                    } else if name.by_ref.is_some() {
+                        match value {
+                            Value::Owner(owner) => Value::Borrowed {
+                                owner,
+                                mutable: name.mutability.is_some(),
+                            },
+                            _ => Value::Unknown,
+                        }
+                    } else {
+                        value
+                    };
+                    environment.insert(
+                        name.ident.to_string(),
+                        if name.mutability.is_some()
+                            && !matches!(
+                                value,
+                                Value::Owner(_) | Value::Borrowed { .. } | Value::Optional(_)
+                            )
+                        {
+                            Value::Unknown
+                        } else {
+                            value
+                        },
+                    );
+                }
+                syn::Pat::Struct(pattern) => {
+                    let (owner, borrowed) = match value {
+                        Value::Owner(owner) => (owner, None),
+                        Value::Borrowed { owner, mutable } => (owner, Some(mutable)),
+                        _ => continue,
+                    };
+                    let Value::Owner(expected) = self.nominal_value(function, &pattern.path) else {
+                        continue;
+                    };
+                    if expected != owner {
+                        continue;
+                    }
+                    for field in pattern.fields.iter().rev() {
+                        pending.push((
+                            &field.pat,
+                            self.project_field(&owner, &field.member, borrowed),
+                        ));
+                    }
+                }
+                syn::Pat::Type(typed) => pending.push((&typed.pat, value)),
+                syn::Pat::Tuple(pattern) => {
+                    if let Value::Tuple(values) = value
+                        && pattern.elems.len() == values.len()
+                        && !pattern
+                            .elems
+                            .iter()
+                            .any(|element| matches!(element, syn::Pat::Rest(_)))
+                    {
+                        pending.extend(pattern.elems.iter().zip(values).rev());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn method(
         &mut self,
         function: &FunctionRecord,
@@ -849,6 +1096,18 @@ impl<'a, 'index> Execution<'a, 'index> {
         let Some(target) = bindings.resolver.function(&identity) else {
             return Value::Unknown;
         };
+        if let Some(syn::FnArg::Receiver(receiver)) = target.signature.inputs.first()
+            && let syn::ReceiverKind::Reference(_, _, mutable) = &receiver.kind
+        {
+            let mutable = mutable.is_some();
+            arguments[0] = match &arguments[0] {
+                Value::Owner(owner) | Value::Borrowed { owner, .. } => Value::Borrowed {
+                    owner: owner.clone(),
+                    mutable,
+                },
+                _ => Value::Unknown,
+            };
+        }
         self.invoke(target, arguments, measured)
     }
 }
@@ -883,6 +1142,9 @@ fn merge_result(declared: Value, actual: Value) -> Value {
                         .map(|(declared, actual)| Frame::Merge(declared, actual)),
                 );
             }
+            Frame::Merge(Value::CheckedPayload(_), actual @ Value::Optional(_)) => {
+                values.push(actual)
+            }
             Frame::Merge(Value::CheckedPayload(declared), Value::CheckedPayload(actual)) => {
                 pending.push(Frame::Checked);
                 pending.push(Frame::Merge(*declared, *actual));
@@ -899,60 +1161,4 @@ fn merge_result(declared: Value, actual: Value) -> Value {
         }
     }
     values.pop().expect("evaluated declared result")
-}
-
-fn bind_pattern(pattern: &syn::Pat, value: Value, environment: &mut Environment) {
-    // An unsupported destructuring pattern still shadows every name it binds.
-    // Leaving an older same-spelled owner/count here would invent execution or
-    // zero-allocation credit from an unrelated value.
-    let mut names = BTreeSet::new();
-    collect_pattern_identifiers(pattern, &mut names);
-    for name in names {
-        environment.insert(name, Value::Unknown);
-    }
-    let mut pending = vec![(pattern, value)];
-    while let Some((pattern, value)) = pending.pop() {
-        match pattern {
-            syn::Pat::Ident(name) => {
-                let value = if name.subpat.is_some() {
-                    // Until the nested pattern is proven, an @ binding cannot
-                    // turn an unsupported match into exact owner evidence.
-                    Value::Unknown
-                } else if name.by_ref.is_some() {
-                    match value {
-                        Value::Owner(owner) => Value::Borrowed {
-                            owner,
-                            mutable: name.mutability.is_some(),
-                        },
-                        _ => Value::Unknown,
-                    }
-                } else {
-                    value
-                };
-                environment.insert(
-                    name.ident.to_string(),
-                    if name.mutability.is_some()
-                        && !matches!(value, Value::Owner(_) | Value::Borrowed { .. })
-                    {
-                        Value::Unknown
-                    } else {
-                        value
-                    },
-                );
-            }
-            syn::Pat::Type(typed) => pending.push((&typed.pat, value)),
-            syn::Pat::Tuple(pattern) => {
-                if let Value::Tuple(values) = value
-                    && pattern.elems.len() == values.len()
-                    && !pattern
-                        .elems
-                        .iter()
-                        .any(|element| matches!(element, syn::Pat::Rest(_)))
-                {
-                    pending.extend(pattern.elems.iter().zip(values).rev());
-                }
-            }
-            _ => {}
-        }
-    }
 }

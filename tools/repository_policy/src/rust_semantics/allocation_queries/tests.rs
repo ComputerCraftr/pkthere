@@ -960,3 +960,106 @@ fn resolved_enum_alternatives_credit_only_the_executed_measurement() {
         assert_eq!(binds(&body, "invoke"), expected);
     }
 }
+
+#[test]
+fn named_field_projection_requires_exact_owner_and_preserves_borrows() {
+    fn check(body: &str, owner: &str, binding: &str) -> bool {
+        let mut input = fixture(body);
+        input
+            .types
+            .insert("target0::deep::renamed::Holder".into(), 1);
+        let resolver = AllocationBindings::new(&input);
+        let test = input.functions.iter().find(|f| f.name == "proof").unwrap();
+        resolver.binds(&resolver.measure(test), test, owner, binding)
+    }
+    let definition = r#"
+        struct Holder<'a> { inner: Active, reference: &'a Active }
+        impl Active {
+            #[doc = "pkthere-allocation-owner|field-inspect|hot"]
+            fn inspect(&self) {}
+        }
+    "#;
+    for body in [
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| h.inner.inspect());",
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| (&h).inner.inspect());",
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| h.reference.inspect());",
+    ] {
+        let source = format!("{definition} #[test] fn proof() {{ {body} }}");
+        assert!(check(&source, "field-inspect", "invoke"), "{body}");
+    }
+    for body in [
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| drop((&h).inner));",
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| drop(h.reference));",
+        "let h = Holder { inner: Active, reference: &Active }; measured(|| (&h).inner.execute());",
+    ] {
+        let source = format!("{definition} #[test] fn proof() {{ {body} }}");
+        assert!(!check(&source, "actual-drop", "drop"), "{body}");
+        assert!(!check(&source, "actual-invoke", "invoke"), "{body}");
+    }
+    let decoy = r#"
+        struct Holder<'a> { inner: crate::decoy::Owner, reference: &'a Active }
+        #[test] fn proof() { let h = Holder { inner: crate::decoy::Owner, reference: &Active }; measured(|| h.inner.execute()); }
+    "#;
+    assert!(!check(decoy, "actual-invoke", "invoke"));
+    let generic = r#"
+        struct Holder<T> { inner: T }
+        #[test] fn proof() { let h = Holder { inner: Active }; measured(|| h.inner.execute()); }
+    "#;
+    assert!(!check(generic, "actual-invoke", "invoke"));
+}
+
+#[test]
+fn struct_destructuring_requires_matching_nominal_owner_and_retains_borrow() {
+    fn check(body: &str, binding: &str) -> bool {
+        let mut input = fixture(body);
+        input
+            .types
+            .insert("target0::deep::renamed::Holder".into(), 1);
+        let resolver = AllocationBindings::new(&input);
+        let test = input.functions.iter().find(|f| f.name == "proof").unwrap();
+        resolver.binds(
+            &resolver.measure(test),
+            test,
+            &format!("actual-{binding}"),
+            binding,
+        )
+    }
+    let positive = r#"
+        struct Holder { inner: Active }
+        #[test] fn proof() { let Holder { inner: renamed } = Holder { inner: Active }; measured(|| drop(renamed)); }
+    "#;
+    assert!(check(positive, "drop"));
+    for source in [
+        r#"struct Holder<'a> { inner: &'a Active } #[test] fn proof() { let Holder { inner } = Holder { inner: &Active }; measured(|| drop(inner)); }"#,
+        r#"struct Holder { inner: crate::decoy::Owner } #[test] fn proof() { let Holder { inner } = Holder { inner: crate::decoy::Owner }; measured(|| inner.execute()); }"#,
+        r#"struct Holder<T> { inner: T } #[test] fn proof() { let Holder { inner } = Holder { inner: Active }; measured(|| inner.execute()); }"#,
+        r#"struct Holder { inner: Active } #[test] fn proof() { let Holder { inner } = &Holder { inner: Active }; measured(|| drop(inner)); }"#,
+    ] {
+        assert!(!check(source, "drop"), "{source}");
+        assert!(!check(source, "invoke"), "{source}");
+    }
+}
+
+#[test]
+fn option_branch_requires_exact_constructor_and_known_variant() {
+    for body in [
+        "#[test] fn proof() { let value = Some(Active); if let Some(owner) = value { measured(|| owner.execute()); } }",
+        "#[test] fn proof() { let mut value = None; if true { value = Some(Active); } if let Some(owner) = value { measured(|| owner.execute()); } }",
+        "#[test] fn proof() { if let None = None { measured(|| Active.execute()); } }",
+        "#[test] fn proof() { let value = None; if let Some(owner) = value { measured(|| owner.execute()); } else { measured(|| Active.execute()); } }",
+    ] {
+        assert!(binds(body, "invoke"), "{body}");
+    }
+    for body in [
+        "#[test] fn proof() { if let Some(owner) = None { measured(|| owner.execute()); } }",
+        "#[test] fn proof() { if let None = Some(Active) { measured(|| Active.execute()); } }",
+        "#[test] fn proof() { let mut value = None; if false { value = Some(Active); } if let Some(owner) = value { measured(|| owner.execute()); } }",
+        "#[test] fn proof() { let value = None; if true { let value = Some(Active); } if let Some(owner) = value { measured(|| owner.execute()); } }",
+        "fn unknown() -> Option<Active> { None } #[test] fn proof() { if let Some(owner) = unknown() { measured(|| owner.execute()); } }",
+        "fn mutate(_: &mut Option<Active>) {} #[test] fn proof() { let mut value = Some(Active); mutate(&mut value); if let Some(owner) = value { measured(|| owner.execute()); } }",
+        "fn Some(_: Active) -> () {} #[test] fn proof() { if let Some(owner) = Some(Active) { measured(|| owner.execute()); } }",
+        "#[test] fn proof() { let value = Some(crate::decoy::Owner); if let Some(owner) = value { measured(|| owner.execute()); } }",
+    ] {
+        assert!(!binds(body, "invoke"), "{body}");
+    }
+}

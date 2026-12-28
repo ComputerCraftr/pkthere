@@ -220,7 +220,7 @@ impl<'a> ProvenCallResolver<'a> {
                     .push(function);
             }
         }
-        Self {
+        let mut resolver = Self {
             imports,
             concrete_owners,
             identities,
@@ -229,7 +229,29 @@ impl<'a> ProvenCallResolver<'a> {
             macro_globs: macro_glob_scopes(modules),
             owner_fields: concrete_owner_fields(modules, include_tests),
             executed_callback_cache: BTreeMap::new(),
+        };
+        // An impl may name its owner through a lexical alias. Index that
+        // declaration under the uniquely resolved nominal owner as well; an
+        // unresolved or ambiguous alias earns no additional call edge.
+        for function in functions {
+            let Some(owner) = &function.impl_owner else {
+                continue;
+            };
+            let Some(nominal) = resolver.nominal_type(&function.module, &owner.nominal) else {
+                continue;
+            };
+            let candidates = resolver
+                .associated
+                .entry(format!("{nominal}::{}", function.name))
+                .or_default();
+            if !candidates
+                .iter()
+                .any(|candidate| std::ptr::eq(*candidate, *function))
+            {
+                candidates.push(function);
+            }
         }
+        resolver
     }
 
     /// Expand exact lexical imports/aliases. Any competing binding fails closed.
@@ -638,7 +660,10 @@ impl<'a> ProvenCallResolver<'a> {
                     return None;
                 }
                 let final_segment = path.path.segments.last()?;
-                if matches!(final_segment.arguments, syn::PathArguments::None) {
+                if matches!(&final_segment.arguments, syn::PathArguments::None)
+                    || matches!(&final_segment.arguments, syn::PathArguments::AngleBracketed(arguments)
+                        if arguments.args.iter().all(|argument| matches!(argument, syn::GenericArgument::Lifetime(_))))
+                {
                     return self.nominal_type(
                         module,
                         &path
@@ -659,7 +684,7 @@ impl<'a> ProvenCallResolver<'a> {
         }
     }
 
-    pub(super) fn field_owner(&self, owner: &str, member: &str) -> Option<String> {
+    pub(crate) fn field_owner(&self, owner: &str, member: &str) -> Option<String> {
         let declarations = self
             .owner_fields
             .get(&(owner.to_owned(), member.to_owned()))?;
@@ -674,7 +699,7 @@ impl<'a> ProvenCallResolver<'a> {
             .flatten()
     }
 
-    pub(super) fn field_is_reference(&self, owner: &str, member: &str) -> Option<bool> {
+    pub(crate) fn field_is_reference(&self, owner: &str, member: &str) -> Option<bool> {
         let declarations = self
             .owner_fields
             .get(&(owner.to_owned(), member.to_owned()))?;
@@ -873,6 +898,14 @@ impl<'a> ProvenCallResolver<'a> {
                     return None;
                 }
                 return Some(path);
+            }
+            if !absolute && matches!(first.as_str(), "Some" | "None") && path.len() == 1 {
+                return Some(vec![
+                    "core".into(),
+                    "option".into(),
+                    "Option".into(),
+                    first.clone(),
+                ]);
             }
             if !absolute && matches!(first.as_str(), "Result" | "Option") {
                 let module = if first == "Result" {
