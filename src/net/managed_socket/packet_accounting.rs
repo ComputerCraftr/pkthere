@@ -296,7 +296,9 @@ impl BoundSendOutcomeV1<'_, '_, '_, '_> {
                         Debug,
                         SocketTransition,
                         [
-                            error.raw_os_error().map_or(u64::MAX, |code| code as u64),
+                            error.raw_os_error().map_or(u64::MAX, |code| {
+                                u64::from_ne_bytes(i64::from(code).to_ne_bytes())
+                            }),
                             u64::from(event.is_user_payload()),
                             u64::from(c2u),
                             0,

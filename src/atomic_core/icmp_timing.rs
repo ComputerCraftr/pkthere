@@ -133,7 +133,7 @@ impl IcmpTimingFeedbackV1 {
     }
 
     pub(crate) fn skipped_slots(&mut self, count: u64) {
-        let shift = count.min(u64::from(u16::BITS)) as u32;
+        let shift = u32::try_from(count.min(u64::from(u16::BITS))).unwrap_or(u16::BITS);
         self.preparation_history = self.preparation_history.checked_shl(shift).unwrap_or(0);
         self.wake_history = self.wake_history.checked_shl(shift).unwrap_or(0);
         self.clean_slots = 0;

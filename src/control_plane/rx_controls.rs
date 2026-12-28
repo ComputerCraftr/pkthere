@@ -722,7 +722,8 @@ fn execute_reset_challenge(
         route,
         trace,
     } = request;
-    let response_bytes = ICMP_TUNNEL_EXPLICIT_RESET_REQUIRED_LEN as u32;
+    let response_bytes = u32::try_from(ICMP_TUNNEL_EXPLICIT_RESET_REQUIRED_LEN)
+        .map_err(|_| RuntimeFailure::fatal_static("reset challenge length overflow"))?;
     let Some(issued) = flow
         .issue_client_reset_challenge_control_plane(peer_flow, rejected, response_bytes)
         .map_err(|_| RuntimeFailure::fatal_static("client reset challenge failed"))?

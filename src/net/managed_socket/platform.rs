@@ -68,7 +68,7 @@ fn poll_timeout_millis(timeout: Duration) -> i32 {
     // can prepare or revalidate it. Apple handles a fractional tail separately
     // with a bounded real timer; Windows uses a microsecond wake-socket wait.
     // Neither path introduces a packet/socket-authority exclusion interval.
-    timeout.as_millis().min(i32::MAX as u128) as i32
+    i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX)
 }
 
 /// Poll registration is advisory. The caller pins its descriptor epoch until
@@ -431,7 +431,8 @@ impl PollWaitScopeV1 {
         let result = unsafe {
             libc::ppoll(
                 descriptors.as_mut_ptr(),
-                descriptors.len() as libc::nfds_t,
+                libc::nfds_t::try_from(descriptors.len())
+                    .map_err(|_| io::ErrorKind::InvalidInput)?,
                 std::ptr::addr_of!(timeout),
                 std::ptr::null(),
             )
@@ -486,7 +487,8 @@ impl PollWaitScopeV1 {
         let result = unsafe {
             libc::poll(
                 descriptors.as_mut_ptr(),
-                descriptors.len() as libc::nfds_t,
+                libc::nfds_t::try_from(descriptors.len())
+                    .map_err(|_| io::ErrorKind::InvalidInput)?,
                 millis,
             )
         };
@@ -682,8 +684,10 @@ pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
         target_os = "dragonfly",
     ))]
     let address = libc::sockaddr {
-        sa_len: std::mem::size_of::<libc::sockaddr>() as u8,
-        sa_family: libc::AF_UNSPEC as libc::sa_family_t,
+        sa_len: u8::try_from(std::mem::size_of::<libc::sockaddr>())
+            .map_err(|_| io::ErrorKind::InvalidInput)?,
+        sa_family: libc::sa_family_t::try_from(libc::AF_UNSPEC)
+            .map_err(|_| io::ErrorKind::InvalidInput)?,
         sa_data: [0; 14],
     };
     #[cfg(not(any(
@@ -695,7 +699,8 @@ pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
         target_os = "dragonfly",
     )))]
     let address = libc::sockaddr {
-        sa_family: libc::AF_UNSPEC as libc::sa_family_t,
+        sa_family: libc::sa_family_t::try_from(libc::AF_UNSPEC)
+            .map_err(|_| io::ErrorKind::InvalidInput)?,
         sa_data: [0; 14],
     };
     // SAFETY: `address` is a fully initialized AF_UNSPEC sockaddr and both
@@ -704,7 +709,8 @@ pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
         libc::connect(
             socket.as_raw_fd(),
             &address as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr>() as libc::socklen_t,
+            libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr>())
+                .map_err(|_| io::ErrorKind::InvalidInput)?,
         )
     };
     operation.terminal_release();

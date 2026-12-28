@@ -38,7 +38,8 @@ impl TokenBucket {
             .as_nanos()
             .saturating_mul(u128::from(self.refill_per_second))
             .saturating_add(u128::from(self.fractional_refill_nanos));
-        let replenished = (scaled / 1_000_000_000).min(u128::from(u32::MAX)) as u32;
+        let replenished =
+            u32::try_from((scaled / 1_000_000_000).min(u128::from(u32::MAX))).unwrap_or(u32::MAX);
         self.fractional_refill_nanos = (scaled % 1_000_000_000) as u64;
         self.tokens = self.tokens.saturating_add(replenished).min(self.capacity);
         if self.tokens == 0 {

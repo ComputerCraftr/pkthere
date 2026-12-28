@@ -131,7 +131,8 @@ impl<Atomic: AtomicU64Authority, const CAPACITY: usize> FifoTicketCore<Atomic, C
     }
 
     pub(super) fn cancel(&self, ticket: u64) -> Result<(), FifoTicketError> {
-        let index = ticket as usize % CAPACITY;
+        let index =
+            usize::try_from(ticket % u64::try_from(CAPACITY).unwrap_or(u64::MAX)).unwrap_or(0);
         mark_fifo_ticket_cancelled(&self.cancelled[index], ticket)?;
         stabilize_fifo_cancellation(&self.serving, &self.cancelled[index], ticket)?;
         self.skip_cancelled()
@@ -145,7 +146,8 @@ impl<Atomic: AtomicU64Authority, const CAPACITY: usize> FifoTicketCore<Atomic, C
     fn skip_cancelled(&self) -> Result<(), FifoTicketError> {
         loop {
             let serving = self.serving.load_acquire();
-            let index = serving as usize % CAPACITY;
+            let index =
+                usize::try_from(serving % u64::try_from(CAPACITY).unwrap_or(u64::MAX)).unwrap_or(0);
             if !skip_cancelled_fifo_ticket(&self.serving, &self.cancelled[index])? {
                 return Ok(());
             }

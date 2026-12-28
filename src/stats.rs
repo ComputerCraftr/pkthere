@@ -629,10 +629,9 @@ impl Stats {
     }
 
     #[inline]
-    const fn average_ns(sum: u128, packets: u64) -> u64 {
-        match sum.checked_div(packets as u128) {
-            Some(average) if average <= u64::MAX as u128 => average as u64,
-            Some(_) => u64::MAX,
+    fn average_ns(sum: u128, packets: u64) -> u64 {
+        match sum.checked_div(u128::from(packets)) {
+            Some(average) => u64::try_from(average).unwrap_or(u64::MAX),
             None => 0,
         }
     }
@@ -660,11 +659,10 @@ impl Stats {
     }
 
     #[inline]
-    const fn project_u128(value: u128) -> (u64, bool) {
-        if value > u64::MAX as u128 {
-            (u64::MAX, true)
-        } else {
-            (value as u64, false)
+    fn project_u128(value: u128) -> (u64, bool) {
+        match u64::try_from(value) {
+            Ok(value) => (value, false),
+            Err(_) => (u64::MAX, true),
         }
     }
 

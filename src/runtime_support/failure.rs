@@ -27,7 +27,7 @@ impl<const CAPACITY: usize> BoundedFailureMessage<CAPACITY> {
         }
         Self {
             bytes: output,
-            len: index as u16,
+            len: u16::from_le_bytes([index.to_le_bytes()[0], index.to_le_bytes()[1]]),
         }
     }
 

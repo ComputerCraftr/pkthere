@@ -1,4 +1,4 @@
-use super::ExactEwmaBatchV1;
+use super::{ExactEwmaBatchV1, rounded_ewma};
 #[cfg(not(loom))]
 use super::{StatsCollectorStorageV1, collector_workspace_bytes_v1};
 #[cfg(not(loom))]
@@ -12,6 +12,20 @@ use crate::atomic_core::ordered_latency_frontier_v1;
 use crate::stats::EWMA_LN_BETA;
 use crate::stats::ordered_latency::OrderedLatencyMergeV1;
 use std::time::{Duration, Instant};
+
+#[test]
+fn rounded_ewma_preserves_boundaries_and_saturates() {
+    assert_eq!(rounded_ewma(None), 0);
+    assert_eq!(rounded_ewma(Some(f64::NAN)), 0);
+    assert_eq!(rounded_ewma(Some(-1.0)), 0);
+    assert_eq!(rounded_ewma(Some(0.49)), 0);
+    assert_eq!(rounded_ewma(Some(0.5)), 1);
+    assert_eq!(
+        rounded_ewma(Some(4_503_599_627_370_497.0)),
+        4_503_599_627_370_497
+    );
+    assert_eq!(rounded_ewma(Some(18_446_744_073_709_551_616.0)), u64::MAX);
+}
 
 #[test]
 #[cfg(not(loom))]

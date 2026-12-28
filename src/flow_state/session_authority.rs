@@ -98,7 +98,11 @@ pub(in crate::net::flow_state) use state::{
 };
 
 impl SessionOrdinalCursorV1 {
-    const HEADROOM: u32 = super::MAX_RECEIVE_SESSION_CANDIDATES as u32;
+    const HEADROOM: u32 = {
+        let bytes = super::MAX_RECEIVE_SESSION_CANDIDATES.to_le_bytes();
+        assert!(super::MAX_RECEIVE_SESSION_CANDIDATES <= u32::MAX as usize);
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    };
 
     pub(in crate::net::flow_state) const fn new() -> Self {
         Self { next: 1 }

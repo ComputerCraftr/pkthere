@@ -211,7 +211,10 @@ impl CompletedReadyObservationV1 {
         let mut words = [0; WORDS];
         words[..3].copy_from_slice(&[publication_epoch, flow_owner_generation, publications]);
         for (pair, value) in words[3..].as_chunks_mut::<2>().0.iter_mut().zip(durations) {
-            pair[0] = value as u64;
+            let bytes = value.to_le_bytes();
+            pair[0] = u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
             pair[1] = (value >> 64) as u64;
         }
         Self { words }

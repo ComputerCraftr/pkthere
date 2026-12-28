@@ -95,8 +95,14 @@ fn physical_word(sequence: u16, state: u32) -> u64 {
     u64::from(encoded_sequence_owner(sequence)) << u32::BITS | u64::from(state)
 }
 
+fn low_state_word(word: u64) -> u32 {
+    let bytes = word.to_le_bytes();
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
 fn physical_state(sequence: u16, word: u64) -> Option<u32> {
-    (word >> u32::BITS == u64::from(encoded_sequence_owner(sequence))).then_some(word as u32)
+    (word >> u32::BITS == u64::from(encoded_sequence_owner(sequence)))
+        .then_some(low_state_word(word))
 }
 
 struct TaggedSendCompletionSlotV1<Atomic, Wide> {
@@ -279,7 +285,7 @@ where
                 physical_word(sequence, current),
                 physical_word(sequence, next),
             )
-            .map(|word| word as u32)
+            .map(|word| low_state_word(word))
             .map_err(|word| physical_state(sequence, word).unwrap_or(u32::MAX))
     }
 

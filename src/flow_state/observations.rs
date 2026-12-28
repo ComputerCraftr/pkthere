@@ -771,7 +771,11 @@ impl ControlObservationBinding {
                 std::net::IpAddr::V6(ip) => {
                     words[1] |= 2 << 3;
                     let address = u128::from(ip);
-                    words[2] = address as u64;
+                    let bytes = address.to_le_bytes();
+                    words[2] = u64::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ]);
                     words[3] = (address >> 64) as u64;
                 }
             }
@@ -793,7 +797,10 @@ impl ControlObservationBinding {
     }
 
     pub(super) const fn sequence(self) -> u16 {
-        (self.words[5] >> 32) as u16
+        u16::from_le_bytes([
+            self.words[5].to_le_bytes()[4],
+            self.words[5].to_le_bytes()[5],
+        ])
     }
 
     fn encode_session_key(words: &mut [u64; CONTROL_OBSERVATION_WORDS], key: SessionKey) {

@@ -43,7 +43,9 @@ pub(super) fn handle_upstream_receive_error(
         Error,
         ReceiveFailure,
         [
-            error.raw_os_error().map_or(0, |code| code as u64),
+            error
+                .raw_os_error()
+                .map_or(0, |code| u64::from_ne_bytes(i64::from(code).to_ne_bytes())),
             failure.internal_failure_code(),
             failure.internal_failure_detail(),
             0,
@@ -67,7 +69,14 @@ pub(super) fn handle_upstream_wake_error(
     publish_worker_reason(
         Error,
         ReceiveFailure,
-        [error.raw_os_error().map_or(0, |code| code as u64), 0, 0, 0],
+        [
+            error
+                .raw_os_error()
+                .map_or(0, |code| u64::from_ne_bytes(i64::from(code).to_ne_bytes())),
+            0,
+            0,
+            0,
+        ],
     )
     .discard_observational();
     stats.receive_error(super::UPSTREAM_TO_CLIENT);

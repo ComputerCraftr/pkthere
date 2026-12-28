@@ -57,7 +57,9 @@ where
     /// Only this terminal sink can access the observation's private status.
     /// Competing normal requests preserve the first cause; fatal wins over both.
     pub(crate) fn request_signal(&self, observation: ObservedShutdownSignalV1) -> bool {
-        let encoded = ((observation.status as u64) << SHUTDOWN_VALUE_SHIFT) | SHUTDOWN_GRACEFUL;
+        let encoded = ((u64::from_ne_bytes(i64::from(observation.status).to_ne_bytes()))
+            << SHUTDOWN_VALUE_SHIFT)
+            | SHUTDOWN_GRACEFUL;
         self.state.compare_acqrel(SHUTDOWN_RUNNING, encoded).is_ok()
     }
 }

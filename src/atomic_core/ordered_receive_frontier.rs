@@ -53,7 +53,9 @@ fn record_frontier_abandonment(kind: usize) {
         counts.set(next);
     });
     #[cfg(not(test))]
-    latch_emergency_failure_code(runtime_fatal_emergency_failure_code(24 + kind as u8));
+    latch_emergency_failure_code(runtime_fatal_emergency_failure_code(
+        24 + kind.to_le_bytes()[0],
+    ));
 }
 
 #[cfg(test)]

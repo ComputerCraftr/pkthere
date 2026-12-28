@@ -115,7 +115,10 @@ impl TransmitSequenceWindow {
 
     pub(super) fn latest_published(&self) -> Option<u16> {
         let published = self.latest_published_seq.load(Ordering::Acquire);
-        (published != UNPUBLISHED_SEQUENCE).then_some(published as u16)
+        (published != UNPUBLISHED_SEQUENCE).then(|| {
+            let bytes = published.to_le_bytes();
+            u16::from_le_bytes([bytes[0], bytes[1]])
+        })
     }
 
     pub(super) fn data_evidence(

@@ -34,8 +34,7 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
                 return Ok(&scratch[..9]);
             }
             scratch[0] = SHIM_IS_CADENCE;
-            scratch[1] = (source_id >> 8) as u8;
-            scratch[2] = source_id as u8;
+            scratch[1..3].copy_from_slice(&source_id.to_be_bytes());
             scratch[3..11].copy_from_slice(&session_id.get().to_be_bytes());
             Ok(&scratch[..11])
         }
@@ -52,8 +51,7 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
                 return Ok(&scratch[..9]);
             }
             scratch[0] = SHIM_IS_DATA;
-            scratch[1] = (source_id >> 8) as u8;
-            scratch[2] = source_id as u8;
+            scratch[1..3].copy_from_slice(&source_id.to_be_bytes());
             scratch[3..11].copy_from_slice(&session_id.get().to_be_bytes());
             Ok(&scratch[..11])
         }

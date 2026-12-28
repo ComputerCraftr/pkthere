@@ -249,7 +249,7 @@ where
             Some(frontier) => frontier,
             None => return ReplayAdmissionV1::WrongSession,
         };
-        if sequence.saturating_add(capacity) < frontier as usize {
+        if u64::try_from(sequence.saturating_add(capacity)).unwrap_or(u64::MAX) < frontier {
             return ReplayAdmissionV1::OutOfRange;
         }
 
@@ -258,7 +258,9 @@ where
         let block_tag = logical_block as u64 + 1;
         let bit = 1_u64 << (sequence % REPLAY_BITS_PER_WORD);
         loop {
-            if sequence.saturating_add(capacity) < self.frontier.load_acquire() as usize {
+            if u64::try_from(sequence.saturating_add(capacity)).unwrap_or(u64::MAX)
+                < self.frontier.load_acquire()
+            {
                 return ReplayAdmissionV1::OutOfRange;
             }
             let observed = word.load_acquire();

@@ -86,7 +86,14 @@ pub(super) fn handle_worker_wake_error(
     publish_worker_reason(
         Error,
         ReceiveFailure,
-        [error.raw_os_error().map_or(0, |code| code as u64), 0, 0, 0],
+        [
+            error
+                .raw_os_error()
+                .map_or(0, |code| u64::from_ne_bytes(i64::from(code).to_ne_bytes())),
+            0,
+            0,
+            0,
+        ],
     )
     .discard_observational();
     context.stats.receive_error(CLIENT_TO_UPSTREAM);

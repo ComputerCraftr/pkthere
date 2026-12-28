@@ -49,7 +49,7 @@ impl ProcessDeadlineRuntimeV1 {
             core: ProcessShutdownDeadlineCoreV1::new(
                 AuthorityAtomic::new_u64(0, ProcessShutdownDeadlineV1),
                 AuthorityAtomic::new_u64(0, ProcessShutdownDeadlineV1),
-                RUNTIME_SHUTDOWN_DEADLINE.as_nanos() as u64,
+                u64::try_from(RUNTIME_SHUTDOWN_DEADLINE.as_nanos()).unwrap_or(u64::MAX),
             ),
             thread: AuthorityOnceLock::new(),
         }

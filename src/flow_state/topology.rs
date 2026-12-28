@@ -415,7 +415,7 @@ impl FlowTopologyV1 {
         let authority_result = AuthorityScope::enter(AuthorityInstance {
             id: FlowReadAuthority,
             flow: self.authority_id,
-            direction: (lane.0 & 1) as u8,
+            direction: (lane.0 & 1).to_le_bytes()[0],
             kind: 0,
             session: 0,
         });

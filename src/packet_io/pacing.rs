@@ -188,13 +188,21 @@ impl IcmpRealtimeTimingProfileV1 {
             // A conservative scheduling allowance for the entire post-wait
             // receive/classification transaction, not a measured WCET claim.
             bounded_packet_stage: Duration::from_nanos(
-                (SYNC_SUBMISSION_WINDOW_V1.as_nanos() / 2) as u64,
+                SYNC_SUBMISSION_WINDOW_V1
+                    .as_secs()
+                    .saturating_mul(500_000_000)
+                    + (SYNC_SUBMISSION_WINDOW_V1.subsec_nanos() as u64 / 2),
             ),
             stage_bounds: [
                 Duration::from_nanos(2_000),
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(2_000),
-                Duration::from_nanos((SYNC_SUBMISSION_WINDOW_V1.as_nanos() / 2) as u64),
+                Duration::from_nanos(
+                    SYNC_SUBMISSION_WINDOW_V1
+                        .as_secs()
+                        .saturating_mul(500_000_000)
+                        + (SYNC_SUBMISSION_WINDOW_V1.subsec_nanos() as u64 / 2),
+                ),
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(3_000),
@@ -556,8 +564,10 @@ impl IcmpRealtimeScheduleV1 {
     /// affinity and scheduler policy are thread properties and therefore may
     /// not be certified from the bootstrap thread that constructed the plan.
     pub(crate) fn bind_current_worker_execution_domain(&mut self) {
-        let mut identity = IcmpExecutionIdentityV1::capture(self.worker_count as usize)
-            .with_owner_stride(self.assignment.stride());
+        let mut identity = IcmpExecutionIdentityV1::capture(
+            usize::try_from(self.worker_count).unwrap_or(usize::MAX),
+        )
+        .with_owner_stride(self.assignment.stride());
         identity.wait_strategy = execution_domain::bind_wait_strategy_parameters_v1(
             identity.wait_strategy,
             self.profile.prestage_margin,

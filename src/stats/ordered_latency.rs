@@ -7,7 +7,7 @@ use crate::atomic_core::{
     OrderedLatencySampleV1, SystemMonotonicClockV1,
 };
 use crate::stats::publication::STATS_LATENCY_QUEUE_CAPACITY;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const NO_WINNER: usize = usize::MAX;
 
@@ -462,7 +462,7 @@ pub(super) fn rounded_ewma(state: Option<f64>) -> u64 {
     } else if value >= u64::MAX as f64 {
         u64::MAX
     } else {
-        value.round() as u64
+        Duration::try_from_secs_f64(value.round()).map_or(u64::MAX, |duration| duration.as_secs())
     }
 }
 

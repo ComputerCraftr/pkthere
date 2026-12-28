@@ -835,10 +835,10 @@ fn prepare_wire_packet<'payload>(
         0,
         0,
         0,
-        (meta.identity.destination_id >> 8) as u8,
-        meta.identity.destination_id as u8,
-        (meta.seq >> 8) as u8,
-        meta.seq as u8,
+        meta.identity.destination_id.to_be_bytes()[0],
+        meta.identity.destination_id.to_be_bytes()[1],
+        meta.seq.to_be_bytes()[0],
+        meta.seq.to_be_bytes()[1],
     ];
 
     let mut shim_storage = [0u8; ICMP_TUNNEL_SHIM_MAX_LEN];
@@ -942,7 +942,9 @@ fn prepare_wire_packet<'payload>(
                 .map(|addr| *addr.ip())
                 .ok_or(io::ErrorKind::InvalidInput)?;
 
-            let len_bytes = (total_len as u16).to_be_bytes();
+            let len_bytes = u16::try_from(total_len)
+                .map_err(|_| io::ErrorKind::InvalidInput)?
+                .to_be_bytes();
             let src_bytes = src.octets();
             let dst_bytes = dst.octets();
 

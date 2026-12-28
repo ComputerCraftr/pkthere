@@ -19,7 +19,9 @@ pub(super) fn begin_fatal_publication_scope() -> Option<AuditedOperationScope> {
 pub(super) const fn decode_exit_status(state: u64) -> Option<i32> {
     match state & super::SHUTDOWN_KIND_MASK {
         super::SHUTDOWN_RUNNING => None,
-        super::SHUTDOWN_GRACEFUL => Some(super::decode_shutdown_value(state) as i32),
+        super::SHUTDOWN_GRACEFUL => {
+            Some(i32::try_from(super::decode_shutdown_value(state)).unwrap_or(1))
+        }
         super::SHUTDOWN_FATAL_PUBLISHING | super::SHUTDOWN_FATAL_PUBLISHED => Some(1),
         _ => Some(1),
     }

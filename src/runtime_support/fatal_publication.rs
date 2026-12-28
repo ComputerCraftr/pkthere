@@ -18,7 +18,7 @@ pub(crate) fn publish_process_fatal(arguments: std::fmt::Arguments<'_>) {
         .unwrap_or(0);
     latch_runtime_fatal_emergency(
         caller.line(),
-        (static_failure_fingerprint(caller.file()) ^ message_fingerprint) as u16,
+        low_fingerprint(static_failure_fingerprint(caller.file()) ^ message_fingerprint),
     );
 }
 
@@ -50,8 +50,13 @@ pub(crate) fn publish_process_runtime_failure(failure: RuntimeFailure) {
     #[cfg(not(test))]
     latch_runtime_fatal_emergency(
         failure.source_line(),
-        static_failure_fingerprint(failure.source_file()) as u16,
+        low_fingerprint(static_failure_fingerprint(failure.source_file())),
     );
+}
+
+const fn low_fingerprint(value: u64) -> u16 {
+    let bytes = value.to_le_bytes();
+    u16::from_le_bytes([bytes[0], bytes[1]])
 }
 
 pub(crate) const fn static_failure_fingerprint(message: &'static str) -> u64 {
