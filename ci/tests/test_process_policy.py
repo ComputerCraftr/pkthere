@@ -1740,8 +1740,38 @@ def test_ci_tool_output_profile_uses_the_toml_authority() -> None:
     assert published == vars(load_ci_tool_versions(ROOT))
 
 
+@pytest.fixture
+def mocked_platform_boundary(
+    noncandidate_runner_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolate mocked orchestration; live-plan behavior has its own tests."""
+
+    def reject_live_plan(_repository: Path) -> tuple[Path | None, str]:
+        raise AssertionError("mocked platform test invoked live candidate discovery")
+
+    monkeypatch.setattr(
+        "ci.pkthere_ci.candidate_plan._generated_candidate_plan_result",
+        reject_live_plan,
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_plan_phase", lambda _: nullcontext()
+    )
+    monkeypatch.setattr(
+        TestRunner,
+        "_destroy_privileged_copy",
+        lambda _runner, path: path.unlink(missing_ok=True),
+    )
+
+
+def test_mocked_platform_boundary_rejects_live_candidate_discovery(
+    mocked_platform_boundary: None,
+) -> None:
+    with pytest.raises(AssertionError, match="invoked live candidate discovery"):
+        candidate_plan_path(ROOT)
+
+
 def test_native_platform_profile_owns_the_complete_fail_fast_lifecycle(
-    noncandidate_runner_environment: None,
+    mocked_platform_boundary: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     mocked_runner.run.return_value = CommandResult(
@@ -1787,7 +1817,7 @@ def test_native_platform_profile_owns_the_complete_fail_fast_lifecycle(
 
 
 def test_windows_and_freebsd_use_the_same_privilege_isolated_order(
-    noncandidate_runner_environment: None,
+    mocked_platform_boundary: None,
 ) -> None:
     for platform in (NativePlatform.WINDOWS, NativePlatform.FREEBSD):
         mocked_runner = Mock(spec=CommandRunner)
@@ -2081,7 +2111,7 @@ def test_windows_reality_manifest_restricts_only_direct_socket_probes() -> None:
 
 
 def test_platform_ci_runs_every_phase_before_reporting_failures(
-    noncandidate_runner_environment: None,
+    mocked_platform_boundary: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     mocked_runner.run.return_value = CommandResult(
@@ -2109,7 +2139,6 @@ def test_platform_ci_runs_every_phase_before_reporting_failures(
             raise subprocess.CalledProcessError(101, ("raw-reality",))
 
         with (
-            patch("ci.pkthere_ci.runner.candidate_plan_phase", lambda _: nullcontext()),
             patch.object(runner, "_configure_freebsd_privilege_drop"),
             patch.object(
                 runner,
@@ -2141,7 +2170,7 @@ def test_platform_ci_runs_every_phase_before_reporting_failures(
 
 
 def test_freebsd_capability_failure_does_not_mask_unprivileged_suites(
-    noncandidate_runner_environment: None,
+    mocked_platform_boundary: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     mocked_runner.run.return_value = CommandResult(
@@ -2266,7 +2295,7 @@ def test_vm_platform_lifecycle_never_executes_the_distinct_stress_phase() -> Non
 
 
 def test_freebsd_platform_defaults_are_outside_the_synced_workspace(
-    noncandidate_runner_environment: None,
+    mocked_platform_boundary: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     mocked_runner.run.return_value = CommandResult(
