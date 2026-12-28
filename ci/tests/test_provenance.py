@@ -273,7 +273,9 @@ def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
             call.kwargs == {"follow_symlinks": False} for call in chown.call_args_list
         )
         fetch.assert_called_once_with(root, vm=True)
-        assert Path(os.environ["CARGO_HOME"]) == root / ".freebsd-cache/guest/cargo-home"
+        assert (
+            Path(os.environ["CARGO_HOME"]) == root / ".freebsd-cache/guest/cargo-home"
+        )
         chown.reset_mock()
         link.unlink()
         replacement = root / "outside"
