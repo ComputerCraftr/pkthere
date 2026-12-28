@@ -1,8 +1,9 @@
 use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::atomic_core::deferred_publication::{
     ActiveSinkTransactionCoreV1, DIAGNOSTIC_PACKET_DETAIL_BYTES_V1, FreeDiagnosticDetailV1,
-    PrinterSinkBootstrapCoreV1, SinkHandoffResultV1, StartupSinkTransactionCoreV1,
-    reset_sink_capability_abandonments_for_test, sink_capability_abandonments_for_test,
+    PrinterSinkBootstrapCoreV1, SinkDegradationCapabilityV1, SinkHandoffResultV1,
+    StartupSinkTransactionCoreV1, reset_sink_capability_abandonments_for_test,
+    sink_capability_abandonments_for_test,
 };
 use crate::atomic_core::publication_control::{
     BoundWakeSocketSendV1, WakePublicationOwnerV1, WakePublicationV1, clear_wake_pending,
@@ -12,7 +13,7 @@ use crate::atomic_core::{
     ClosedEpochGateV1, ClosingEpochGateV1, EpochLanePermit, acquire_epoch_lane, close_epoch_gate,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 #[must_use]
 struct RetainedSinkV1(Arc<AtomicUsize>);
@@ -96,6 +97,15 @@ fn epoch_gate_and_lane_terminal_paths_release_each_exact_owner_once() {
     assert_eq!(lane_state.load(Ordering::Acquire), 0);
 }
 
+fn require_active_sink(
+    bootstrap: PrinterSinkBootstrapCoreV1<AtomicU8, RetainedSinkV1>,
+) -> ActiveSinkTransactionCoreV1<AtomicU8, RetainedSinkV1> {
+    match bootstrap.handoff() {
+        SinkHandoffResultV1::Active(active) => active,
+        SinkHandoffResultV1::Degraded => panic!("uncontended sink handoff degraded"),
+    }
+}
+
 #[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-startupsinktransactioncore-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-printersinkbootstrapcore-drop|drop"]
@@ -121,16 +131,15 @@ fn armed_sink_transaction_drop_is_allocation_free_and_retains_physical_sinks() {
         RetainedSinkV1(Arc::clone(&drops)),
     );
     let (active_bootstrap, _active_degradation) = active_source.prepare();
-    let active: ActiveSinkTransactionCoreV1<_, RetainedSinkV1> = match active_bootstrap.handoff() {
-        SinkHandoffResultV1::Active(active) => active,
-        SinkHandoffResultV1::Degraded => panic!("uncontended sink handoff degraded"),
-    };
+    let active: ActiveSinkTransactionCoreV1<_, RetainedSinkV1> =
+        require_active_sink(active_bootstrap);
 
     let degradation_source = StartupSinkTransactionCoreV1::new(
         std::sync::atomic::AtomicU8::new(0),
         RetainedSinkV1(Arc::clone(&drops)),
     );
-    let (degradation_bootstrap, degradation) = degradation_source.prepare();
+    let (degradation_bootstrap, degradation): (_, SinkDegradationCapabilityV1<AtomicU8>) =
+        degradation_source.prepare();
     reset_sink_capability_abandonments_for_test();
 
     let (((), deallocations), allocations) = count_allocations(|| {
@@ -167,10 +176,7 @@ fn deferred_sink_terminal_paths_release_each_exact_owner_once() {
         RetainedSinkV1(Arc::clone(&drops)),
     );
     let (active_bootstrap, active_degradation) = active_source.prepare();
-    let active = match active_bootstrap.handoff() {
-        SinkHandoffResultV1::Active(active) => active,
-        SinkHandoffResultV1::Degraded => panic!("uncontended sink handoff degraded"),
-    };
+    let active = require_active_sink(active_bootstrap);
     active.finish();
     active_degradation.release();
     assert_eq!(drops.load(Ordering::Relaxed), 1);
@@ -243,22 +249,21 @@ fn weakened_diagnostic_detail_owner_implicitly_deallocates_armed_storage() {
     );
 }
 
+fn first_wake_owner(state: &AtomicU64) -> WakePublicationOwnerV1<'_, AtomicU64> {
+    match publish_wake_generation(state).expect("wake publication") {
+        WakePublicationV1::Owner(owner) => owner,
+        WakePublicationV1::Coalesced => panic!("first wake publication was coalesced"),
+    }
+}
+
 #[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-publication-control-boundwakesocketsend-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-publication-control-wakepublicationowner-drop|drop"]
 fn armed_wake_publication_drop_is_allocation_free_and_keeps_publication_unresolved() {
     let owner_state = AtomicU64::new(0);
-    let owner: WakePublicationOwnerV1<'_, AtomicU64> =
-        match publish_wake_generation(&owner_state).expect("wake publication") {
-            WakePublicationV1::Owner(owner) => owner,
-            WakePublicationV1::Coalesced => panic!("first wake publication was coalesced"),
-        };
-
+    let owner = first_wake_owner(&owner_state);
     let bound_state = AtomicU64::new(0);
-    let bound_owner = match publish_wake_generation(&bound_state).expect("wake publication") {
-        WakePublicationV1::Owner(owner) => owner,
-        WakePublicationV1::Coalesced => panic!("first wake publication was coalesced"),
-    };
+    let bound_owner = first_wake_owner(&bound_state);
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind wake socket");
     let bound: BoundWakeSocketSendV1<'_, '_, AtomicU64> = bound_owner.bind_socket(&socket);
 
