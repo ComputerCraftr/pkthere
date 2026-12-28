@@ -32,6 +32,124 @@ use crate::worker_support::UtcPhaseAnchorV1;
 use crate::worker_support::WorkerSyncPayloadFinalityV1;
 use crate::worker_support::admission_test_support::test_config;
 
+// Draft to insert inside flow_state::send_transaction_core::sync_payload::tests.
+// These exercise controlled initial backend states, not a real syscall or
+// recovery publication. They must not be registered as behavioral evidence.
+
+#[cfg(all(not(loom), not(miri)))]
+fn controlled_failed_recovery_backend(
+    task: super::WorkerSyncSendTaskV1,
+) -> crate::flow_state::send_transaction_core::CompletedWorkerSyncSendV1 {
+    use crate::flow_state::send_transaction_core::{
+        CompletedWorkerSyncSendV1, OrdinaryPayloadSendResultV1,
+    };
+    use crate::flow_state::{
+        InitialSendOutcomeV1, RecoveryInitialSendCompletionV1, RecoveryPayloadRetentionV1,
+    };
+    use crate::net::framing_shim::SessionId;
+    use crate::net::session::HandledSendOutcome;
+    use crate::worker_support::PayloadSendResult;
+    use std::time::{Duration, Instant};
+
+    let now = Instant::now();
+    CompletedWorkerSyncSendV1 {
+        task,
+        result: PayloadSendResult::Ordinary(OrdinaryPayloadSendResultV1 {
+            outcome: HandledSendOutcome::Deferred,
+            attempted_at: now,
+            completed_at: now,
+            recovery: Some(RecoveryPayloadRetentionV1 {
+                deadline: now + Duration::from_secs(1),
+                completion: RecoveryInitialSendCompletionV1 {
+                    session: SessionId::for_tests(),
+                    sequence: 7,
+                    outcome: InitialSendOutcomeV1::Failed,
+                    completed_at: now,
+                },
+            }),
+            deferred_control: None,
+            send_identity: None,
+        }),
+    }
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+fn controlled_deferred_recovery_returns_exact_packet_without_allocating() {
+    let mut lanes = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).unwrap();
+    let mut worker = lanes.take_worker(0).unwrap();
+    let control = lanes.take_control_plane().unwrap();
+    assert!(
+        worker
+            .admit_or_supersede(payload(b"recovery-owner"))
+            .expect_admitted("admit")
+            .is_none()
+    );
+    let task = begin_due_attempt(&mut worker).expect("exact task");
+    let completed = controlled_failed_recovery_backend(task);
+    let (finished, allocations) = count_allocations(|| worker.complete_from_actual_send(completed));
+    assert_eq!(allocations, 0);
+    let (packet, backend) = finished.expect("finish").into_terminal_parts();
+    let packet = packet.expect("deferred recovery must preserve exact packet");
+    assert_eq!(packet.payload_len(), b"recovery-owner".len());
+    let (recovery, deferred) = backend.into_dispatch_continuations();
+    assert!(recovery.is_some());
+    assert!(deferred.is_none());
+    assert!(
+        worker
+            .admit_or_supersede(packet)
+            .expect_admitted("restore")
+            .is_none()
+    );
+    let finality = worker.finish_for_worker_shutdown().unwrap().into_payloads();
+    assert_eq!(finality.iter().flatten().count(), 1);
+    control.finish_for_shutdown();
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+fn controlled_reset_before_deferred_recovery_retires_exact_packet() {
+    let mut lanes = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).unwrap();
+    let mut worker = lanes.take_worker(0).unwrap();
+    let mut control = lanes.take_control_plane().unwrap();
+    assert!(
+        worker
+            .admit_or_supersede(payload(b"recovery-reset"))
+            .expect_admitted("admit")
+            .is_none()
+    );
+    let task = begin_due_attempt(&mut worker).expect("exact task");
+    control.reset_flow(0).expect("queue actual reset");
+    worker
+        .apply_reset()
+        .expect("apply reset while task is leased");
+    let completed = controlled_failed_recovery_backend(task);
+    let (finished, allocations) = count_allocations(|| worker.complete_from_actual_send(completed));
+    assert_eq!(allocations, 0);
+    let (packet, backend) = finished.expect("finish").into_terminal_parts();
+    assert!(
+        packet.is_none(),
+        "reset packet must not be published as recovery"
+    );
+    let (recovery, deferred) = backend.into_dispatch_continuations();
+    assert!(recovery.is_some());
+    assert!(deferred.is_none());
+    let (retired, disposition) = worker
+        .take_retired()
+        .unwrap()
+        .expect("exact retired packet")
+        .into_parts_for_test();
+    assert_eq!(retired.payload_len(), b"recovery-reset".len());
+    assert_eq!(
+        disposition,
+        crate::worker_support::PacketDisposition::HandshakeResetDrop
+    );
+    assert!(worker.take_retired().unwrap().is_none());
+    let finality = worker.finish_for_worker_shutdown().unwrap().into_payloads();
+    assert!(finality.iter().all(Option::is_none));
+    control.finish_for_shutdown();
+}
+
 fn payload(bytes: &'static [u8]) -> BufferedPayload {
     payload_at(bytes, std::time::Instant::now(), 41000, 1, 1)
 }
