@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.build_environment import stored_git_environment
 from ci.pkthere_ci.candidate_plan import (
@@ -77,7 +78,7 @@ def verify_runtime_candidate(
     raw: object = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("portable candidate manifest is not an object")
-    manifest = {str(key): value for key, value in raw.items()}
+    manifest = {str(key): value for key, value in cast(dict[str, object], raw).items()}
     candidate_tree = _string_field(manifest, "candidate_tree")
     runtime_tree = _string_field(manifest, "runtime_tree")
     object_format = _string_field(manifest, "object_format")
@@ -103,7 +104,7 @@ def verify_runtime_candidate(
     raw_plan: object = json.loads(candidate_plan_path.read_text(encoding="utf-8"))
     if not isinstance(raw_plan, dict):
         raise TypeError("runtime candidate plan is not an object")
-    plan = {str(key): value for key, value in raw_plan.items()}
+    plan = {str(key): value for key, value in cast(dict[str, object], raw_plan).items()}
     if frozenset(artifact_hashes) != planned_runtime_executables(plan):
         raise RuntimeError("runtime executable set differs from candidate plan")
     if (
@@ -396,7 +397,7 @@ def _string_map(value: object, field: str) -> dict[str, str]:
     if not isinstance(value, Mapping) or not value:
         raise RuntimeError(f"portable candidate manifest has no {field}")
     result: dict[str, str] = {}
-    for key, item in value.items():
+    for key, item in cast(Mapping[object, object], value).items():
         if not isinstance(key, str) or not isinstance(item, str):
             raise TypeError(f"portable candidate manifest has invalid {field}")
         if (

@@ -7,6 +7,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from ci.pkthere_ci.command_runner import CommandRunner
 from ci.pkthere_ci.timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
@@ -120,7 +121,7 @@ def cargo_executables(
         executable = message.get("executable")
         if not isinstance(target, dict) or not isinstance(executable, str):
             continue
-        name = target.get("name")
+        name = cast(dict[str, object], target).get("name")
         if isinstance(name, str) and name in target_names:
             if name in found:
                 raise RuntimeError(
@@ -201,7 +202,9 @@ def cargo_messages(
             raise TypeError(
                 f"line {line_number} was a JSON value that was not an object"
             )
-        messages.append({str(key): item for key, item in value.items()})
+        messages.append(
+            {str(key): item for key, item in cast(dict[str, object], value).items()}
+        )
     return messages
 
 
@@ -210,7 +213,7 @@ def rendered_diagnostics(messages: Iterable[dict[str, object]]) -> Iterable[str]
         compiler_message = message.get("message")
         if not isinstance(compiler_message, dict):
             continue
-        rendered = compiler_message.get("rendered")
+        rendered = cast(dict[str, object], compiler_message).get("rendered")
         if isinstance(rendered, str):
             yield rendered
 
@@ -220,22 +223,28 @@ def cargo_benchmark_targets(metadata: str) -> tuple[tuple[str, str], ...]:
     value: object = json.loads(metadata)
     if not isinstance(value, dict):
         raise TypeError("Cargo benchmark metadata is not an object")
+    value = cast(dict[str, object], value)
     packages, members = value.get("packages"), value.get("workspace_members")
     if not isinstance(packages, list) or not isinstance(members, list):
         raise TypeError("Cargo benchmark metadata lacks workspace packages")
     result: set[tuple[str, str]] = set()
-    for package in packages:
-        if not isinstance(package, dict):
+    for item in cast(list[object], packages):
+        if not isinstance(item, dict):
             raise TypeError("Cargo benchmark package is not an object")
-        if package.get("id") not in members:
+        package = cast(dict[str, object], item)
+        if package.get("id") not in cast(list[object], members):
             continue
         name, targets = package.get("name"), package.get("targets")
         if not isinstance(name, str) or not isinstance(targets, list):
             raise TypeError("Cargo benchmark package lacks target identities")
-        for target in targets:
-            if not isinstance(target, dict) or not isinstance(target.get("kind"), list):
+        for item in cast(list[object], targets):
+            if not isinstance(item, dict):
                 raise TypeError("Cargo benchmark target has no kind")
-            if "bench" not in target["kind"]:
+            target = cast(dict[str, object], item)
+            kind = target.get("kind")
+            if not isinstance(kind, list):
+                raise TypeError("Cargo benchmark target has no kind")
+            if "bench" not in cast(list[object], kind):
                 continue
             target_name = target.get("name")
             if not isinstance(target_name, str) or not target_name:
