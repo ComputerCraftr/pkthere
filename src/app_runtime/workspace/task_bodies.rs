@@ -135,13 +135,13 @@ mod tests {
         for mode in [WorkerFlowMode::SharedFlow, WorkerFlowMode::SingleFlow] {
             for pairs in [1, 3] {
                 let mut plan = planned(pairs, mode);
-                let mut measured_bytes = 0;
+                let stats_bytes = measured(plan.issue_stats_task().unwrap());
+                let diagnostic_bytes = measured(plan.issue_diagnostic_task().unwrap());
+                let mut measured_bytes = stats_bytes + diagnostic_bytes;
                 for _ in 0..pairs {
                     measured_bytes += measured(plan.issue_client_task().unwrap());
                     measured_bytes += measured(plan.issue_upstream_task().unwrap());
                 }
-                measured_bytes += measured(plan.issue_stats_task().unwrap());
-                measured_bytes += measured(plan.issue_diagnostic_task().unwrap());
                 assert_eq!(measured_bytes, plan.bytes.worker_and_printer_task_bodies);
                 assert_eq!(measured_bytes, task_body_bytes(pairs).unwrap());
                 assert!(plan.issue_client_task().is_err());
