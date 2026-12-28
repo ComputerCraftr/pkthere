@@ -107,7 +107,7 @@ fn functions(index: &RustSemanticIndex) -> Vec<Function> {
                     target: target.clone(),
                     signature: record.signature.to_token_stream().to_string(),
                     body: record.syntax.to_token_stream().to_string(),
-                    implementation: record.implementation_declaration.clone(),
+                    implementation: record.implementation_header.to_token_stream().to_string(),
                     bindings: format!(
                         "{};features={:?};dependencies={:?}",
                         record.review_binding_context(),

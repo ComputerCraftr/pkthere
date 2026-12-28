@@ -150,10 +150,7 @@ impl FunctionRecord {
             "imports={:?};aliases={:?};implementation={}",
             self.imports,
             self.aliases,
-            self.implementation_header
-                .as_ref()
-                .map(|header| header.to_token_stream().to_string())
-                .unwrap_or_default()
+            self.implementation_header.to_token_stream()
         )
     }
     pub(crate) fn nominal_owner_path(&self) -> Option<&[String]> {
