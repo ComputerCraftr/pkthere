@@ -117,6 +117,57 @@ fn exact_renamed_owner_is_measured_through_a_shared_helper() {
 }
 
 #[test]
+fn typed_callback_is_counted_only_after_exact_scoped_worker_join() {
+    let prefix = "fn harness<F: FnOnce(Active) + Send>(callback: F) { std::thread::scope(|scope| {";
+    let suffix =
+        "}); } #[test] fn proof() { harness(|owner| { let _ = measured(|| owner.execute()); }); }";
+    assert!(binds(
+        &format!(
+            "{prefix} let worker = scope.spawn(|| callback(Active)); worker.join().unwrap(); {suffix}"
+        ),
+        "invoke"
+    ));
+    assert!(!binds(
+        &format!("{prefix} let _worker = scope.spawn(|| callback(Active)); {suffix}"),
+        "invoke"
+    ));
+    assert!(!binds(
+        &format!(
+            "{prefix} let worker = scope.spawn(|| callback(Active)); let _ = worker.join(); {suffix}"
+        ),
+        "invoke"
+    ));
+    assert!(!binds(
+        &format!("{prefix} let worker = scope.spawn(|| {{}}); worker.join().unwrap(); {suffix}"),
+        "invoke"
+    ));
+    let wrong = format!("{prefix} let worker = scope.spawn(|| callback(crate::decoy::Owner)); worker.join().unwrap(); {suffix}").replace("FnOnce(Active)", "FnOnce(crate::decoy::Owner)");
+    assert!(!binds(&wrong, "invoke"));
+    assert!(!binds(
+        &format!(
+            "{prefix} let worker = scope.spawn(|| callback(Active)); if false {{ worker.join().unwrap(); }} {suffix}"
+        ),
+        "invoke"
+    ));
+}
+
+#[test]
+fn parameterized_closure_does_not_gain_owner_from_unrelated_argument() {
+    assert!(binds(
+        "#[test] fn proof() { let callback = |owner| measured(|| owner.execute()); callback(Active); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { let callback = |owner| measured(|| owner.execute()); callback(crate::decoy::Owner); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { let callback = |owner| measured(|| owner.execute()); }",
+        "invoke"
+    ));
+}
+
+#[test]
 fn exact_helper_runs_inside_measurement_not_just_in_test_reachability() {
     assert!(binds(
         "fn shared(owner: Active) { owner.execute(); } #[test] fn proof() { measured(|| shared(Active)); }",
@@ -788,6 +839,7 @@ fn joined_standard_thread_executes_only_its_own_measured_closure() {
     }
     for body in [
         "#[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())); }",
+        "#[test] fn proof() { let _ = std::thread::spawn(|| measured(|| Active.execute())).join(); }",
         "#[test] fn proof() { measured(|| std::thread::spawn(|| Active.execute()).join().unwrap()); }",
         "mod std { pub mod thread { pub fn spawn<F>(_: F) {} } } #[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())).join(); }",
         "#[test] fn proof() { let std = (); std::thread::spawn(|| measured(|| Active.execute())).join(); }",

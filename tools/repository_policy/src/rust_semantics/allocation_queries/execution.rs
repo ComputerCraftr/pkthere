@@ -23,7 +23,15 @@ enum Value {
     Tuple(Vec<Value>),
     Array(Vec<Value>),
     CheckedPayload(Box<Value>),
-    Spawned(Box<Closure>),
+    Spawned {
+        id: usize,
+        closure: Box<Closure>,
+    },
+    Joined {
+        id: usize,
+        closure: Box<Closure>,
+    },
+    ScopedThreadScope,
     Boolean(bool),
     Integer(u128),
     Count(usize),
@@ -33,6 +41,7 @@ enum Value {
 #[derive(Clone)]
 struct Closure {
     function: String,
+    parameters: Vec<syn::Pat>,
     body: syn::Expr,
     environment: Environment,
 }
@@ -60,6 +69,8 @@ pub(super) struct Execution<'a, 'index> {
     measurement: AllocationMeasurement,
     active: BTreeSet<String>,
     measured_scopes: Vec<usize>,
+    next_spawn_id: usize,
+    joined_spawns: BTreeSet<usize>,
     halted: bool,
 }
 
@@ -70,6 +81,8 @@ impl<'a, 'index> Execution<'a, 'index> {
             measurement: AllocationMeasurement::default(),
             active: BTreeSet::new(),
             measured_scopes: Vec::new(),
+            next_spawn_id: 0,
+            joined_spawns: BTreeSet::new(),
             halted: false,
         }
     }
@@ -390,6 +403,7 @@ impl<'a, 'index> Execution<'a, 'index> {
             syn::Expr::Try(value) => {
                 match self.expression(function, &value.expr, environment, measured) {
                     Value::CheckedPayload(payload) => *payload,
+                    Value::Joined { id, closure } => self.complete_join(id, closure),
                     _ => Value::Unknown,
                 }
             }
@@ -435,13 +449,12 @@ impl<'a, 'index> Execution<'a, 'index> {
             syn::Expr::Unsafe(block) => {
                 self.scoped_block(function, &block.block, environment, measured)
             }
-            syn::Expr::Closure(closure) if closure.inputs.is_empty() => {
-                Value::Closure(Box::new(Closure {
-                    function: qualified_function_name(function),
-                    body: (*closure.body).clone(),
-                    environment: environment.clone(),
-                }))
-            }
+            syn::Expr::Closure(closure) => Value::Closure(Box::new(Closure {
+                function: qualified_function_name(function),
+                parameters: closure.inputs.iter().cloned().collect(),
+                body: (*closure.body).clone(),
+                environment: environment.clone(),
+            })),
             syn::Expr::Call(call) => self.call(function, call, environment, measured),
             syn::Expr::MethodCall(call) => self.method(function, call, environment, measured),
             syn::Expr::Struct(value) => {
@@ -607,10 +620,16 @@ impl<'a, 'index> Execution<'a, 'index> {
             && self.bindings.nominal(function, owner).as_deref() == Some(expected_owner)
     }
 
-    fn invoke_closure(&mut self, value: Value, measured: bool) -> Value {
+    fn invoke_closure(&mut self, value: Value, arguments: Vec<Value>, measured: bool) -> Value {
         let Value::Closure(mut closure) = value else {
             return Value::Unknown;
         };
+        if closure.parameters.len() != arguments.len() {
+            return Value::Unknown;
+        }
+        for (parameter, argument) in closure.parameters.iter().zip(arguments) {
+            bind_pattern(parameter, argument, &mut closure.environment);
+        }
         let bindings = self.bindings;
         let Some(function) = bindings.resolver.function(&closure.function) else {
             return Value::Unknown;
@@ -716,7 +735,7 @@ impl<'a, 'index> Execution<'a, 'index> {
         }
         let syn::Expr::Path(path) = call.func.as_ref() else {
             let callable = self.expression(function, &call.func, environment, measured);
-            return self.invoke_closure(callable, measured);
+            return self.invoke_closure(callable, arguments, measured);
         };
         if path.qself.is_some() {
             return Value::Unknown;
@@ -724,11 +743,7 @@ impl<'a, 'index> Execution<'a, 'index> {
         if let Some(name) = path.path.get_ident()
             && let Some(value) = environment.get(&name.to_string())
         {
-            return if arguments.is_empty() {
-                self.invoke_closure(value.clone(), measured)
-            } else {
-                Value::Unknown
-            };
+            return self.invoke_closure(value.clone(), arguments, measured);
         }
         let parts = path_parts(&path.path);
         if parts.first().is_some_and(|first| {
@@ -752,8 +767,11 @@ impl<'a, 'index> Execution<'a, 'index> {
                 let scope = self.measurement.scopes.len();
                 self.measurement.scopes.push(MeasuredScope::default());
                 self.measured_scopes.push(scope);
-                let result =
-                    self.invoke_closure(arguments.into_iter().next().unwrap_or_default(), true);
+                let result = self.invoke_closure(
+                    arguments.into_iter().next().unwrap_or_default(),
+                    Vec::new(),
+                    true,
+                );
                 self.measured_scopes.pop();
                 return Value::Tuple(vec![result, Value::Count(scope)]);
             }
@@ -767,12 +785,46 @@ impl<'a, 'index> Execution<'a, 'index> {
         {
             // Reviewed std contract: retain the actual callback until the exact
             // returned JoinHandle is joined. Spawn alone proves no completion.
-            return Value::Spawned(closure);
+            return self.spawned(closure);
+        }
+        if arguments.len() == 1
+            && bindings
+                .standard_path(function, &path.path)
+                .is_some_and(|path| path == ["std", "thread", "scope"])
+        {
+            return self.invoke_closure(
+                arguments.into_iter().next().unwrap_or_default(),
+                vec![Value::ScopedThreadScope],
+                measured,
+            );
         }
         if measured && arguments.len() == 1 && self.is_drop(function, &path.path) {
             self.record_drop(&arguments[0]);
         }
         Value::Unknown
+    }
+
+    fn spawned(&mut self, closure: Box<Closure>) -> Value {
+        if !closure.parameters.is_empty() {
+            return Value::Unknown;
+        }
+        let id = self.next_spawn_id;
+        let Some(next) = id.checked_add(1) else {
+            return Value::Unknown;
+        };
+        self.next_spawn_id = next;
+        Value::Spawned { id, closure }
+    }
+
+    fn complete_join(&mut self, id: usize, closure: Box<Closure>) -> Value {
+        if !self.joined_spawns.insert(id) {
+            return Value::Unknown;
+        }
+        // An allocation scope belongs to its executing thread, not its parent.
+        let parent = std::mem::take(&mut self.measured_scopes);
+        let result = self.invoke_closure(Value::Closure(closure), Vec::new(), false);
+        self.measured_scopes = parent;
+        result
     }
 
     fn record_drop(&mut self, value: &Value) {
@@ -818,14 +870,22 @@ impl<'a, 'index> Execution<'a, 'index> {
                 .map(|argument| self.expression(function, argument, environment, measured)),
         );
         let (owner, allow_consuming, allow_mutable) = match receiver {
-            Value::Spawned(closure) if call.method == "join" && call.args.is_empty() => {
-                // Joining establishes callback execution, but thread-local
-                // allocator measurement does not propagate from the parent.
-                // Contract: https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join
-                let parent = std::mem::take(&mut self.measured_scopes);
-                let result = self.invoke_closure(Value::Closure(closure), false);
-                self.measured_scopes = parent;
-                return Value::CheckedPayload(Box::new(result));
+            Value::ScopedThreadScope if call.method == "spawn" && call.args.len() == 1 => {
+                return match arguments.into_iter().nth(1) {
+                    Some(Value::Closure(closure)) => self.spawned(closure),
+                    _ => Value::Unknown,
+                };
+            }
+            Value::Spawned { id, closure } if call.method == "join" && call.args.is_empty() => {
+                // A discarded join result can hide an assertion panic. Grant
+                // execution credit only after the result is checked below.
+                return Value::Joined { id, closure };
+            }
+            Value::Joined { id, closure }
+                if call.method == "unwrap" && call.args.is_empty()
+                    || call.method == "expect" && call.args.len() == 1 =>
+            {
+                return self.complete_join(id, closure);
             }
             Value::CheckedPayload(payload)
                 if call.method == "unwrap" && call.args.is_empty()
