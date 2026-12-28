@@ -10,10 +10,13 @@
   invocation, reusing its sysroot and compilation cache. Missing completions
   still fail; target batching does not reuse behavioral results across trees.
 
-Start with the [checkout and bootstrap steps](../README.md#test-and-quality-commands).
+Start with the [checkout and build steps](../README.md#prerequisites-and-install).
 Run relevant checks from the repository root. Use a Python environment with
 the quality tools pinned in `pyproject.toml`. Pass `-B` so Python leaves the
 verified dependency checkout unchanged.
+
+To provision the quality tools, run
+`python3 -B -m ci.pkthere_ci bootstrap-quality-tools --log quality-bootstrap.log`.
 
 ```text
 cargo fmt --all -- --check
