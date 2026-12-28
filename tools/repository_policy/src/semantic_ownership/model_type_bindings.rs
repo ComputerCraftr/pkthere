@@ -446,11 +446,8 @@ impl ModeledTypeBindings {
             {
                 return None;
             }
-            let arguments = std::mem::replace(
-                &mut nominal.segments.last_mut()?.arguments,
-                syn::PathArguments::None,
-            );
-            let arguments = match &arguments {
+            nominal.segments.last_mut()?.arguments = syn::PathArguments::None;
+            let arguments = match &path.path.segments.last()?.arguments {
                 syn::PathArguments::None => Vec::new(),
                 syn::PathArguments::AngleBracketed(arguments) => arguments
                     .args
