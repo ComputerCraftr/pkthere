@@ -5,6 +5,7 @@ use super::{
 };
 use crate::allocation_test_support::count_allocations;
 use crate::app_runtime::ReturnedWorkerResourcesV1;
+use crate::atomic_core::AtomicU8Authority;
 use crate::authority::AuditDirection;
 use crate::runtime_support::{
     PanicTerminalGuardV1, RuntimeFailure, ShutdownControllerV1, ThreadOutcome, ThreadRole,

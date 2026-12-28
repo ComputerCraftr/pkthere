@@ -12,8 +12,7 @@ use crate::flow_state::{
     ReplyIdControlSendCompletion, ReplyIdHandshakeAck, ReplyIdHandshakeAckIgnored,
     ReplyIdHandshakeBegin, ReplyIdHandshakeCommitTokenV1, ReplyIdHandshakeInvariantError,
     ReplyIdHandshakeTransitionError, SessionPoolStateSnapshot, TxHandshakeAckExecutionV1,
-    handshake, observations, publish_control_observation_fixture_v1, relay_reply,
-    session_authority, test_support,
+    handshake, publish_control_observation_fixture_v1, session_authority, test_support,
 };
 use crate::test_timing::SOCKET_IO_TEST_WAIT;
 

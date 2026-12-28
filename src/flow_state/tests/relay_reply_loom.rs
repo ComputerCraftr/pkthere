@@ -1,11 +1,11 @@
 #![cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 
-use crate::flow_state::tests::FlowRuntimeStateV1;
-use crate::flow_state::tests::relay_reply::{
+use crate::flow_state::relay_reply::{
     RelayReplyAtomicBoolV1, RelayReplyAtomicU64V1, RelayReplyCoreV1, RelayReplyRejectionV1,
     RelayTransportArmPublicationV1, RelayTransportObservationPublicationV1,
     relay_transport_test_publications_v1, replacement_relay_transport_test_publications_v1,
 };
+use crate::flow_state::tests::FlowRuntimeStateV1;
 use crate::flow_state::tests::test_support::activate_upstream_session;
 use crate::net::framing_shim::SessionId;
 use crate::net::icmp_sequence::AdmittedReplySequenceV1;

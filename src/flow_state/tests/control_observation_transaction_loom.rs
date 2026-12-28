@@ -1,7 +1,7 @@
 #![cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 
 use super::{ControlTransactionKeyV1, FlowRuntimeStateV1, publish_control_observation_fixture_v1};
-use crate::flow_state::tests::observations::TxControlObservationV1;
+use crate::flow_state::observations::TxControlObservationV1;
 use crate::net::framing_shim::{IcmpTunnelControl, SessionActivated, SessionId, SessionKey};
 use crate::net::payload::IcmpPayloadMeta;
 use std::time::Instant;
