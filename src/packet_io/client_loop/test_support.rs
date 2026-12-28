@@ -353,19 +353,18 @@ impl<'runtime> CompleteClientIterationFixtureV1<'runtime> {
             "actual readiness wait must retain its resumption in the prepared slot"
         );
         self.execute();
-        assert_eq!(
+        // The prepared slot has terminalized. Its wait and dispatch stages
+        // now belong to the emitted slot record, not the next idle capture.
+        assert!(matches!(
             self.owner
                 .resources
-                .as_deref_mut()
-                .expect("complete client resources")
+                .as_deref()
+                .unwrap()
                 .state
                 .sync_payload
-                .as_mut()
-                .and_then(super::SyncWorkerCustodyV1::timing_wait)
-                .map(|capture| capture.post_wait_state_for_test()),
-            Some((true, 15)),
-            "actual worker dispatch and serving acquisition must extend the retained wait capture"
-        );
+                .as_ref(),
+            Some(super::SyncWorkerCustodyV1::Idle(_))
+        ));
     }
 
     #[cfg(loom)]

@@ -807,6 +807,10 @@ mod tests {
         #[cfg(not(loom))]
         if matches!(scenario, Scenario::Progress) {
             assert_eq!(
+                slot_records[0].post_wait_presence, 15,
+                "actual worker dispatch and serving acquisition must extend the retained wait capture"
+            );
+            assert_eq!(
                 slot_records[0].stage_presence & 12,
                 12,
                 "idle wait survives preparation and exact terminal"
