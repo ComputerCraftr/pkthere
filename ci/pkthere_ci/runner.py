@@ -90,7 +90,6 @@ from ci.pkthere_ci.timing import (
     load_ci_tool_versions,
 )
 from docker.alpine.ci import Orchestrator
-from verified_tooling.ci_plan.libtest import libtest_inventory
 
 
 def _bind_allocation_evidence_selections(
@@ -1824,21 +1823,6 @@ class TestRunner(RealityRunnerMixin):
                 (str(executable), "--list"),
                 environment=environment,
             )
-            try:
-                discovered = libtest_inventory(listing.stdout)
-            except ValueError as error:
-                raise RuntimeError(
-                    f"{label} returned an invalid test inventory: {error}"
-                ) from error
-            missing = sorted(
-                selection.test_name
-                for selection in owned_selections
-                if selection.test_name not in discovered
-            )
-            if missing:
-                raise RuntimeError(
-                    f"{label} omitted selected test identities: {missing}"
-                )
             for selection in owned_selections:
                 executables[selection.evidence_id] = executable
                 listings[selection.evidence_id] = listing

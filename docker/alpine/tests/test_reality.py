@@ -211,7 +211,11 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
             *alpine_concurrency_tests_for_platform("linux"),
             *privileged_icmp_tests_after_raw_capability(),
         )
-        return "".join(f"{selection.test_name}: test\n" for selection in selections)
+        names = tuple(dict.fromkeys(selection.test_name for selection in selections))
+        return (
+            "".join(f"{name}: test\n" for name in names)
+            + f"\n{len(names)} tests, 0 benchmarks\n"
+        )
 
     def record_complete_suite(
         executable: str,
@@ -470,7 +474,7 @@ def test_exact_test_preflight_fails_closed_when_selection_is_missing() -> None:
     listed = CommandResult(
         argv=("tests", "--list"),
         returncode=0,
-        stdout="present::test: test\n",
+        stdout="present::test: test\n\n1 test, 0 benchmarks\n",
         stderr="",
         duration_seconds=0.01,
     )
@@ -482,6 +486,34 @@ def test_exact_test_preflight_fails_closed_when_selection_is_missing() -> None:
             processes.require_rust_test(
                 "tests", "missing::test", timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS
             )
+
+
+@pytest.mark.parametrize(
+    "defect", ["missing-total", "wrong-total", "duplicate-other", "trailing-output"]
+)
+def test_exact_reality_never_runs_after_invalid_harness_inventory(
+    renamed_selection: CargoTestSelection, defect: str
+) -> None:
+    name = renamed_selection.test_name
+    listing = f"{name}: test\n"
+    if defect == "duplicate-other":
+        listing += "other::case: test\nother::case: test\n"
+    if defect != "missing-total":
+        count = (
+            2 if defect == "wrong-total" else 3 if defect == "duplicate-other" else 1
+        )
+        listing += f"\n{count} tests, 0 benchmarks\n"
+    if defect == "trailing-output":
+        listing += "unexpected trailing output\n"
+    with (
+        patch.object(reality, "rust_test_listing", return_value=listing),
+        patch.object(reality, "run_reality_test") as execute,
+        pytest.raises(RuntimeError, match="complete inventory"),
+    ):
+        reality.run_exact_reality_test(
+            renamed_selection, "renamed-test", ("renamed-test",), 1.0, {}
+        )
+    execute.assert_not_called()
 
 
 def test_suite_preflight_fails_closed_when_executable_lists_zero_tests() -> None:

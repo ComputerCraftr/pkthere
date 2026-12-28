@@ -479,6 +479,7 @@ def test_authority_public_entry_rejects_failed_process_with_green_output(
         selections: tuple[CargoTestSelection, ...], _environment: object, _label: str
     ) -> tuple[dict[str, Path], dict[str, CommandResult]]:
         listing = "".join(f"{item.test_name}: test\n" for item in selections)
+        listing += f"\n{len(selections)} tests, 0 benchmarks\n"
         result = CommandResult((str(executable), "--list"), 0, listing, "", 0.1)
         return (
             {item.evidence_id: executable for item in selections},

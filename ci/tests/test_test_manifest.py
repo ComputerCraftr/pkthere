@@ -168,7 +168,7 @@ def test_evidence_binding_requires_the_exact_discovered_target_test() -> None:
     selection = raw_socket_reality_test()
     executable = str(Path(tempfile.gettempdir()) / "socket-reality-test")
     binding = selection.bind_discovered_test(
-        f"{selection.test_name}: test\n", executable
+        f"{selection.test_name}: test\n\n1 test, 0 benchmarks\n", executable
     )
     assert binding.evidence_id == selection.evidence_id
     assert binding.invariant_id == selection.invariant_id
@@ -211,7 +211,9 @@ def test_unknown_or_misclassified_evidence_cannot_bind() -> None:
         ci_phase=original.ci_phase,
     )
     with pytest.raises(RuntimeError, match="unknown release evidence ID"):
-        unknown.bind_discovered_test(f"{unknown.test_name}: test\n", executable)
+        unknown.bind_discovered_test(
+            f"{unknown.test_name}: test\n\n1 test, 0 benchmarks\n", executable
+        )
     wrong_class = CargoTestSelection(
         evidence_id=original.evidence_id,
         package=original.package,
@@ -225,7 +227,9 @@ def test_unknown_or_misclassified_evidence_cannot_bind() -> None:
         ci_phase=original.ci_phase,
     )
     with pytest.raises(RuntimeError, match="evidence class mismatch"):
-        wrong_class.bind_discovered_test(f"{wrong_class.test_name}: test\n", executable)
+        wrong_class.bind_discovered_test(
+            f"{wrong_class.test_name}: test\n\n1 test, 0 benchmarks\n", executable
+        )
 
 
 def test_every_selection_has_a_release_evidence_class() -> None:
@@ -270,8 +274,17 @@ def test_rust_test_discovery_fails_closed_for_zero_or_missing_selections() -> No
         require_nonempty_rust_tests(frozenset(), "fixture executable")
     with pytest.raises(RuntimeError, match="missing::test"):
         require_listed_rust_test(discovered, "missing::test")
-    require_exactly_one_listed_rust_test("alpha::works: test\n", "alpha::works")
-    for output in ("", "alpha::works: test\nalpha::works: test\n"):
+    require_exactly_one_listed_rust_test(
+        "alpha::works: test\n\n1 test, 0 benchmarks\n", "alpha::works"
+    )
+    for output in (
+        "",
+        "alpha::works: test\n",
+        "alpha::works: test\n\n2 tests, 0 benchmarks\n",
+        "alpha::works: test\nalpha::works: test\n\n2 tests, 0 benchmarks\n",
+        "alpha::works: test\nother::case: test\nother::case: test\n\n3 tests, 0 benchmarks\n",
+        "alpha::works: test\n\n1 test, 0 benchmarks\nforeign trailing output\n",
+    ):
         with pytest.raises(RuntimeError, match="alpha::works"):
             require_exactly_one_listed_rust_test(output, "alpha::works")
 

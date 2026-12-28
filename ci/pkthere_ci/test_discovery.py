@@ -3,6 +3,8 @@
 import re
 from collections import Counter
 
+from verified_tooling.ci_plan.libtest import libtest_inventory
+
 _RUST_TEST_COMPLETION = re.compile(
     r"(?m)^test (?P<name>.+?)(?: - should panic)? "
     r"\.\.\. (?P<status>ok|FAILED|ignored)$"
@@ -113,10 +115,15 @@ def require_listed_rust_test(discovered: frozenset[str], test_name: str) -> None
 
 
 def require_exactly_one_listed_rust_test(output: str, test_name: str) -> None:
-    count = listed_rust_test_counts(output)[test_name]
-    if count != 1:
+    try:
+        inventory = libtest_inventory(output)
+    except ValueError as error:
         raise RuntimeError(
-            f"required exact test must be listed once: {test_name} (found {count})"
+            f"required exact test must be listed once in a complete inventory: {test_name}: {error}"
+        ) from error
+    if test_name not in inventory:
+        raise RuntimeError(
+            f"required exact test must be listed once: {test_name} (found 0)"
         )
 
 

@@ -1725,7 +1725,8 @@ def test_raw_semantic_listing_uses_resolved_executable_before_grant(
     listing = CommandResult(
         (str(base), "--list"),
         0,
-        "deep::renamed_case: test\n" if listing_valid else "foreign::case: test\n",
+        ("deep::renamed_case: test\n" if listing_valid else "foreign::case: test\n")
+        + "\n1 test, 0 benchmarks\n",
         "",
         0.1,
     )
@@ -1796,7 +1797,7 @@ def test_raw_reality_failure_cannot_unlock_privileged_semantic_tests() -> None:
     listing = CommandResult(
         argv=("socket-reality-test", "--list"),
         returncode=0,
-        stdout=f"{raw_socket_reality_test().test_name}: test\n",
+        stdout=f"{raw_socket_reality_test().test_name}: test\n\n1 test, 0 benchmarks\n",
         stderr="",
         duration_seconds=0.1,
     )
