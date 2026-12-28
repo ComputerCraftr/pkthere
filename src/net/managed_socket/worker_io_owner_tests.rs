@@ -443,17 +443,12 @@ fn abandoned_realtime_socket_preparation_retains_authority_and_excludes_a_succes
 
         let (prestaged, allocations): (PrestagedManagedRealtimeSendV1, usize) =
             count_allocations(|| {
-                match lease.prestage_realtime_send(
+                require_prestaged(lease.prestage_realtime_send(
                     schedule.socket_worker_lane(),
                     schedule.transmit_direction(),
                     &buffers,
                     &destination,
-                ) {
-                    Prepared { transaction, .. } => transaction,
-                    Rejected { .. } => {
-                        panic!("exact socket owner should prepare before authorization")
-                    }
-                }
+                ))
             });
         assert_eq!(allocations, 0, "socket route pre-stage allocated");
         assert_eq!(schedule.audit_evidence().assigned_slots, 0);

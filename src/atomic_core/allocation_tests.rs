@@ -110,7 +110,6 @@ fn require_active_sink(
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-startupsinktransactioncore-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-printersinkbootstrapcore-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-activesinktransactioncore-drop|drop"]
-#[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-sinkdegradationcapability-drop|drop"]
 fn armed_sink_transaction_drop_is_allocation_free_and_retains_physical_sinks() {
     let drops = Arc::new(AtomicUsize::new(0));
     let startup: StartupSinkTransactionCoreV1<_, RetainedSinkV1> =
@@ -134,6 +133,21 @@ fn armed_sink_transaction_drop_is_allocation_free_and_retains_physical_sinks() {
     let active: ActiveSinkTransactionCoreV1<_, RetainedSinkV1> =
         require_active_sink(active_bootstrap);
 
+    let ((), allocations) = count_allocations(|| {
+        drop(startup);
+        drop(bootstrap);
+        drop(active);
+    });
+
+    assert_eq!(allocations, 0);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    assert_eq!(Arc::strong_count(&drops), 4);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-atomic-core-deferred-publication-sinkdegradationcapability-drop|drop"]
+fn abandoned_degradation_retains_the_sink_until_handoff() {
+    let drops = Arc::new(AtomicUsize::new(0));
     let degradation_source = StartupSinkTransactionCoreV1::new(
         std::sync::atomic::AtomicU8::new(0),
         RetainedSinkV1(Arc::clone(&drops)),
@@ -150,20 +164,14 @@ fn armed_sink_transaction_drop_is_allocation_free_and_retains_physical_sinks() {
     assert_eq!(allocations, 0);
     assert_eq!(deallocations, 0);
     assert_eq!(sink_capability_abandonments_for_test(), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
     assert!(matches!(
         degradation_bootstrap.handoff(),
         SinkHandoffResultV1::Degraded
     ));
 
-    let ((), allocations) = count_allocations(|| {
-        drop(startup);
-        drop(bootstrap);
-        drop(active);
-    });
-
-    assert_eq!(allocations, 0);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
-    assert_eq!(Arc::strong_count(&drops), 4);
+    assert_eq!(Arc::strong_count(&drops), 1);
 }
 
 #[test]
