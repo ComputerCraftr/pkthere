@@ -118,7 +118,7 @@ impl RuntimeWorkspacePlanV1 {
 #[cfg(all(test, not(loom), not(miri)))]
 mod tests {
     use super::{ControlManagerWorkspaceDimensionV1, RuntimeWorkspacePlanV1};
-    use crate::allocation_test_support::count_allocation_bytes;
+    use crate::allocation_test_support::{count_allocation_bytes, count_allocations};
     use crate::cli::{WorkerFlowMode, default_icmp_ready_session_target};
     use crate::control_plane::control_deadline_workspace_bytes_v1;
     use crate::control_plane::control_thread_body_bytes_v1;
@@ -139,7 +139,9 @@ mod tests {
             .unwrap();
             let dimension = plan.issue_control_manager_dimension().unwrap();
             assert!(plan.issue_control_manager_dimension().is_err());
-            let (allocated, bytes) = count_allocation_bytes(|| dimension.allocate_retries(3));
+            let ((allocated, bytes), allocations) =
+                count_allocations(|| count_allocation_bytes(|| dimension.allocate_retries(3)));
+            assert_eq!(allocations, 1);
             let (scratch_dimension, retries) = allocated.unwrap();
             assert_eq!(retries.len(), 3);
             assert!(retries.iter().all(Option::is_none));

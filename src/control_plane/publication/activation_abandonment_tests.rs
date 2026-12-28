@@ -14,6 +14,33 @@ fn identity() -> WorkerPublicationGenerationIdentityV1 {
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-fatal-retained-peer-generation|drop"]
+fn fatal_peer_generation_abandonment_retains_sequence_arenas_and_allocation() {
+    let flow = std::sync::Arc::new(crate::flow_state::FlowRuntimeStateV1::new());
+    let client = crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let upstream =
+        crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let client_liveness = client.liveness_probe_for_test();
+    let upstream_liveness = upstream.liveness_probe_for_test();
+    let owners = crate::control_plane::IcmpSequenceControlOwnersV1::new(
+        vec![client, upstream],
+        vec![[0, 1]],
+        1,
+    )
+    .unwrap();
+    let workers = owners.worker_capabilities().unwrap();
+    owners.retire_control_plane();
+    let owner: super::FatalRetainedPeerGenerationV1 =
+        super::FatalRetainedPeerGenerationV1::new(Vec::with_capacity(4), workers);
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert_eq!(client_liveness.arenas_are_live(), [true, true]);
+    assert_eq!(upstream_liveness.arenas_are_live(), [true, true]);
+}
+
+#[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-publication-drainedworkerpublicationworkspace-drop|drop"]
 fn activation_and_drained_workspace_abandonment_are_allocation_free_and_retain_exact_owners() {
     let anchor = std::sync::Arc::new(());

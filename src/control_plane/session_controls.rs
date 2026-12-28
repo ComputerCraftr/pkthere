@@ -187,6 +187,7 @@ impl RejectedDeferredControlPublicationV1 {
 }
 
 impl Drop for RejectedDeferredControlPublicationV1 {
+    #[doc = "pkthere-allocation-owner|rejected-deferred-control-publication-v1|drop"]
     fn drop(&mut self) {
         if self.request.is_some() {
             #[cfg(not(test))]

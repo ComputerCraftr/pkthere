@@ -124,6 +124,7 @@ enum Scenario {
     DeferredReset,
     DeferredResetWeak,
     RecreatedArena,
+    RecreatedArenaWeak,
     WrongFullKey,
     ForeignArena,
     WrongResetTarget,
@@ -179,7 +180,10 @@ fn received_activation_composition(scenario: Scenario) {
     .unwrap();
     let mut sync_worker = sync_bootstrap.take_worker(0).unwrap();
     let mut sync_control = sync_bootstrap.take_control_plane().unwrap();
-    let foreign = if matches!(scenario, Scenario::RecreatedArena) {
+    let foreign = if matches!(
+        scenario,
+        Scenario::RecreatedArena | Scenario::RecreatedArenaWeak
+    ) {
         IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow)
     } else {
         IcmpSequenceArenaOwnerV1::new()
@@ -509,13 +513,21 @@ fn received_activation_composition(scenario: Scenario) {
             Scenario::WrongFullKey | Scenario::ForeignArena,
             ReceivedSessionActivationOutcomeV1::Rejected,
         ) => {}
-        (Scenario::RecreatedArena, ReceivedSessionActivationOutcomeV1::Completed(completed)) => {
-            // Open constructor-identity gap: the second physical arena repeats
-            // flow/direction and initial binding generation, without a send.
+        (
+            Scenario::RecreatedArena | Scenario::RecreatedArenaWeak,
+            ReceivedSessionActivationOutcomeV1::Completed(completed),
+        ) => {
+            let evidence = SessionActivationSequenceEvidenceV1::from_received_completion(completed);
+            let evidence = if matches!(scenario, Scenario::RecreatedArenaWeak) {
+                evidence.without_physical_arena_check_for_test(&foreign_worker)
+            } else {
+                evidence
+            };
             assert!(
-                SessionActivationSequenceEvidenceV1::from_received_completion(completed)
+                !evidence
                     .apply_to_flow_for_test(&flow, &foreign_worker)
-                    .unwrap()
+                    .unwrap(),
+                "captured activation crossed a physical arena replacement"
             );
         }
         _ => panic!("packet incarnation composition returned the wrong outcome"),
@@ -620,8 +632,14 @@ fn queued_activation_confirms_its_current_incarnation() {
 }
 
 #[test]
-fn recreated_same_flow_arena_identity_is_not_yet_distinguished() {
+fn recreated_same_flow_arena_rejects_captured_activation() {
     received_activation_composition(Scenario::RecreatedArena);
+}
+
+#[test]
+#[should_panic(expected = "captured activation crossed a physical arena replacement")]
+fn weakened_physical_arena_check_accepts_recreated_arena() {
+    received_activation_composition(Scenario::RecreatedArenaWeak);
 }
 
 #[test]
@@ -651,6 +669,7 @@ fn abandoned_bound_activation_retains_owners_without_allocation_or_finalization(
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-applied-session-activation|drop"]
 fn abandoned_applied_activation_retains_binding_and_reset_owner_without_finalization() {
     received_activation_composition(Scenario::AbandonApplied);
 }

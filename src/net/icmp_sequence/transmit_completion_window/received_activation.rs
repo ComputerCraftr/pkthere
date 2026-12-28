@@ -121,6 +121,24 @@ impl SessionActivationSequenceEvidenceV1 {
             },
         }
     }
+
+    /// Exact negative control: erase only the physical-arena distinction
+    /// while retaining the logical owner and window-incarnation checks.
+    #[cfg(test)]
+    pub(crate) fn without_physical_arena_check_for_test(
+        mut self,
+        replacement: &WorkerIcmpSequenceCapabilityV1,
+    ) -> Self {
+        match &mut self.source {
+            ActivationEvidenceSourceV1::Captured(completed) => {
+                completed.incarnation.physical_arena = replacement.tx().physical_identity;
+            }
+            ActivationEvidenceSourceV1::Unbound { .. } => {
+                panic!("physical arena negative control requires captured evidence")
+            }
+        }
+        self
+    }
     #[cfg(test)]
     pub(crate) fn from_sequence_for_test(
         sequence: &WorkerIcmpSequenceCapabilityV1,
@@ -294,6 +312,7 @@ impl AppliedSessionActivationWithoutResetIntervalV1<'_, '_> {
 }
 
 impl Drop for AppliedSessionActivationV1<'_, '_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-applied-session-activation|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]
@@ -496,6 +515,7 @@ impl RejectedCompletedControlRequestV1 {
 }
 
 impl Drop for RejectedCompletedControlRequestV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-rejected-completed-control-request|drop"]
     fn drop(&mut self) {
         if self.completed.is_some() {
             #[cfg(not(test))]
@@ -595,6 +615,7 @@ impl ArmedOutboundDataSequenceV1<'_> {
                     incarnation: ReceivedActivationIncarnationV1 {
                         flow: self.arena.flow_owner,
                         arena: self.arena.authority_id,
+                        physical_arena: self.arena.physical_identity,
                         window: self.window_index,
                         binding: binding.incarnation(),
                     },
@@ -705,8 +726,13 @@ impl<'session> BoundArmedOutboundDataSequenceV1<'session> {
 struct ReceivedActivationIncarnationV1 {
     flow: FlowOwnershipIdV1,
     arena: u64,
+    physical_arena: u64,
     window: usize,
     binding: SessionBindingIncarnationV1,
+}
+
+pub(super) const fn same_physical_arena_v1(captured: u64, current: u64) -> bool {
+    captured == current
 }
 
 #[must_use]
@@ -807,6 +833,7 @@ impl WorkerIcmpSequenceCapabilityV1 {
                             let incarnation = ReceivedActivationIncarnationV1 {
                                 flow: self.tx().flow_owner,
                                 arena: self.tx().authority_id,
+                                physical_arena: self.tx().physical_identity,
                                 window: index,
                                 binding: binding.incarnation(),
                             };
@@ -879,6 +906,7 @@ impl CompletedReceivedSessionActivationV1 {
         if self.incarnation.flow != flow.ownership_id()
             || self.incarnation.flow != arena.flow_owner
             || self.incarnation.arena != arena.authority_id
+            || !same_physical_arena_v1(self.incarnation.physical_arena, arena.physical_identity)
         {
             return None;
         }

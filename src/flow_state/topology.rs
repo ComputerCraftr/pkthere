@@ -86,6 +86,7 @@ mod parked_publication {
     }
 
     impl Drop for ParkedFlowTopologyPublicationV1<'_> {
+        #[doc = "pkthere-allocation-owner|flow-topology-parked-abandonment-v1|drop"]
         fn drop(&mut self) {
             if let Some(transaction) = &self.transaction {
                 transaction
@@ -143,6 +144,7 @@ mod transaction_finality {
     use std::sync::atomic::Ordering;
 
     impl Drop for FlowTopologyWriteTransactionV1<'_> {
+        #[doc = "pkthere-allocation-owner|flow-topology-writer-abandonment-v1|drop"]
         fn drop(&mut self) {
             if self.phase == TransitionPhase::Published {
                 return;

@@ -218,6 +218,21 @@ impl PublishedTopologyV1 {
 }
 
 impl StagedPreparedTopologyV1 {
+    #[cfg(test)]
+    pub(super) fn staged_retirement_for_test(flow_index: usize) -> Self {
+        Self {
+            bundle: PreparedTopologyBundleV1 {
+                generation: 1,
+                listener: None,
+                upstream: None,
+                debug_revision: None,
+            },
+            summaries: Vec::new(),
+            flows: Vec::new(),
+            packet_retirement_flows: vec![flow_index],
+        }
+    }
+
     pub(super) fn summaries_mut(&mut self) -> &mut [ReresolveSummary] {
         &mut self.summaries
     }

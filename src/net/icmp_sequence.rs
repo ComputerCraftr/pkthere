@@ -175,7 +175,7 @@ pub(crate) use worker_capability::{
 #[cfg(test)]
 #[path = "icmp_sequence/test_support.rs"]
 mod test_support;
-#[cfg(all(test, any(loom, miri)))]
+#[cfg(test)]
 pub(crate) use test_support::allocator_exhaustion_in_for_loom;
 #[cfg(all(test, loom))]
 pub(crate) use test_support::allocator_exhaustion_pair_for_loom;
@@ -195,6 +195,8 @@ type ProductionTransmitCompletionWindowV1 = transmit_completion_window::Transmit
     send_completion_store::ProductionDeferredStore,
     DeferredPeerControl,
 >;
+#[cfg(all(test, not(loom), not(miri)))]
+pub(crate) use transmit_completion_window::RejectedCompletedControlRequestV1;
 pub(crate) use transmit_completion_window::{
     BoundReceivedSessionActivationV1, BoundSessionActivationV1, CompletedDeferredPeerControlV1,
     CompletedReceivedSessionActivationV1, ReceivedSessionActivationOutcomeV1,
@@ -521,6 +523,7 @@ impl IcmpSequenceRxLifecycleV1 {
 /// resources.
 struct IcmpSequenceTxArenaV1 {
     authority_id: u64,
+    physical_identity: u64,
     flow_owner: FlowOwnershipIdV1,
     transmit_windows: Box<[TransmitSequenceWindow]>,
     generation: AuthorityAtomic<ProtocolTransmit, AtomicU64>,

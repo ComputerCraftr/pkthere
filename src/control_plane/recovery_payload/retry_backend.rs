@@ -15,6 +15,23 @@ use crate::worker_support::{
 use std::mem::ManuallyDrop;
 use std::time::Instant;
 
+#[cfg(all(test, not(loom), not(miri)))]
+std::thread_local! {
+    static FAILED_RETRY_PROBE_V1: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    static FAILED_RETRY_PROBE_ARMED_V1: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+pub(super) fn arm_failed_retry_probe_for_test() {
+    FAILED_RETRY_PROBE_V1.with(|result| result.set(None));
+    FAILED_RETRY_PROBE_ARMED_V1.with(|armed| assert!(!armed.replace(true)));
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+pub(super) fn take_failed_retry_probe_for_test() -> Option<(usize, usize)> {
+    FAILED_RETRY_PROBE_V1.with(|result| result.take())
+}
+
 /// The failure, exact recovery task, packet lane and publication route were
 /// bound before the backend ran. No caller chooses its terminal disposition.
 #[must_use]
@@ -115,6 +132,7 @@ impl<'a, 'worker, 'state, 'stats, 'flow> BoundRecoveryRetryV1<'a, 'worker, 'stat
         }
     }
 
+    #[doc = "pkthere-allocation-owner|allocation-hot-bound-recovery-retry-execute|hot"]
     pub(crate) fn execute(
         mut self,
     ) -> Result<Option<Instant>, crate::worker_support::PayloadSendFailureV1> {
@@ -173,14 +191,27 @@ impl<'a, 'worker, 'state, 'stats, 'flow> BoundRecoveryRetryV1<'a, 'worker, 'stat
                 }
             }
             SyncSendAttemptV1::Failed(failure) => {
-                return Err(FailedRecoveryRetryV1 {
+                let owner: FailedRecoveryRetryV1<'_, '_> = FailedRecoveryRetryV1 {
                     task: ManuallyDrop::new(Some(task)),
                     failure: ManuallyDrop::new(Some(failure)),
                     pending: &mut *self.pending,
                     stats: &mut *self.context.stats,
                     expected: Some(expected),
+                };
+                #[cfg(all(test, not(loom), not(miri)))]
+                if FAILED_RETRY_PROBE_ARMED_V1.with(|armed| armed.replace(false)) {
+                    let (((), allocations), deallocations) =
+                        crate::allocation_test_support::count_deallocations(|| {
+                            crate::allocation_test_support::count_allocations(|| drop(owner))
+                        });
+                    FAILED_RETRY_PROBE_V1
+                        .with(|result| result.set(Some((allocations, deallocations))));
+                    return Err(crate::runtime_support::RuntimeFailure::fatal_static(
+                        "controlled failed-retry abandonment",
+                    )
+                    .into());
                 }
-                .terminalize());
+                return Err(owner.terminalize());
             }
         };
         let attempted_at = result.attempted_at();
@@ -203,6 +234,7 @@ impl<'a, 'worker, 'state, 'stats, 'flow> BoundRecoveryRetryV1<'a, 'worker, 'stat
 }
 
 impl Drop for BoundRecoveryRetryV1<'_, '_, '_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-bound-recovery-retry|drop"]
     fn drop(&mut self) {
         if self.task.is_some() || self.packet.is_some() || self.stable.is_some() {
             #[cfg(not(test))]

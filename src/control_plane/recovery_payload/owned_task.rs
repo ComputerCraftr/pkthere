@@ -216,6 +216,169 @@ mod tests {
             .expect("actual task")
     }
 
+    #[cfg(not(miri))]
+    #[derive(Clone, Copy)]
+    enum RetryMeasurementV1 {
+        AbandonBound,
+        Execute,
+        AbandonFailed,
+    }
+
+    #[cfg(not(miri))]
+    fn measure_actual_bound_retry(measurement: RetryMeasurementV1) {
+        use crate::control_plane::WorkerSyncPayloadClaimV1::Present;
+        use crate::control_plane::{BoundRecoveryRetryV1, RecoveryBackendResourcesV1};
+        use crate::endpoint::LogicalEndpoint;
+        use crate::flow_key::ClientFlowKey;
+        use crate::flow_state::FlowReaderLane;
+        use crate::net::icmp_sequence::install_outbound_request_session;
+        use crate::net::packet_transaction::AdmittedPacketIdentityV1;
+        use crate::net::payload::BufferedPayload;
+        use crate::worker_support::prepared_upstream_permit;
+
+        let state = FlowRuntimeStateV1::new();
+        let source = SocketAddr::from(([127, 0, 0, 1], 41281));
+        let flow_key = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(source));
+        state
+            .reserve_client_flow()
+            .publish_locked(flow_key)
+            .expect("publish retry flow");
+        let recovery = actual_recovery_task(&state);
+        let (wake, _wake_consumer) = pending_control_wake_v1();
+        let mut lanes = recovery_payload_lanes_v1(1, &wake).unwrap();
+        let mut worker = lanes.take_client_worker(0).unwrap();
+        let mut control = lanes.take_control_plane().unwrap();
+        control.lanes[0]
+            .tasks
+            .try_push(recovery)
+            .unwrap_or_else(|_| panic!("publish actual recovery"));
+        let peer = SocketAddr::from(([127, 0, 0, 1], 41282));
+        let handles = forwarding_handles(
+            SupportedProtocol::ICMP,
+            SocketAddr::from(([127, 0, 0, 1], 41281)),
+            peer,
+        );
+        let mut send = WorkerSendCapabilityV1::new(true, 0, &handles).unwrap();
+        let expected = send.expected_upstream_ack_destination(&handles).unwrap();
+        let mut manager = unused_manager(peer);
+        let mut receiver = PacketReceiver::new(
+            manager.claim_receiver(ReceiverRole::Upstream, 0).unwrap(),
+            ReceiveWorkspaceDimensionV1::for_test(4),
+        )
+        .unwrap();
+        let arena = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&state);
+        install_outbound_request_session(&arena, SessionId::new(41).unwrap()).unwrap();
+        let mut sequence = arena.worker_capability();
+        let mut pending_lanes = sync_payload_lanes_v1(1, Duration::from_secs(1)).unwrap();
+        let mut pending = pending_lanes.take_worker(0).unwrap();
+        let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"owned recovery");
+        let payload = BufferedPayload::from_event_at_with_identity_for_test(
+            &event,
+            None,
+            Instant::now(),
+            Some(AdmittedPacketIdentityV1::for_test(flow_key, None)),
+        );
+        assert!(
+            pending
+                .admit_or_supersede(payload)
+                .expect_admitted("retain retry packet")
+                .is_none()
+        );
+        let mut deferred_lanes = deferred_upstream_control_lanes_v1(1, &wake).unwrap();
+        let mut deferred = deferred_lanes.take_worker(0).unwrap();
+        let mut cfg = test_config(IcmpReplyIdRequest::Default);
+        cfg.upstream_proto = SupportedProtocol::ICMP;
+        let stats = Stats::new(usize::MAX, false).unwrap();
+        let mut recorder = stats.try_recorder(usize::MAX).unwrap();
+        let pending_task = pending
+            .bind_due_attempt()
+            .finalize_before_prepare(
+                WorkerSyncPayloadFinalityV1::for_receiver(&mut receiver, &mut recorder),
+                &cfg,
+            )
+            .unwrap_or_else(|_| panic!("prepare exact recovery packet"));
+        let Present(payload) = pending_task.claim_payload_for_send() else {
+            panic!("recovery packet disappeared");
+        };
+        let stable =
+            prepared_upstream_permit(&state, FlowReaderLane::new(0), &handles, &mut sequence)
+                .expect("bind exact active sequence and flow");
+        if matches!(measurement, RetryMeasurementV1::AbandonFailed) {
+            assert_eq!(
+                arena.retire_outbound_sessions(&[SessionId::new(41).unwrap()]),
+                1
+            );
+        }
+        let task = worker
+            .try_bind_task()
+            .unwrap()
+            .expect("claim actual recovery task");
+        let now = Instant::now();
+        let mut context = PacketContext::new(0, now, now, &cfg, &mut recorder, &state);
+        let owner: BoundRecoveryRetryV1<'_, '_, '_, '_, '_> = BoundRecoveryRetryV1::bind(
+            task,
+            payload.into_send_transaction(),
+            stable,
+            &mut pending,
+            RecoveryBackendResourcesV1 {
+                context: &mut context,
+                handles: &handles,
+                send: &mut send,
+                sequence: &mut sequence,
+                deferred: &mut deferred,
+            },
+            expected,
+            None,
+        );
+        if matches!(measurement, RetryMeasurementV1::AbandonBound) {
+            let (((), allocations), deallocations) =
+                crate::allocation_test_support::count_deallocations(|| {
+                    count_allocations(|| drop(owner))
+                });
+            assert_eq!(allocations, 0);
+            assert_eq!(deallocations, 0);
+            assert!(control.lanes[0].completions.try_pop().unwrap().is_none());
+        } else if matches!(measurement, RetryMeasurementV1::AbandonFailed) {
+            super::super::retry_backend::arm_failed_retry_probe_for_test();
+            assert!(
+                owner.execute().is_err(),
+                "actual backend failure must be observed"
+            );
+            let (allocations, deallocations) =
+                super::super::retry_backend::take_failed_retry_probe_for_test()
+                    .expect("actual backend reached its failed owner");
+            assert_eq!(allocations, 0);
+            assert_eq!(deallocations, 0);
+            assert!(control.lanes[0].completions.try_pop().unwrap().is_none());
+        } else {
+            let (result, allocations) = count_allocations(|| owner.execute());
+            assert_eq!(allocations, 0);
+            assert!(result.is_ok(), "actual retry backend failed: {result:?}");
+            assert!(control.lanes[0].completions.try_pop().unwrap().is_some());
+        }
+    }
+
+    #[test]
+    #[cfg(not(miri))]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-bound-recovery-retry|drop"]
+    fn abandoned_actual_bound_recovery_retry_retains_transaction_without_heap_work() {
+        measure_actual_bound_retry(RetryMeasurementV1::AbandonBound);
+    }
+
+    #[test]
+    #[cfg(not(miri))]
+    #[doc = "pkthere-allocation-evidence|allocation-hot-bound-recovery-retry-execute|invoke"]
+    fn actual_bound_recovery_retry_executes_without_allocating() {
+        measure_actual_bound_retry(RetryMeasurementV1::Execute);
+    }
+
+    #[test]
+    #[cfg(not(miri))]
+    #[doc = "pkthere-allocation-evidence|recovery-failed-retry-abandonment-v1|drop"]
+    fn abandoned_actual_failed_recovery_retains_both_exact_owners_without_heap_work() {
+        measure_actual_bound_retry(RetryMeasurementV1::AbandonFailed);
+    }
+
     #[test]
     #[cfg(not(miri))]
     fn recovery_service_with_missing_packet_completes_the_actual_task_without_abandonment() {

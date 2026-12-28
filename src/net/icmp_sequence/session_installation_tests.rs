@@ -1,8 +1,9 @@
 //! Actual observed ACK requests enter the production preparation operation.
 //! Fault injection below changes only the proposed owner/key, not its core.
 use super::{
-    BoundReadyAckPublicationV1, PendingReadySessionAckV1, SequenceControlCoreV1,
-    TxHandshakeAckPublicationV1, UpstreamHandshakeCommitRequestV1, WorkerSequenceCapabilitySetV1,
+    BoundReadyAckPublicationV1, InstalledMatchedTxActivationV1, PendingReadySessionAckV1,
+    SequenceControlCoreV1, StagedMatchedTxPublicationV1, TxHandshakeAckPublicationV1,
+    UpstreamHandshakeCommitRequestV1, WorkerSequenceCapabilitySetV1,
 };
 use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::app_runtime::SequenceControlWorkspaceDimensionV1;
@@ -12,9 +13,14 @@ use crate::flow_state::{
     ClientFlowTransactionV1, FlowReaderLane, FlowRuntimeStateV1, FlowTopologyError,
     TxHandshakeAckExecutionV1, send_due_control_at,
 };
+use crate::flow_state::{PreparedBufferedTxRolloverRequestV1, PreparedTxSessionIdentityV1};
 use crate::flow_state::{TxPoolMaintenanceAttemptV1, activate_upstream_session};
 use crate::net::framing_shim::{SessionId, SessionKey};
+use crate::net::icmp_sequence::PendingMatchedTxPublicationV1;
 use crate::net::icmp_sequence::send_completion::TransmitSessionStatus::Active;
+use crate::net::icmp_sequence::{
+    BoundReadyTxSequenceInstallationV1, allocator_exhaustion_in_for_loom,
+};
 use crate::net::icmp_sequence::{
     IcmpSequenceArenaOwnerV1, IcmpSequenceRxLifecycleV1, IcmpSequenceTxLifecycleV1,
     SequenceResetDirectionV1, WorkerIcmpSequenceCapabilityV1, execute_sequence_pair_reset_v1,
@@ -23,10 +29,13 @@ use crate::net::icmp_sequence::{
 use crate::net::packet_transaction::admission_test_support::test_config;
 use crate::net::packet_transaction::test_support::unused_manager;
 use crate::net::packet_transaction::{ScriptedControlAttemptV1, ScriptedControlSendHarnessV1};
+use crate::net::payload::ControlPacketProxyV1;
 use crate::net::payload::{BufferedPayload, PayloadEvent};
 use crate::runtime_support::{ShutdownControllerV1, register_shutdown_controller};
 use crate::stats::diagnostic_sessions_for_test;
+use crate::worker_support::ExpectedUpstreamAckDestinationV1;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -472,4 +481,107 @@ fn graceful_shutdown_preserves_ready_diagnostics_but_denies_forwarding() {
         &snapshot.pool.ready_session_ids
     ));
     eprintln!("{CHILD}");
+}
+
+fn install_observed_match(
+    flow: &Arc<FlowRuntimeStateV1>,
+) -> InstalledMatchedTxActivationV1<'_, 'static> {
+    let mut core = ready_core(flow);
+    let request = observed_request(flow);
+    let prepared = core
+        .prepare_matched(flow, Arc::clone(flow), 0, request)
+        .unwrap();
+    let transition = flow.try_reserve_client_flow_owned().unwrap();
+    let installed = prepared
+        .bind_manager(transition, &test_config(Default))
+        .execute()
+        .unwrap();
+    core.retire_control_plane();
+    installed
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|matched-installed-abandonment-v1|drop"]
+fn abandoned_installed_match_retains_unpublished_flow() {
+    let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
+    let owner: InstalledMatchedTxActivationV1<'_, 'static> = install_observed_match(&flow);
+    let refs = Arc::strong_count(&flow);
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(Arc::strong_count(&flow), refs);
+    assert!(flow.try_watchdog_topology_read().is_err());
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|matched-staged-abandonment-v1|drop"]
+fn abandoned_staged_match_retains_unpublished_flow() {
+    let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
+    let owner: StagedMatchedTxPublicationV1<'static> = install_observed_match(&flow)
+        .into_staged_publication()
+        .unwrap();
+    let refs = Arc::strong_count(&flow);
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(Arc::strong_count(&flow), refs);
+    assert!(flow.try_watchdog_topology_read().is_err());
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|matched-pending-abandonment-v1|drop"]
+fn abandoned_pending_match_retains_unpublished_flow() {
+    let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
+    let owner: PendingMatchedTxPublicationV1<'static> = install_observed_match(&flow)
+        .into_staged_publication()
+        .unwrap()
+        .complete_worker_enqueue();
+    let refs = Arc::strong_count(&flow);
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(Arc::strong_count(&flow), refs);
+    assert!(flow.try_watchdog_topology_read().is_err());
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|bound-ready-installation-abandonment-v1|drop"]
+fn abandoned_bound_ready_installation_keeps_writer_and_exhaustion_claim() {
+    let flow = FlowRuntimeStateV1::for_single_owner_test();
+    let active = SessionId::new(17).unwrap();
+    activate_upstream_session(&flow, active.get());
+    let arena = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let mut capability = arena.worker_capability();
+    let required = allocator_exhaustion_in_for_loom(&arena, &mut capability, active);
+    let exhaustion = capability.own_tx_exhaustion_for_control(required).unwrap();
+    let mut core = SequenceControlCoreV1::from_workspace(
+        SequenceControlWorkspaceDimensionV1::for_test(2, 1),
+        vec![
+            IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow),
+            arena,
+        ],
+        vec![[0, 1]],
+    )
+    .unwrap();
+    let identity = PreparedTxSessionIdentityV1::prepared_for_test(
+        active,
+        SessionKey::for_tests_with(SessionId::new(41).unwrap(), 0),
+    );
+    let request = PreparedBufferedTxRolloverRequestV1::new(
+        exhaustion,
+        identity,
+        ExpectedUpstreamAckDestinationV1::for_test(2002),
+        ControlPacketProxyV1::from_received_packet(None, Instant::now()),
+    )
+    .unwrap();
+    let cfg = test_config(Default);
+    let bound: BoundReadyTxSequenceInstallationV1<'_, '_, '_> = core
+        .bind_ready_sequence_installation(0, request, &flow, flow.reserve_client_flow(), &cfg)
+        .unwrap();
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(bound)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert!(flow.try_reserve_client_flow().is_err());
+    capability.retire_control_plane();
+    core.retire_control_plane();
 }

@@ -608,13 +608,9 @@ fn armed_ready_ack_drop_retains_exact_owner_without_allocation() {
     let mut control = bootstrap
         .take_control_plane()
         .expect("actual ACK control owner");
-    if let Err(error) = worker
-        .producer
-        .try_push(TxPoolControlRequestV1::handshake(pending))
-    {
-        let _retained = std::mem::ManuallyDrop::new(error.into_value());
-        panic!("publish actual reserve ACK");
-    }
+    worker
+        .publish_bound_tx_pool_request(TxPoolControlRequestV1::handshake(pending))
+        .expect("publish actual reserve ACK");
     let owned = control
         .bind_next()
         .execute()
@@ -673,13 +669,9 @@ fn armed_bound_ready_ack_drop_retains_exact_owner_without_allocation() {
     let mut control = bootstrap
         .take_control_plane()
         .expect("bound ACK control owner");
-    if let Err(error) = worker
-        .producer
-        .try_push(TxPoolControlRequestV1::handshake(pending))
-    {
-        let _retained = std::mem::ManuallyDrop::new(error.into_value());
-        panic!("publish bound reserve ACK");
-    }
+    worker
+        .publish_bound_tx_pool_request(TxPoolControlRequestV1::handshake(pending))
+        .expect("publish bound reserve ACK");
     let owned = control
         .bind_next()
         .execute()

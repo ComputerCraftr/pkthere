@@ -99,6 +99,7 @@ impl PendingClientFlowPublicationV1 {
 }
 
 impl Drop for PendingClientFlowPublicationV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-pending-client-flow-publication|drop"]
     fn drop(&mut self) {
         if self.resources.is_some() {
             super::record_worker_activation_abandonment_v1(19);

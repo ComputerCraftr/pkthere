@@ -83,6 +83,44 @@ impl SendCompletionStore<TestControl> for PausedStore {
 
 type Window = TransmitCompletionWindowV1<AtomicU32, AtomicU64, PausedStore, TestControl>;
 
+fn recreated_physical_arena_rejects_captured_binding(exact: bool) {
+    let original = Arc::new(Window::new_unbound(BoxedSendCompletionStates::new(2, 1), 1));
+    let replacement = Arc::new(Window::new_unbound(BoxedSendCompletionStates::new(2, 1), 1));
+    let session = SessionId::new(19).unwrap();
+    original.bind(session).unwrap();
+    replacement.bind(session).unwrap();
+    let binding = original.binding().acquire().unwrap();
+    let captured = binding.incarnation();
+    binding.terminal_release();
+    let reader = thread::spawn(move || {
+        if exact && !super::received_activation::same_physical_arena_v1(1, 2) {
+            return false;
+        }
+        let Some(binding) = replacement.bind_captured_incarnation(&captured) else {
+            return false;
+        };
+        binding.terminal_release();
+        true
+    });
+    assert!(
+        !reader.join().unwrap(),
+        "recreated physical arena accepted old activation"
+    );
+}
+
+#[test]
+#[doc = "pkthere-evidence|activation-physical-arena-incarnation|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::recreated_arena_is_not_a_binding_successor"]
+fn recreated_arena_is_not_a_binding_successor() {
+    loom::model(|| recreated_physical_arena_rejects_captured_binding(true));
+}
+
+#[test]
+#[should_panic(expected = "recreated physical arena accepted old activation")]
+#[doc = "pkthere-evidence|activation-physical-arena-incarnation-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_recreated_arena_accepts_old_binding"]
+fn weakened_recreated_arena_accepts_old_binding() {
+    loom::model(|| recreated_physical_arena_rejects_captured_binding(false));
+}
+
 fn queued_incarnation_against_rebind(retain_incarnation: bool, deferred_send: bool) {
     let window = Arc::new(Window::new_unbound(BoxedSendCompletionStates::new(2, 1), 1));
     let session = SessionId::new(19).unwrap();

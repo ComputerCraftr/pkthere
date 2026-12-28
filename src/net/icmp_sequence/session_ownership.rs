@@ -246,6 +246,7 @@ impl PendingMatchedTxPublicationV1<'_> {
 }
 
 impl Drop for StagedMatchedTxPublicationV1<'_> {
+    #[doc = "pkthere-allocation-owner|matched-staged-abandonment-v1|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]
@@ -255,6 +256,7 @@ impl Drop for StagedMatchedTxPublicationV1<'_> {
 }
 
 impl Drop for PendingMatchedTxPublicationV1<'_> {
+    #[doc = "pkthere-allocation-owner|matched-pending-abandonment-v1|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]

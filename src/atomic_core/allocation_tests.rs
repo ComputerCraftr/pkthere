@@ -205,14 +205,16 @@ fn armed_diagnostic_detail_states_retain_storage_without_deallocation() {
         .consume()
         .return_cleared();
 
-    let ((), deallocations) = count_deallocations(|| {
-        drop(free);
-        drop(queued);
-        drop(consumer);
-        drop(returned);
+    let (((), deallocations), allocations) = count_allocations(|| {
+        count_deallocations(|| {
+            drop(free);
+            drop(queued);
+            drop(consumer);
+            drop(returned);
+        })
     });
 
-    assert_eq!(deallocations, 0);
+    assert_eq!((allocations, deallocations), (0, 0));
     assert_eq!(FreeDiagnosticDetailV1::abandonments_for_test(), 4);
 }
 

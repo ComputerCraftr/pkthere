@@ -176,6 +176,7 @@ impl WatchdogIdleClearedV1<'_> {
 }
 
 impl Drop for WatchdogIdleClearedV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-watchdog-idle-cleared|drop"]
     fn drop(&mut self) {
         if self.resources.is_some() {
             super::super::record_worker_activation_abandonment_v1(16);
@@ -183,6 +184,7 @@ impl Drop for WatchdogIdleClearedV1<'_> {
     }
 }
 impl Drop for PendingWatchdogPublicationV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-pending-watchdog-publication|drop"]
     fn drop(&mut self) {
         if self.flow.is_some() || self.flow_owner.is_some() {
             super::super::record_worker_activation_abandonment_v1(17);
@@ -278,6 +280,43 @@ mod tests {
         )
     }
 
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-pending-watchdog-publication|drop"]
+    fn abandoned_pending_watchdog_retains_exact_flow_and_writer() {
+        let flow = std::sync::Arc::new(FlowRuntimeStateV1::new());
+        let owner: PendingWatchdogPublicationV1 = stage_watchdog(&flow);
+        let refs = std::sync::Arc::strong_count(&flow);
+        let (((), allocations), deallocations) =
+            crate::allocation_test_support::count_deallocations(|| {
+                count_allocations(|| drop(owner))
+            });
+        assert_eq!(allocations, 0);
+        assert_eq!(deallocations, 0);
+        assert_eq!(std::sync::Arc::strong_count(&flow), refs);
+        assert!(flow.try_watchdog_topology_read().is_err());
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-watchdog-idle-cleared|drop"]
+    fn abandoned_cleared_watchdog_retains_flow_and_sequence_capabilities() {
+        let flow = std::sync::Arc::new(FlowRuntimeStateV1::new());
+        let mut coordinator = WorkerSendPublicationCoordinatorV1::new(Vec::new());
+        let (owner, client, upstream) =
+            watchdog_with_sequence_capabilities(&flow, &mut coordinator);
+        let owner: WatchdogIdleClearedV1<'_> = owner;
+        let refs = std::sync::Arc::strong_count(&flow);
+        let (((), allocations), deallocations) =
+            crate::allocation_test_support::count_deallocations(|| {
+                count_allocations(|| drop(owner))
+            });
+        assert_eq!(allocations, 0);
+        assert_eq!(deallocations, 0);
+        assert_eq!(std::sync::Arc::strong_count(&flow), refs);
+        assert_eq!(client.arenas_are_live(), [true, true]);
+        assert_eq!(upstream.arenas_are_live(), [true, true]);
+        assert!(flow.try_watchdog_topology_read().is_err());
+    }
+
     fn begin_watchdog(
         coordinator: &mut WorkerSendPublicationCoordinatorV1,
         flow: &std::sync::Arc<FlowRuntimeStateV1>,
@@ -289,7 +328,7 @@ mod tests {
                 crate::net::icmp_sequence::WorkerSequenceCapabilitySetV1::new(Vec::new()),
             )
             .unwrap();
-        let bound = prepared
+        let bound: super::super::super::BoundWorkerPublicationGenerationV1<'_> = prepared
             .bind_complete(super::super::super::PendingWorkerLifecycleV1::Watchdog(
                 lifecycle,
             ))

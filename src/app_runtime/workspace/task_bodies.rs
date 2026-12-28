@@ -102,7 +102,7 @@ impl RuntimeWorkspacePlanV1 {
 #[cfg(all(test, not(loom), not(miri)))]
 mod tests {
     use super::{RuntimeWorkspacePlanV1, TaskBodyDimensionV1, task_body_bytes};
-    use crate::allocation_test_support::count_allocation_bytes;
+    use crate::allocation_test_support::{count_allocation_bytes, count_allocations};
     use crate::cli::{WorkerFlowMode, default_icmp_ready_session_target};
     use crate::net::params::MAX_RECEIVE_CAPTURE;
 
@@ -121,7 +121,9 @@ mod tests {
     fn measured<T>(dimension: TaskBodyDimensionV1<T>) -> usize {
         // Uses the exact production allocation core without fabricating live
         // sockets/obligations or invoking an uninitialized task's destructor.
-        let (storage, bytes) = count_allocation_bytes(|| dimension.allocate_storage());
+        let ((storage, bytes), allocations) =
+            count_allocations(|| count_allocation_bytes(|| dimension.allocate_storage()));
+        assert_eq!(allocations, usize::from(size_of::<T>() != 0));
         assert_eq!(bytes, size_of::<T>());
         drop(storage);
         bytes

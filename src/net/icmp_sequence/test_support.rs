@@ -515,7 +515,6 @@ pub(crate) fn reserve_and_publish_outbound_request_seq(
     Ok(sequence)
 }
 
-#[cfg(any(loom, miri))]
 pub(crate) fn allocator_exhaustion_in_for_loom(
     shared: &IcmpSequenceArenaOwnerV1,
     capability: &mut WorkerIcmpSequenceCapabilityV1,
@@ -566,12 +565,10 @@ pub(crate) fn allocator_exhaustion_pair_for_loom(
     )
 }
 
-#[cfg(any(loom, miri))]
 trait TxSequenceReservationErrorTestExtV1 {
     fn into_rekey_for_test(self) -> RekeyRequired;
 }
 
-#[cfg(any(loom, miri))]
 impl TxSequenceReservationErrorTestExtV1 for super::TxSequenceReservationErrorV1 {
     fn into_rekey_for_test(self) -> RekeyRequired {
         match self {

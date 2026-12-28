@@ -12,6 +12,37 @@ struct HandshakePublicationFixtureV1 {
     pending: Option<PendingWorkerPublicationV1>,
 }
 
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-handshake-physical-publications|drop"]
+fn abandoned_handshake_physical_publications_retain_allocation() {
+    let owner: super::HandshakePhysicalPublicationsV1 = super::HandshakePhysicalPublicationsV1 {
+        publications: std::mem::ManuallyDrop::new(Some(Vec::with_capacity(4))),
+    };
+    let (((), allocations), deallocations) =
+        count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-pending-handshake-publication|drop"]
+fn abandoned_actual_pending_handshake_keeps_flow_visibility_closed() {
+    let mut fixture = HandshakePublicationFixtureV1::new();
+    let pending = fixture.pending.take().unwrap();
+    let crate::control_plane::publication::PendingWorkerPublicationV1 { lifecycle, .. } = pending;
+    let crate::control_plane::publication::PendingWorkerLifecycleV1::Handshake(owner) = lifecycle
+    else {
+        panic!("actual handshake produced another publication kind");
+    };
+    let owner: super::PendingHandshakePublicationV1 = owner;
+    let (((), allocations), deallocations) =
+        count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert!(fixture.runtime.flow.try_watchdog_topology_read().is_err());
+    std::mem::forget(fixture);
+}
+
 impl HandshakePublicationFixtureV1 {
     fn new() -> Self {
         let mut runtime = PublicationFixtureV1::new();

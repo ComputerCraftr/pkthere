@@ -49,6 +49,79 @@ use std::sync::Arc;
 use std::time::Instant;
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-prepared-watchdog-clear|drop"]
+fn armed_prepared_watchdog_retains_real_reservation_and_sequence_reset() {
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let client = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let upstream = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let client_liveness = client.liveness_probe_for_test();
+    let upstream_liveness = upstream.liveness_probe_for_test();
+    let mut sequences =
+        IcmpSequenceControlOwnersV1::new(vec![client, upstream], vec![[0, 1]], 1).unwrap();
+    let workers = sequences.worker_capabilities().unwrap();
+    let reset = sequences.prepare_client_flow_reset(0, None).unwrap();
+    let reservation = flow.try_reserve_client_flow_owned().unwrap();
+    let owner: super::PreparedWatchdogClearV1<'_> = super::PreparedWatchdogClearV1 {
+        reservation: std::mem::ManuallyDrop::new(Some(reservation)),
+        protocol_reset: std::mem::ManuallyDrop::new(Some(reset)),
+        worker_sequences: std::mem::ManuallyDrop::new(Some(workers)),
+        flow_owner: std::mem::ManuallyDrop::new(Some(Arc::clone(&flow))),
+        flow_index: 0,
+        expired_handshake: None,
+        prior_payload_retirement: None,
+        payloads: None,
+        coordinator: None,
+    };
+    let refs = Arc::strong_count(&flow);
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert_eq!(Arc::strong_count(&flow), refs);
+    assert!(flow.try_reserve_client_flow_owned().is_err());
+    assert_eq!(client_liveness.arenas_are_live(), [true, true]);
+    assert_eq!(upstream_liveness.arenas_are_live(), [true, true]);
+    std::mem::forget(sequences);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-cleared-watchdog-sequence|drop"]
+fn armed_cleared_watchdog_retains_reservation_sequences_and_update_storage() {
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let client = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let upstream = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let client_liveness = client.liveness_probe_for_test();
+    let upstream_liveness = upstream.liveness_probe_for_test();
+    let owners = IcmpSequenceControlOwnersV1::new(vec![client, upstream], vec![[0, 1]], 1).unwrap();
+    let workers = owners.worker_capabilities().unwrap();
+    owners.retire_control_plane();
+    let reservation = flow.try_reserve_client_flow_owned().unwrap();
+    let owner: super::ClearedWatchdogSequenceV1<'_> = super::ClearedWatchdogSequenceV1 {
+        reservation: std::mem::ManuallyDrop::new(Some(reservation)),
+        cleared: std::mem::ManuallyDrop::new(Some(crate::net::sock_mgr::ClearedClientFlow {
+            updates: Vec::with_capacity(4),
+            dropped_handshake: None,
+        })),
+        worker_sequences: std::mem::ManuallyDrop::new(Some(workers)),
+        flow_owner: std::mem::ManuallyDrop::new(Some(Arc::clone(&flow))),
+        flow_index: 0,
+        expired_handshake: None,
+        prior_payload_retirement: None,
+        payloads: None,
+        coordinator: None,
+    };
+    let refs = Arc::strong_count(&flow);
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert_eq!(Arc::strong_count(&flow), refs);
+    assert!(flow.try_reserve_client_flow_owned().is_err());
+    assert_eq!(client_liveness.arenas_are_live(), [true, true]);
+    assert_eq!(upstream_liveness.arenas_are_live(), [true, true]);
+}
+
+#[test]
 fn watchdog_snapshot_consumes_its_exact_topology_read_permit() {
     let flow = FlowRuntimeStateV1::new();
     assert!(super::watchdog_flow_snapshot_at(&flow).is_ok());

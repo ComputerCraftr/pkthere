@@ -328,6 +328,7 @@ impl<'transaction> InstalledMatchedTxActivationV1<'_, 'transaction> {
 }
 
 impl Drop for InstalledMatchedTxActivationV1<'_, '_> {
+    #[doc = "pkthere-allocation-owner|matched-installed-abandonment-v1|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]
@@ -473,6 +474,7 @@ impl BoundReadyTxSequenceInstallationV1<'_, '_, '_> {
 }
 
 impl Drop for BoundReadyTxSequenceInstallationV1<'_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|bound-ready-installation-abandonment-v1|drop"]
     fn drop(&mut self) {
         if self.owned.is_some() {
             #[cfg(not(test))]

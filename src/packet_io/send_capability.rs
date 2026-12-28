@@ -114,13 +114,8 @@ impl ExpectedUpstreamAckDestinationV1 {
         self.0
     }
 
-    #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+    #[cfg(test)]
     pub(crate) const fn for_test(id: u16) -> Self {
-        Self(id)
-    }
-
-    #[cfg(all(test, miri))]
-    pub(crate) const fn for_miri_rollover_model(id: u16) -> Self {
         Self(id)
     }
 }

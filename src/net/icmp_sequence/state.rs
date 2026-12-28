@@ -9,6 +9,7 @@ use crate::authority::AtomicProtocolId::DiagnosticCounter;
 use crate::authority::AtomicProtocolId::ReceiveReplay;
 use crate::authority::AtomicProtocolId::TransmitCompletion;
 use crate::authority::AuthorityAtomic;
+use crate::authority::IdentityGenerationV1;
 use crate::authority::clone_shared_owner;
 use crate::cli::MAX_FORWARDING_THREADS;
 #[cfg(test)]
@@ -32,6 +33,12 @@ use crate::net::icmp_sequence::IcmpSequenceObservationV1;
 use crate::net::icmp_sequence::TransmitSequenceWindow;
 use crate::runtime_support::fatal_invariant_or_shutdown;
 use crate::runtime_support::fatal_invariant_or_shutdown_static;
+
+// Cold construction only: logical flow/direction authority can be reused by a
+// replacement arena, so each physical allocation also needs a nonwrapping
+// process-lifetime incarnation. Packet paths only read the immutable value.
+static NEXT_PHYSICAL_TX_ARENA_ID_V1: IdentityGenerationV1<std::sync::atomic::AtomicU64> =
+    IdentityGenerationV1::new_u64(1);
 #[cfg(test)]
 #[must_use]
 pub(crate) struct IcmpSequenceArenaLivenessProbeV1 {
@@ -294,6 +301,15 @@ impl IcmpSequenceArenaOwnerV1 {
                     "ICMP sequence authority identity exhausted"
                 ))
             });
+        let physical_identity = NEXT_PHYSICAL_TX_ARENA_ID_V1
+            .checked_add(
+                1,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .unwrap_or_else(|_| {
+                fatal_invariant_or_shutdown_static("physical transmit arena identity exhausted")
+            });
         let active_completion_window_capacity =
             active_completion_window_capacity.min(MAX_TRACKED_TRANSMIT_SESSIONS);
         let deferred_capacity = completion_plan
@@ -313,6 +329,7 @@ impl IcmpSequenceArenaOwnerV1 {
             .into_boxed_slice();
         let tx = std::sync::Arc::new(super::IcmpSequenceTxArenaV1 {
             authority_id,
+            physical_identity,
             flow_owner,
             transmit_windows,
             generation: AuthorityAtomic::new_u64(1, TransmitCompletion),

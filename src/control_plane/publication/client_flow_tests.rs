@@ -13,6 +13,25 @@ struct ClientPublicationFixture {
     pending: Option<crate::control_plane::PendingWorkerPublicationV1>,
 }
 
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-pending-client-flow-publication|drop"]
+fn abandoned_actual_pending_client_publication_keeps_visibility_closed() {
+    let mut fixture = ClientPublicationFixture::new();
+    let pending = fixture.pending.take().unwrap();
+    let crate::control_plane::publication::PendingWorkerPublicationV1 { lifecycle, .. } = pending;
+    let crate::control_plane::publication::PendingWorkerLifecycleV1::ClientFlow(owner) = lifecycle
+    else {
+        panic!("actual client flow produced another publication kind");
+    };
+    let owner: super::PendingClientFlowPublicationV1 = owner;
+    let (((), allocations), deallocations) =
+        count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert!(fixture.runtime.flow.try_watchdog_topology_read().is_err());
+    std::mem::forget(fixture);
+}
+
 impl ClientPublicationFixture {
     fn new() -> Self {
         Self::from_runtime(PublicationFixtureV1::new())

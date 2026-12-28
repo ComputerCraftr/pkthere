@@ -38,6 +38,8 @@ mod observation;
 #[path = "transmit_completion_window/received_activation.rs"]
 mod received_activation;
 pub(super) use received_activation::BoundArmedOutboundDataSequenceV1;
+#[cfg(all(test, not(loom), not(miri)))]
+pub(crate) use received_activation::RejectedCompletedControlRequestV1;
 pub(crate) use received_activation::{
     BoundReceivedSessionActivationV1, BoundSessionActivationV1, CompletedDeferredPeerControlV1,
     CompletedReceivedSessionActivationV1, ReceivedSessionActivationOutcomeV1,

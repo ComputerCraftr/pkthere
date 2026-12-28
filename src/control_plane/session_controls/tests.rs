@@ -1,8 +1,71 @@
 use super::{
     DeferredUpstreamControlKindV1, DeferredUpstreamControlRequestV1,
-    deferred_upstream_control_lanes_v1, tx_pool_control_lanes_v1,
+    RejectedDeferredControlPublicationV1, deferred_upstream_control_lanes_v1,
+    tx_pool_control_lanes_v1,
 };
 use crate::allocation_test_support::count_allocations;
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-evidence|allocation-drop-rejected-completed-control-request|drop"]
+fn rejected_actual_completed_reset_request_drops_without_heap_work() {
+    use crate::cli::SupportedProtocol;
+    use crate::endpoint::LogicalEndpoint;
+    use crate::flow_state::DeferredPeerControl;
+    use crate::net::framing_shim::ResetRequired;
+    use crate::net::icmp_sequence::{
+        DeferredDataControlOutcome, IcmpSequenceArenaOwnerV1, claim_prepared_outbound_session,
+        install_outbound_request_session,
+    };
+    use crate::net::packet_transaction::test_support::forwarding_handles;
+    use crate::worker_support::WorkerSendCapabilityV1;
+    use std::num::NonZeroU64;
+    use std::time::Instant;
+
+    let zero = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let mut handles = forwarding_handles(SupportedProtocol::UDP, zero, zero);
+    handles.route.upstream.upstream_local_filter =
+        LogicalEndpoint::from_socket_addr_with_id(zero, 0);
+    let send = WorkerSendCapabilityV1::new(true, 0, &handles).unwrap();
+    assert!(send.expected_upstream_ack_destination(&handles).is_err());
+    let arena = IcmpSequenceArenaOwnerV1::new();
+    let session = SessionId::new(41).unwrap();
+    install_outbound_request_session(&arena, session).unwrap();
+    let worker = arena.worker_capability();
+    let armed = claim_prepared_outbound_session(&worker, session)
+        .unwrap()
+        .acquire_protocol()
+        .unwrap()
+        .arm_data_evidence()
+        .unwrap();
+    let reset = ResetRequired::new(session, 0, None, NonZeroU64::new(43).unwrap());
+    assert_eq!(
+        worker.defer_outbound_data_control(
+            session,
+            DeferredPeerControl::ResetRequired {
+                control: reset,
+                observed_at: Instant::now(),
+            }
+        ),
+        DeferredDataControlOutcome::Deferred
+    );
+    let completed = armed
+        .complete_success_with_control_for_test()
+        .unwrap()
+        .expect("actual completed reset");
+    let owner = match completed.into_request(super::DeferredCompletionRequestSinkV1 {
+        send: &send,
+        bundle: &handles,
+    }) {
+        Err(rejected) => rejected,
+        Ok(_) => panic!("unresolved route must reject completed reset"),
+    };
+    let owner: crate::net::icmp_sequence::RejectedCompletedControlRequestV1 = owner;
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+}
 use crate::authority::clone_shared_owner;
 use crate::cli::IcmpReplyIdRequest::Default;
 use crate::cli::WorkerFlowMode::SharedFlow;
@@ -566,6 +629,30 @@ fn deferred_control_moves_once_from_worker_to_control_owner() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|rejected-deferred-control-publication-v1|drop"]
+fn abandoned_closed_control_publication_keeps_the_rejected_request_inert() {
+    let (wake, _consumer) = pending_control_wake_v1();
+    let mut lanes = deferred_upstream_control_lanes_v1(1, &wake).unwrap();
+    let mut worker = lanes.take_worker(0).unwrap();
+    lanes.take_control_plane().unwrap().terminal_release();
+    let request = DeferredUpstreamControlRequestV1 {
+        kind: DeferredUpstreamControlKindV1::Activation(
+            SessionActivationSequenceEvidenceV1::from_sent_for_test(
+                SessionActivated::new(SessionKey::initial(SessionId::new(31).unwrap()).unwrap(), 7),
+                std::time::Instant::now(),
+            ),
+        ),
+    };
+    let rejected: RejectedDeferredControlPublicationV1 = request
+        .bind_publication(&mut worker)
+        .execute()
+        .expect_err("closed lane returned the complete request");
+    assert!(rejected.request.is_some());
+    let ((), allocations) = count_allocations(|| drop(rejected));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
 #[doc = "pkthere-allocation-supplement|deferred-control-rejected-publication-and-fifo-finality"]
 fn deferred_control_rejection_preserves_queued_owners_without_allocating() {
     for close_consumer in [false, true] {
@@ -768,13 +855,9 @@ fn armed_pending_reserve_ack_drop_retains_owners_without_allocation() {
     let mut bootstrap = super::tx_pool_control_lanes_v1(1, &wake).expect("ACK control lane");
     let mut worker = bootstrap.take_worker(0).expect("ACK worker lane");
     let mut control = bootstrap.take_control_plane().expect("ACK control owner");
-    if let Err(error) = worker
-        .producer
-        .try_push(TxPoolControlRequestV1::handshake(pending))
-    {
-        let _retained = std::mem::ManuallyDrop::new(error.into_value());
-        panic!("publish exact pending ACK");
-    }
+    worker
+        .publish_bound_tx_pool_request(TxPoolControlRequestV1::handshake(pending))
+        .expect("publish exact pending ACK");
     let owned = control
         .bind_next()
         .execute()

@@ -8,6 +8,7 @@ struct IncomingWorkerPublicationResourcesV1<'borrow> {
     resources: std::mem::ManuallyDrop<Option<PreparedWorkerPublicationResourcesV1<'borrow>>>,
 }
 impl Drop for IncomingWorkerPublicationResourcesV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-incoming-worker-publication-resources|drop"]
     fn drop(&mut self) {
         if self.resources.is_some() {
             super::record_worker_activation_abandonment_v1(18);
@@ -83,6 +84,24 @@ impl WorkerSendPublicationCoordinatorV1 {
 #[cfg(all(test, not(loom), not(miri)))]
 mod tests {
     use super::{PublishedUpdate, WorkerSendPublicationCoordinatorV1};
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-incoming-worker-publication-resources|drop"]
+    fn incoming_publication_abandonment_retains_physical_allocation() {
+        let owner: super::IncomingWorkerPublicationResourcesV1<'_> =
+            super::IncomingWorkerPublicationResourcesV1 {
+                resources: std::mem::ManuallyDrop::new(Some(
+                    super::PreparedWorkerPublicationResourcesV1::Handshake {
+                        publications: Vec::with_capacity(4),
+                    },
+                )),
+            };
+        let (((), allocations), deallocations) =
+            crate::allocation_test_support::count_deallocations(|| {
+                crate::allocation_test_support::count_allocations(|| drop(owner))
+            });
+        assert_eq!(allocations, 0);
+        assert_eq!(deallocations, 0);
+    }
     #[test]
     #[doc = "pkthere-evidence|worker-publication-incoming-failure-fixed-retention|DROP-EVIDENCE-CONSTANCY-001|production-core|native|control_plane::publication::generation_prepare::tests::failed_generation_start_retains_incoming_publication_allocation"]
     fn failed_generation_start_retains_incoming_publication_allocation() {

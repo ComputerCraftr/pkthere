@@ -1,5 +1,9 @@
 use super::SyncPayloadRetirementV1;
 use super::sync_payload_lanes_v1;
+#[cfg(not(loom))]
+use super::terminal::BoundPendingIcmpDatagramFinalityV1;
+#[cfg(all(not(loom), not(miri)))]
+use super::terminal::CompletedPendingSendV1;
 use crate::allocation_test_support::count_allocations;
 #[cfg(not(loom))]
 use crate::allocation_test_support::count_deallocations;
@@ -75,6 +79,33 @@ fn controlled_failed_recovery_backend(
             send_identity: None,
         }),
     }
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-evidence|completed-pending-worker-send-v1|drop"]
+fn abandoned_completed_recovery_retains_packet_and_continuation_without_cleanup() {
+    super::reset_bound_icmp_datagram_abandonments_v1();
+    let mut lanes = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).unwrap();
+    let mut worker = lanes.take_worker(0).unwrap();
+    let control = lanes.take_control_plane().unwrap();
+    assert!(
+        worker
+            .admit_or_supersede(payload(b"retained-recovery"))
+            .expect_admitted("admit")
+            .is_none()
+    );
+    let task = begin_due_attempt(&mut worker).expect("armed worker task");
+    let completed: CompletedPendingSendV1 = worker
+        .complete_from_actual_send(controlled_failed_recovery_backend(task))
+        .expect("deferred packet and continuation");
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(completed)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(super::bound_icmp_datagram_abandonments_v1(), 1);
+    let remaining = worker.finish_for_worker_shutdown().unwrap().into_payloads();
+    assert!(remaining.iter().all(Option::is_none));
+    control.finish_for_shutdown();
 }
 
 #[test]
@@ -175,7 +206,7 @@ fn bound_shutdown_packet_batch_abandonment_retains_owners_without_allocation_or_
     let mut stats = Stats::with_worker_shards(1);
     let mut recorder = stats.recorder(0);
     let mut returns = ReceiveBufferLocalReturnsV1::new(0).unwrap();
-    let bound = worker
+    let bound: BoundPendingIcmpDatagramFinalityV1<'_> = worker
         .finish_for_worker_shutdown()
         .unwrap()
         .bind_worker_finality(

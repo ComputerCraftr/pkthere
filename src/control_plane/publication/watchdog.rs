@@ -493,6 +493,7 @@ impl<'owners> ClearedWatchdogSequenceV1<'owners> {
 }
 
 impl Drop for PreparedWatchdogClearV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-prepared-watchdog-clear|drop"]
     fn drop(&mut self) {
         if self.reservation.is_some()
             || self.protocol_reset.is_some()
@@ -504,6 +505,7 @@ impl Drop for PreparedWatchdogClearV1<'_> {
 }
 
 impl Drop for ClearedWatchdogSequenceV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-cleared-watchdog-sequence|drop"]
     fn drop(&mut self) {
         if self.reservation.is_some() || self.cleared.is_some() || self.worker_sequences.is_some() {
             super::record_worker_activation_abandonment_v1(23);

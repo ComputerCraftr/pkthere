@@ -1,6 +1,7 @@
 use super::{
     DEFAULT_FLOW_READER_LANES, FlowReaderLane, FlowTopologyError, FlowTopologyReadPermitV1,
-    FlowTopologyV1, TransitionPhase,
+    FlowTopologyV1, FlowTopologyWriteTransactionV1, ParkedFlowTopologyPublicationV1,
+    TransitionPhase,
 };
 use crate::allocation_test_support::count_allocations;
 use crate::flow_state::FlowRuntimeStateV1;
@@ -119,15 +120,38 @@ fn parked_publication_contender_releases_fifo_without_poisoning_owner() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|flow-topology-parked-abandonment-v1|drop"]
+fn abandoned_parked_publication_keeps_committed_gate_closed() {
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let parked: ParkedFlowTopologyPublicationV1<'_> = coordinator
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
+        .expect("writer")
+        .prepare_for_session_commit()
+        .expect("prepare")
+        .commit_session(0, 1)
+        .expect("commit")
+        .park_for_worker_publication()
+        .expect("park");
+    let (_, allocations) = count_allocations(|| drop(parked));
+    assert_eq!(allocations, 0);
+    assert!(coordinator.admission_closed_for_test());
+    assert!(coordinator.corrupted.load(Ordering::Acquire));
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(0)),
+        Err(FlowTopologyError::Poisoned | FlowTopologyError::Busy)
+    ));
+}
+
+#[test]
 #[doc = "pkthere-evidence|flow-topology-armed-drop-retains-owner|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner"]
-#[doc = "pkthere-allocation-supplement|flow-topology-writer-abandonment-v1"]
+#[doc = "pkthere-allocation-evidence|flow-topology-writer-abandonment-v1|drop"]
 fn armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(
         1,
         DEFAULT_FLOW_READER_LANES,
     );
-    let writer = coordinator
+    let writer: FlowTopologyWriteTransactionV1<'static> = coordinator
         .try_reserve_owned_with_runtime_wake(&runtime)
         .expect("reserve armed topology writer");
     let retained_owner_count = Arc::strong_count(&coordinator);

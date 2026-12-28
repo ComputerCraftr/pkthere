@@ -348,7 +348,7 @@ fn depleted_rollover_normal_terminal_releases_every_exact_owner() {
     let request = PreparedBufferedTxRolloverRequestV1::new(
         exhaustion,
         identity,
-        ExpectedUpstreamAckDestinationV1::for_miri_rollover_model(2002),
+        ExpectedUpstreamAckDestinationV1::for_test(2002),
         ControlPacketProxyV1::from_received_packet(None, std::time::Instant::now()),
     )
     .expect("bind exact buffered rollover request");

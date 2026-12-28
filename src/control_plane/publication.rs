@@ -301,6 +301,7 @@ impl FatalRetainedPeerGenerationV1 {
 }
 
 impl Drop for FatalRetainedPeerGenerationV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-fatal-retained-peer-generation|drop"]
     fn drop(&mut self) {
         record_worker_activation_abandonment_v1(24);
     }

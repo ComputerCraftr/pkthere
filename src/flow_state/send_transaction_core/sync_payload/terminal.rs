@@ -139,6 +139,7 @@ impl CompletedPendingSendV1 {
 }
 
 impl Drop for CompletedPendingSendV1 {
+    #[doc = "pkthere-allocation-owner|completed-pending-worker-send-v1|drop"]
     fn drop(&mut self) {
         if self.terminal.is_some() {
             super::record_bound_icmp_datagram_abandonment_v1();
