@@ -112,32 +112,31 @@ impl FixedProcessExitV1 {
 
     #[inline(never)]
     fn terminate(self) -> ! {
-        #[cfg(test)]
-        let status = if crate::allocation_test_support::take_allocation_exit_probe_for_test() {
-            match crate::allocation_test_support::active_allocation_count_at_exit_for_test() {
-                Some(count) if count < 80 => 160 + count as i32,
-                Some(_) | None => 240,
-            }
-        } else {
-            self.status
-        };
-        #[cfg(not(test))]
-        let status = self.status;
         #[cfg(unix)]
         {
             // SAFETY: the bounded supervisor deadline has expired. `_exit` is the
             // reviewed process-fatal path that deliberately skips destructors and
             // potentially blocking stdio cleanup.
-            unsafe { ::libc::_exit(status) }
+            unsafe { ::libc::_exit(self.status) }
         }
         #[cfg(windows)]
         {
             // SAFETY: this is the Windows process-fatal equivalent of `_exit`.
-            unsafe { ::windows_sys::Win32::System::Threading::ExitProcess(status as u32) }
+            unsafe { ::windows_sys::Win32::System::Threading::ExitProcess(self.status as u32) }
         }
     }
 }
 
 pub(crate) fn immediate_exit(status: i32) -> ! {
+    // Resolve the test probe before binding the irreversible exit owner.
+    #[cfg(test)]
+    let status = if crate::allocation_test_support::take_allocation_exit_probe_for_test() {
+        match crate::allocation_test_support::active_allocation_count_at_exit_for_test() {
+            Some(count) if count < 80 => 160 + count as i32,
+            Some(_) | None => 240,
+        }
+    } else {
+        status
+    };
     FixedProcessExitV1::bind(status).terminate()
 }
