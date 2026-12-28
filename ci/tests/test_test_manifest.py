@@ -14,7 +14,6 @@ import pytest
 
 from ci.pkthere_ci import miri_manifest, test_manifest
 from ci.pkthere_ci.candidate_plan import candidate_plan_phase
-from ci.pkthere_ci.command_runner import CommandResult
 from ci.pkthere_ci.evidence.registry import (
     authority_evidence_records,
     negative_authority_smoke_tests,
@@ -32,7 +31,6 @@ from ci.pkthere_ci.platform_selection import (
 )
 from ci.pkthere_ci.runner_support import (
     CapabilityTerminalKind,
-    RunnerSupportMixin,
     capability_requirement_terminal,
     parse_runtime_capability_terminals,
     parse_socket_capability_terminals,
@@ -51,6 +49,7 @@ from ci.pkthere_ci.test_discovery import (
     require_executed_rust_tests,
     require_listed_rust_test,
     require_nonempty_rust_tests,
+    require_selected_panic_message,
 )
 from ci.pkthere_ci.test_manifest import (
     RAW_ICMP_TEST_ENVIRONMENT,
@@ -368,23 +367,15 @@ def test_source_expected_panic_is_checked_directly_without_a_receipt_gate(
         + "running 1 test\ntest renamed::negative - should panic ... ok\n"
         + "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
     )
-    completed = CommandResult(
-        ("fixture-executable", "--exact", "renamed::negative"), 0, output, "", 0.1
-    )
+    require_executed_rust_tests(output, ("renamed::negative",), "fixture")
     if accepted:
-        RunnerSupportMixin._validate_test_execution(
-            completed,
-            ("renamed::negative",),
-            "fixture",
-            expected_failure="exact weakened invariant",
+        require_selected_panic_message(
+            output, "renamed::negative", "exact weakened invariant"
         )
     else:
         with pytest.raises(RuntimeError, match="exact weakened-control failure"):
-            RunnerSupportMixin._validate_test_execution(
-                completed,
-                ("renamed::negative",),
-                "fixture",
-                expected_failure="exact weakened invariant",
+            require_selected_panic_message(
+                output, "renamed::negative", "exact weakened invariant"
             )
 
 
