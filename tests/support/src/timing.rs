@@ -6,6 +6,7 @@
 
 #![doc = "pkthere-native-test-timing-owner-v1"]
 
+use crate::release_contract::worker_mode_sync_pps;
 use std::time::Duration;
 
 pub const TEST_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -29,6 +30,10 @@ pub const CLIENT_WAIT: Duration = Duration::from_secs(4);
 /// A portable or certified cadence distributed across three C2U workers may
 /// need a complete worker slot cycle after handshake publication before the
 /// retained superseding payload is eligible to transmit.
+pub const WORKER_PAIRS: usize = 3;
+pub const MULTI_WORKER_SYNC_ROTATION: Duration = Duration::from_nanos(
+    (WORKER_PAIRS as u64 * 1_000_000_000).div_ceil(worker_mode_sync_pps() as u64),
+);
 pub const MULTI_WORKER_ICMP_SYNC_CLIENT_WAIT: Duration = Duration::from_secs(10);
 pub const MULTI_WORKER_PEER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The multihop reality case uses the one-second protocol profile below. Its

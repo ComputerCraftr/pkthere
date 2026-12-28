@@ -29,7 +29,8 @@ use pkthere_test_support::socket_reality::{diagnostic, verify};
 use pkthere_test_support::timing::{
     CHILD_CLEANUP_WAIT, CLIENT_WAIT, DRAIN_WAIT, HARNESS_EVENT_WAIT,
     MULTI_WORKER_ICMP_SYNC_CLIENT_WAIT, MULTI_WORKER_PEER_HANDSHAKE_TIMEOUT,
-    MULTI_WORKER_TIMEOUT_SECS, RAW_ICMP_LOCK_WAIT, TEST_POLL_INTERVAL,
+    MULTI_WORKER_SYNC_ROTATION, MULTI_WORKER_TIMEOUT_SECS, RAW_ICMP_LOCK_WAIT, TEST_POLL_INTERVAL,
+    WORKER_PAIRS,
 };
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
@@ -38,9 +39,8 @@ use std::env;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-const WORKER_PAIRS: usize = 3;
 const MULTI_WORKER_SYNC_PPS: u32 = pkthere_test_support::release_contract::worker_mode_sync_pps();
 const FLOW_CANDIDATES: usize = 64;
 const LOSSY_ICMP_PEER_ENV: &str = "PKTHERE_LOSSY_ICMP_PEER_IPV4";
@@ -177,9 +177,7 @@ fn peer_backed_multi_generation_ready_publication_is_realized() {
     // Keep service live for a complete shared-owner rotation and demand a
     // distinct reply afterwards. Shutdown still validates every worker from
     // activation, including any misses during this interval.
-    let rotation_ns =
-        (WORKER_PAIRS as u64 * 1_000_000_000).div_ceil(u64::from(MULTI_WORKER_SYNC_PPS));
-    thread::sleep(Duration::from_nanos(rotation_ns));
+    thread::sleep(MULTI_WORKER_SYNC_ROTATION);
     client
         .send(MULTI_WORKER_FOLLOWUP_PAYLOAD)
         .expect("send post-rotation capability payload");
