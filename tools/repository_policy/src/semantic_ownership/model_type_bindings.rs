@@ -24,12 +24,26 @@ pub struct ModeledTypeIdentity {
     pub name: String,
 }
 
+/// A fully bound modeled type, preserving every generic argument.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ModeledTypeShape {
+    Declaration {
+        identity: ModeledTypeIdentity,
+        arguments: Vec<Self>,
+    },
+    External {
+        symbol: String,
+        arguments: Vec<Self>,
+    },
+}
+
 /// A target-bound index. Cfg-ambiguous declarations remain unproven.
 pub struct ModeledTypeBindings {
     roots: BTreeSet<String>,
     imports: crate::function_logic::ModuleImports,
     definitions: BTreeMap<String, Vec<Alternative>>,
     root: String,
+    external_roots: BTreeSet<String>,
 }
 
 impl ModeledTypeBindings {
@@ -117,6 +131,16 @@ impl ModeledTypeBindings {
             imports,
             definitions,
             root,
+            external_roots: ["std", "core", "alloc"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(
+                    target
+                        .resolved_dependencies
+                        .iter()
+                        .map(|dependency| dependency.alias.clone()),
+                )
+                .collect(),
         })
     }
 
@@ -129,6 +153,19 @@ impl ModeledTypeBindings {
         path: &syn::Path,
         domain: &BTreeMap<String, bool>,
     ) -> Option<(ModeledTypeIdentity, syn::Item)> {
+        let definition = self.lookup(local_module, path, domain)?;
+        if matches!(&definition.item, syn::Item::Type(_)) {
+            return None;
+        }
+        Some((definition.identity.clone(), definition.item.clone()))
+    }
+
+    fn terminal(
+        &self,
+        local_module: &[String],
+        path: &syn::Path,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<String> {
         if !matches!(
             (domain.get("test"), domain.get("loom"), domain.get("miri")),
             (Some(true), Some(true), Some(false))
@@ -156,29 +193,164 @@ impl ModeledTypeBindings {
             &self.imports,
         );
         let expanded = expand_imported_symbols(initial, &self.roots, &self.imports);
-        if expanded.ambiguous {
+        if expanded.ambiguous || expanded.terminals.len() != 1 {
             return None;
         }
-        let definitions = expanded
-            .terminals
-            .iter()
-            .filter_map(|symbol| self.definitions.get(symbol))
-            .flatten()
-            .collect::<Vec<_>>();
-        let [definition] = definitions.as_slice() else {
+        expanded.terminals.into_iter().next()
+    }
+
+    fn lookup(
+        &self,
+        local_module: &[String],
+        path: &syn::Path,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<&Alternative> {
+        let symbol = self.terminal(local_module, path, domain)?;
+        let [definition] = self.definitions.get(&symbol)?.as_slice() else {
             return None;
         };
         let requirements = definition.requirements.as_ref()?;
-        if !requirements
+        requirements
             .iter()
             .all(|(key, value)| domain.get(key) == Some(value))
-        {
+            .then_some(definition)
+    }
+
+    /// Resolve concrete, non-generic aliases without erasing target arguments.
+    /// Cycles, generic aliases, projections and unproved cfg remain unresolved.
+    pub fn resolve_shape(
+        &self,
+        local_module: &[String],
+        ty: &syn::Type,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<ModeledTypeShape> {
+        enum Frame {
+            Resolve(Vec<String>, syn::Type, BTreeSet<ModeledTypeIdentity>),
+            Assemble(ModeledTypeShape, usize),
+        }
+        let mut pending = vec![Frame::Resolve(
+            local_module.to_vec(),
+            ty.clone(),
+            BTreeSet::new(),
+        )];
+        let mut resolved = Vec::<ModeledTypeShape>::new();
+        while let Some(frame) = pending.pop() {
+            let (module, ty, mut ancestry) = match frame {
+                Frame::Assemble(mut shape, count) => {
+                    let start = resolved.len().checked_sub(count)?;
+                    let arguments = resolved.split_off(start);
+                    match &mut shape {
+                        ModeledTypeShape::Declaration {
+                            arguments: output, ..
+                        }
+                        | ModeledTypeShape::External {
+                            arguments: output, ..
+                        } => *output = arguments,
+                    }
+                    resolved.push(shape);
+                    continue;
+                }
+                Frame::Resolve(module, ty, ancestry) => (module, ty, ancestry),
+            };
+            let syn::Type::Path(ty) = ty else { return None };
+            if ty.qself.is_some() || ty.path.segments.is_empty() {
+                return None;
+            }
+            let mut nominal = ty.path.clone();
+            let last = nominal.segments.len() - 1;
+            if nominal
+                .segments
+                .iter()
+                .take(last)
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+            {
+                return None;
+            }
+            let arguments = std::mem::replace(
+                &mut nominal.segments.last_mut()?.arguments,
+                syn::PathArguments::None,
+            );
+            let arguments = match arguments {
+                syn::PathArguments::None => Vec::new(),
+                syn::PathArguments::AngleBracketed(arguments) => arguments
+                    .args
+                    .into_iter()
+                    .map(|argument| match argument {
+                        syn::GenericArgument::Type(ty) => Some(ty),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                _ => return None,
+            };
+            let symbol = self.terminal(&module, &nominal, domain)?;
+            if let Some(alternatives) = self.definitions.get(&symbol) {
+                let [definition] = alternatives.as_slice() else {
+                    return None;
+                };
+                let requirements = definition.requirements.as_ref()?;
+                if !requirements
+                    .iter()
+                    .all(|(key, value)| domain.get(key) == Some(value))
+                {
+                    return None;
+                }
+                if let syn::Item::Type(alias) = &definition.item {
+                    if !arguments.is_empty()
+                        || !alias.generics.params.is_empty()
+                        || !ancestry.insert(definition.identity.clone())
+                    {
+                        return None;
+                    }
+                    pending.push(Frame::Resolve(
+                        definition.identity.module.clone(),
+                        (*alias.ty).clone(),
+                        ancestry,
+                    ));
+                    continue;
+                }
+                let generics = match &definition.item {
+                    syn::Item::Struct(item) => &item.generics,
+                    syn::Item::Enum(item) => &item.generics,
+                    syn::Item::Union(item) => &item.generics,
+                    syn::Item::Trait(item) => &item.generics,
+                    _ => return None,
+                };
+                if generics.params.len() != arguments.len()
+                    || generics
+                        .params
+                        .iter()
+                        .any(|parameter| !matches!(parameter, syn::GenericParam::Type(_)))
+                {
+                    return None;
+                }
+                pending.push(Frame::Assemble(
+                    ModeledTypeShape::Declaration {
+                        identity: definition.identity.clone(),
+                        arguments: Vec::new(),
+                    },
+                    arguments.len(),
+                ));
+            } else {
+                let root = symbol.split("::").next()?;
+                if !self.external_roots.contains(root) {
+                    return None;
+                }
+                pending.push(Frame::Assemble(
+                    ModeledTypeShape::External {
+                        symbol,
+                        arguments: Vec::new(),
+                    },
+                    arguments.len(),
+                ));
+            }
+            for argument in arguments.into_iter().rev() {
+                pending.push(Frame::Resolve(module.clone(), argument, ancestry.clone()));
+            }
+        }
+        if resolved.len() != 1 {
             return None;
         }
-        if matches!(&definition.item, syn::Item::Type(_)) {
-            return None;
-        }
-        Some((definition.identity.clone(), definition.item.clone()))
+        resolved.pop()
     }
 }
 
@@ -343,5 +515,86 @@ mod tests {
                 .resolve(&[], &syn::parse_str("FeatureV94").unwrap(), &domain)
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::{ModeledTypeBindings, ModeledTypeShape};
+    use crate::lifecycle_policy::structural_query_tests::canonical_fixture;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn concrete_alias_preserves_nested_arguments_and_rejects_cycles_and_decoys() {
+        let fixture = canonical_fixture(&[
+            (
+                "Cargo.toml",
+                "[package]\nname='modeled-shape-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"
+                mod real { pub struct WordV91; pub struct WrapperV92<A, B>(A, B); }
+                mod decoy { pub struct WordV91; }
+                mod consumer {
+                    use crate::real::{WordV91 as GoodV93, WrapperV92};
+                    use std::sync::atomic::AtomicU64 as NativeV94;
+                    type AliasV95 = WrapperV92<GoodV93, NativeV94>;
+                    type AliasV96 = AliasV95;
+                    type GenericV97<T> = WrapperV92<T, NativeV94>;
+                    type CycleV98 = CycleV99; type CycleV99 = CycleV98;
+                }
+            "#,
+            ),
+        ]);
+        let source = fixture
+            .index
+            .sources()
+            .iter()
+            .find(|source| source.relative().ends_with("src/lib.rs"))
+            .unwrap();
+        let target = source
+            .owners()
+            .iter()
+            .find(|target| target.kinds.contains("lib"))
+            .unwrap();
+        let index = ModeledTypeBindings::new(&fixture.index, target).unwrap();
+        let domain = BTreeMap::from([
+            ("test".into(), true),
+            ("loom".into(), true),
+            ("miri".into(), false),
+        ]);
+        let module = ["consumer".into()];
+        let shape = |spelling: &str| {
+            index.resolve_shape(&module, &syn::parse_str(spelling).unwrap(), &domain)
+        };
+        let actual = shape("AliasV96").expect("concrete alias chain");
+        assert_eq!(
+            Some(actual.clone()),
+            shape("WrapperV92<GoodV93, NativeV94>")
+        );
+        let ModeledTypeShape::Declaration {
+            identity,
+            arguments,
+        } = actual
+        else {
+            panic!("real wrapper")
+        };
+        assert_eq!(identity.module, ["real"]);
+        assert_eq!(arguments.len(), 2);
+        assert!(
+            matches!(&arguments[0], ModeledTypeShape::Declaration { identity, .. } if identity.module == ["real"] && identity.name == "WordV91")
+        );
+        assert!(
+            matches!(&arguments[1], ModeledTypeShape::External { symbol, .. } if symbol == "std::sync::atomic::AtomicU64")
+        );
+        assert!(shape("CycleV98").is_none());
+        assert!(shape("GenericV97<GoodV93>").is_none());
+        assert!(
+            shape("WrapperV92<crate::decoy::WordV91, NativeV94>")
+                .is_some_and(|decoy| Some(decoy) != shape("AliasV95"))
+        );
+        assert!(shape("WrapperV92<GoodV93>").is_none());
+        assert!(shape("unavailable_v100::WordV91").is_none());
     }
 }
