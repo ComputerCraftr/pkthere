@@ -101,7 +101,7 @@ pub(super) fn capture_diagnostic_flow(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 pub(crate) fn diagnostic_sessions_for_test(
     observation: &SocketStateSnapshot,
     flow: &FlowRuntimeStateV1,

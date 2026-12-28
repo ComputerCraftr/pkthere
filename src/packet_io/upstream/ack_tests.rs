@@ -1,5 +1,7 @@
 use crate::cli::SupportedProtocol;
+#[cfg(not(miri))]
 use crate::endpoint::LogicalEndpoint;
+#[cfg(not(miri))]
 use crate::flow_key::{FlowTuple, SocketLegFlow};
 use crate::flow_state::ControlTransactionKeyV1;
 use crate::flow_state::ReplyIdHandshakeCommitTokenV1;
@@ -7,22 +9,33 @@ use crate::flow_state::TxHandshakeAckExecutionV1::Observed;
 use crate::flow_state::send_due_control_at;
 use crate::flow_state::{FlowRuntimeStateV1, ReplyIdHandshakeAck};
 use crate::net::framing_shim::IcmpTunnelControl::SessionActivated as SessionActivatedControl;
-use crate::net::framing_shim::{ResetRequired, SessionActivated, SessionId, SessionKey};
+#[cfg(not(miri))]
+use crate::net::framing_shim::{ResetRequired, SessionId};
+use crate::net::framing_shim::{SessionActivated, SessionKey};
+#[cfg(not(miri))]
 use crate::net::packet_headers::select_packet_parser;
+#[cfg(not(miri))]
 use crate::net::packet_transaction::WorkerSendCapabilityV1;
+#[cfg(not(miri))]
 use crate::net::packet_transaction::test_support::{bind_test_socket_authority, udp_socket};
 use crate::net::payload::IcmpPayloadMeta;
 use crate::net::payload::{BufferedPayload, PayloadEvent};
+#[cfg(not(miri))]
 use crate::net::sock_mgr::{
     ListenerMetadata, SocketEvidenceKey, StateVersion, UpstreamMetadata, WorkerSocketBundleV1,
 };
+#[cfg(not(miri))]
 use crate::runtime_support::{RuntimeStopSourceV1, ShutdownControllerV1};
 use crate::stats::{ProducerSealResult, Stats};
+#[cfg(not(miri))]
 use pkthere_socket_policy::v1::{
     ProtocolPolicyIntent, SocketRole, resolve_socket_policy_with_protocol_intent,
 };
+#[cfg(not(miri))]
 use socket2::{Domain, Type};
+#[cfg(not(miri))]
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(not(miri))]
 use std::num::NonZeroU64;
 use std::time::Instant;
 
@@ -52,6 +65,7 @@ fn committing_handshake(
     token
 }
 
+#[cfg(not(miri))]
 fn unresolved_ack_destination_handles() -> WorkerSocketBundleV1 {
     let zero = LogicalEndpoint::from_socket_addr_with_id(
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -206,6 +220,7 @@ fn failed_control_classification_releases_its_exact_observation_lane() {
 }
 
 #[test]
+#[cfg(not(miri))]
 #[doc = "pkthere-evidence|upstream-expected-ack-destination-failure-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::upstream::ack_tests::missing_expected_ack_destination_releases_the_actual_verified_observation"]
 fn missing_expected_ack_destination_releases_the_actual_verified_observation() {
     let mut handles = unresolved_ack_destination_handles();

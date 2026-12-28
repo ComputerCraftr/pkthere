@@ -107,7 +107,7 @@ mod rejection {
 use rejection::ErrorCategory;
 pub(crate) use rejection::PacketRejectionCategory;
 mod render;
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 pub(crate) use render::diagnostic_sessions_for_test;
 #[cfg(all(test, not(miri)))]
 mod render_tests {

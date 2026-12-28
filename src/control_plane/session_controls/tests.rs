@@ -18,8 +18,10 @@ use crate::control_plane::session_controls::ack_publication::TxPoolFlowOwnerRetu
 use crate::control_plane::session_controls::send_publication::BoundTxControlSendTaskPublicationV1;
 use crate::flow_state::FlowReaderLane;
 use crate::flow_state::FlowRuntimeStateV1;
+#[cfg(not(miri))]
 use crate::flow_state::PreparedReplyIdControlSendV1;
 use crate::flow_state::SessionActivationSequenceEvidenceV1;
+#[cfg(not(miri))]
 use crate::flow_state::TxPoolMaintenanceAttemptV1::Completed;
 use crate::flow_state::activate_upstream_session;
 use crate::net::framing_shim::ReplyIdNegotiation;
@@ -27,16 +29,20 @@ use crate::net::framing_shim::SessionActivated;
 use crate::net::framing_shim::SessionId;
 use crate::net::framing_shim::SessionKey;
 use crate::net::payload::ControlPacketProxyV1;
-use crate::runtime_support::{RuntimeFailure, ShutdownControllerV1};
+#[cfg(not(miri))]
+use crate::runtime_support::RuntimeFailure;
+use crate::runtime_support::ShutdownControllerV1;
 use crate::worker_support::ScriptedControlAttemptV1::Sent;
 use crate::worker_support::ScriptedControlSendHarnessV1;
 use crate::worker_support::admission_test_support::test_config;
+#[cfg(not(miri))]
 use crate::worker_support::test_support::unused_manager;
 
 fn control_proxy() -> ControlPacketProxyV1 {
     ControlPacketProxyV1::from_received_packet(None, std::time::Instant::now())
 }
 
+#[cfg(not(miri))]
 fn prepared_reserve_send_for_shutdown(
     session: u64,
 ) -> (
@@ -388,6 +394,7 @@ fn worker_shutdown_returns_prepared_control_before_tx_storage_recycling() {
 }
 
 #[test]
+#[cfg(not(miri))]
 #[doc = "pkthere-evidence|tx-control-worker-shutdown-duplicate-owner-retention|WORKER-PACKET-FINALITY-001|production-core|native|control_plane::session_controls::tests::worker_shutdown_duplicate_send_returns_one_and_explicitly_retains_the_other"]
 fn worker_shutdown_duplicate_send_returns_one_and_explicitly_retains_the_other() {
     let failure = duplicate_control_send_retention_process_failure();
@@ -397,6 +404,7 @@ fn worker_shutdown_duplicate_send_returns_one_and_explicitly_retains_the_other()
     );
 }
 
+#[cfg(not(miri))]
 pub(crate) fn duplicate_control_send_retention_process_failure() -> RuntimeFailure {
     let (first_flow, mut first_sequences, first) = prepared_reserve_send_for_shutdown(17);
     let (second_flow, second_sequences, second) = prepared_reserve_send_for_shutdown(29);
