@@ -120,8 +120,8 @@ def test_archive_git_calls_are_constant_for_binary_blobs(
     for index in range(count):
         name = f"entry {index}" if os.name == "nt" else f"entry {index}\nwith\ttab"
         (source / name).write_bytes(index.to_bytes(4) + b"\x00\xff")
-    if os.name != "nt":
-        (source / name).chmod(0o755)
+        if os.name != "nt" and index == count - 1:
+            (source / name).chmod(0o755)
     archive = tmp_path / "tree.tar"
     _archive(source, archive)
     subprocess.run(

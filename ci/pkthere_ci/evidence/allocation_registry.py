@@ -159,7 +159,9 @@ def load_allocation_evidence_records(
                 f"{registry}: allocation evidence escapes generated domain: "
                 f"{record.owner_id}"
             )
-        if record.platform != "all" and record.required_platforms != {record.platform}:
+        if record.platform != "all" and record.required_platforms != frozenset(
+            {record.platform}
+        ):
             raise RuntimeError(
                 f"{registry}: allocation evidence platform projection differs from "
                 f"its generated domain: {record.owner_id}"

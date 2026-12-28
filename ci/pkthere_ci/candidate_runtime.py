@@ -104,7 +104,7 @@ def verify_runtime_candidate(
     if not isinstance(raw_plan, dict):
         raise TypeError("runtime candidate plan is not an object")
     plan = {str(key): value for key, value in raw_plan.items()}
-    if set(artifact_hashes) != planned_runtime_executables(plan):
+    if frozenset(artifact_hashes) != planned_runtime_executables(plan):
         raise RuntimeError("runtime executable set differs from candidate plan")
     if (
         _string_field(plan, "candidate_tree") != candidate_tree

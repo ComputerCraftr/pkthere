@@ -335,7 +335,7 @@ def _stage_alpine_executables(
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True)
-    if expected_runtime_executables != set(executables):
+    if expected_runtime_executables != frozenset(executables):
         raise RuntimeError(
             "portable build outputs differ from the generated execution catalog"
         )

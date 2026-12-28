@@ -537,7 +537,15 @@ class TestRunner(RealityRunnerMixin):
                     "operation receipt was not issued by the validated execution"
                 )
             owner = receipt.get("owner")
-            identity = (owner, receipt.get("platform"), receipt.get("phase"))
+            platform = receipt.get("platform")
+            phase = receipt.get("phase")
+            if (
+                not isinstance(owner, str)
+                or not isinstance(platform, str)
+                or not isinstance(phase, str)
+            ):
+                raise TypeError("operation receipt owner identity is malformed")
+            identity = (owner, platform, phase)
             if identity not in expected or identity in actual:
                 raise RuntimeError(
                     "operation receipt owner is unexpected or duplicated"
