@@ -413,6 +413,7 @@ fn external_module_context_not_physical_path_binds_shared_measurement() {
 #[test]
 fn allocation_zero_assertion_follows_exact_count_alias_and_tuple_origin() {
     for body in [
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!((3, (count, 7)), (3, (0, 7)));",
         "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0);",
         "let observed = raw_measure(|| Active.execute()); let count = observed.1; let alias = count; assert_eq!(0usize, alias);",
         "let (_, count): ((), usize) = raw_measure(|| Active.execute()); assert!(count == 0);",
@@ -428,6 +429,9 @@ fn allocation_zero_assertion_follows_exact_count_alias_and_tuple_origin() {
 #[test]
 fn allocation_ignored_unrelated_nonzero_or_other_measurement_count_is_not_proof() {
     for body in [
+        "let (_, count) = raw_measure(|| Active.execute()); assert_ne!((count, 0), (0, 1));",
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!((0, count), (0, 1));",
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!((3, count), (4, 0));",
         "raw_measure(|| Active.execute());",
         "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(0, 0);",
         "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 1);",

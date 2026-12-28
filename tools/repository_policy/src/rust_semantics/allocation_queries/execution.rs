@@ -5,6 +5,7 @@ use crate::function_logic::{
 use crate::rust_semantics::collect_pattern_identifiers;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod assertions;
 mod control;
 
 #[derive(Clone, Default)]
@@ -641,87 +642,6 @@ impl<'a, 'index> Execution<'a, 'index> {
             return Value::Unknown;
         };
         self.expression(function, &closure.body, &mut closure.environment, measured)
-    }
-
-    fn assertion(
-        &mut self,
-        function: &FunctionRecord,
-        assertion: &syn::Macro,
-        environment: &mut Environment,
-        measured: bool,
-    ) {
-        use syn::parse::Parser;
-        let Some(path) = self.macro_path(function, assertion, environment) else {
-            environment.stopped = true;
-            return;
-        };
-        if matches!(
-            path.iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .as_slice(),
-            [
-                "std" | "core",
-                "panic" | "todo" | "unimplemented" | "unreachable"
-            ]
-        ) {
-            self.halted = true;
-            return;
-        }
-        let Ok(arguments) =
-            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                .parse2(assertion.tokens.clone())
-        else {
-            environment.stopped = true;
-            return;
-        };
-        let names = path.iter().map(String::as_str).collect::<Vec<_>>();
-        let pair = match names.as_slice() {
-            ["std" | "core", "assert_eq" | "assert_ne"] if arguments.len() >= 2 => {
-                Some((&arguments[0], &arguments[1]))
-            }
-            ["std" | "core", "assert"] if !arguments.is_empty() => match &arguments[0] {
-                syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::Eq(_)) => {
-                    Some((binary.left.as_ref(), binary.right.as_ref()))
-                }
-                _ => None,
-            },
-            _ => {
-                environment.stopped = true;
-                return;
-            }
-        };
-        if let Some((left, right)) = pair {
-            let left = self.expression(function, left, environment, measured);
-            let right = self.expression(function, right, environment, measured);
-            if !self.halted && !environment.stopped {
-                let equals = names.last() != Some(&"assert_ne");
-                match (left, right) {
-                    (Value::Count(scope), Value::Integer(0))
-                    | (Value::Integer(0), Value::Count(scope))
-                        if equals =>
-                    {
-                        self.measurement.scopes[scope].asserted_zero = true
-                    }
-                    (Value::Integer(left), Value::Integer(right)) if (left == right) != equals => {
-                        self.halted = true
-                    }
-                    (Value::Boolean(left), Value::Boolean(right)) if (left == right) != equals => {
-                        self.halted = true
-                    }
-                    _ => {}
-                }
-            }
-        } else if let Some(argument) = arguments.first() {
-            // Non-equality assertions are not zero-count evidence, but their
-            // condition executes. Formatting arguments execute only on failure.
-            if matches!(
-                self.expression(function, argument, environment, measured),
-                Value::Boolean(false)
-            ) {
-                self.halted = true;
-            }
-        }
     }
 
     fn call(
