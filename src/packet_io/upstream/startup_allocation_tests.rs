@@ -171,7 +171,7 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
     );
     let mut state = initialized.unwrap();
     state.pending_reply = packet;
-    let mut owner = super::CompleteUpstreamWorkerV1 {
+    let mut owner: super::CompleteUpstreamWorkerV1<'_, '_> = super::CompleteUpstreamWorkerV1 {
         resources: Some(ManuallyDrop::new(super::UpstreamWorkerResourcesV1 {
             context: &mut context,
             state,
@@ -298,7 +298,11 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
             crate::allocation_test_support::count_deallocations(|| {
                 count_allocations(|| drop(owner))
             });
-        assert_eq!((allocations, frees), (0, 0));
+        assert_eq!(
+            allocations, 0,
+            "armed upstream worker abandonment allocated"
+        );
+        assert_eq!(frees, 0, "armed upstream worker abandonment deallocated");
         std::mem::forget((
             publication,
             control_consumer,
@@ -531,7 +535,7 @@ fn upstream_terminal_core_preserves_failure_and_normal_stop_as_distinct_outcomes
 }
 
 #[test]
-#[doc = "pkthere-allocation-supplement|upstream-armed-owner-abandonment-v1"]
+#[doc = "pkthere-allocation-evidence|complete-upstream-worker-abandonment|drop"]
 fn complete_upstream_abandonment_retains_pending_packet_and_resources_without_cleanup() {
     complete_upstream_packet_finality(PacketFinalityScenario::Abandon);
 }

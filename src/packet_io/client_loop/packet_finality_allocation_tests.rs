@@ -259,6 +259,81 @@ fn actual_worker_shutdown_outcome(
     (dispositions, publication_failure)
 }
 
+#[test]
+#[doc = "pkthere-allocation-evidence|complete-client-worker-abandonment|drop"]
+fn armed_complete_client_worker_abandonment_retains_its_packet_and_resources() {
+    let now = Instant::now();
+    let stop = ShutdownControllerV1::new(1).expect("shutdown");
+    let cfg = test_config(crate::cli::IcmpReplyIdRequest::Default);
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let mut manager = unused_manager("127.0.0.1:43199".parse().expect("peer address"));
+    let handles = manager.capture_startup_handles().expect("startup handles");
+    let mut receiver = PacketReceiver::new(
+        manager
+            .claim_receiver(ReceiverRole::Listener, 0)
+            .expect("listener receiver"),
+        ReceiveWorkspaceDimensionV1::for_test(RECEIVE_BUFFER_POOL_SIZE_V1),
+    )
+    .expect("packet receiver");
+    let send = WorkerSendCapabilityV1::new(true, 0, &handles).expect("send capability");
+    let arena = IcmpSequenceArenaOwnerV1::new();
+    let anchor = arena.worker_capability();
+    let (wake, wake_consumer) = pending_control_wake_v1();
+    let mut controls = tx_pool_control_lanes_v1(1, &wake).expect("control lanes");
+    let control = controls
+        .take_worker(0)
+        .expect("control worker")
+        .bind_flow_owner(Arc::clone(&flow));
+    let control_consumer = controls.take_control_plane().expect("control consumer");
+    let mut recovery = recovery_payload_lanes_v1(1, &wake).expect("recovery lanes");
+    let recovery_worker = recovery.take_client_worker(0).expect("recovery worker");
+    let recovery_consumer = recovery.take_control_plane().expect("recovery consumer");
+    let mut replies = reply_payload_lanes_v1(1, &wake).expect("reply lanes");
+    let reply_worker = replies.take_worker(0).expect("reply worker");
+    let reply_consumer = replies.take_control_plane().expect("reply consumer");
+    let mut deferred = deferred_upstream_control_lanes_v1(1, &wake).expect("deferred lanes");
+    let deferred_worker = deferred.take_worker(0).expect("deferred worker");
+    let deferred_consumer = deferred.take_control_plane().expect("deferred consumer");
+    let mut pending = sync_payload_lanes_v1(1, Duration::from_secs(1)).expect("payload lanes");
+    let mut pending_worker = pending.take_worker(0).expect("payload worker");
+    let pending_consumer = pending.take_control_plane().expect("payload consumer");
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let packet = receiver.retained_payload_for_shutdown_test(&mut recorder);
+    pending_worker
+        .admit_or_supersede(packet)
+        .expect_admitted("retain exact worker packet");
+    let published = WorkerPublishedSendStateV1::new(
+        receiver,
+        handles,
+        send,
+        None,
+        arena.worker_capability(),
+        arena.worker_capability(),
+    );
+    let custody = SyncWorkerCustodyV1::Idle(IdleSyncCustodyV1::bootstrap(
+        pending_worker,
+        control,
+        recovery_worker,
+        reply_worker,
+    ));
+    let context = retained_test_execution_context(now, &cfg, &flow, &mut recorder, &anchor, &stop);
+    let fixture =
+        CompleteClientIterationFixtureV1::new(context, published, custody, deferred_worker);
+    fixture.abandon_complete_worker();
+    std::mem::forget((
+        control_consumer,
+        recovery_consumer,
+        reply_consumer,
+        deferred_consumer,
+        pending_consumer,
+        wake_consumer,
+        anchor,
+        arena,
+        stats,
+    ));
+}
+
 fn actual_worker_shutdown(
     abandon: bool,
     case: RetainedShutdownCase,

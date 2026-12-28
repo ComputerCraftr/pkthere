@@ -395,6 +395,27 @@ impl<'runtime> CompleteClientIterationFixtureV1<'runtime> {
     }
 
     #[cfg(not(loom))]
+    pub(in crate::net::packet_transaction) fn abandon_complete_worker(self) {
+        let Self {
+            owner,
+            publication,
+            rx,
+            wake_consumer,
+        } = self;
+        let owner: CompleteClientWorkerV1<'_> = owner;
+        let (((), allocations), frees) =
+            crate::allocation_test_support::count_deallocations(|| {
+                crate::allocation_test_support::count_allocations(|| drop(owner))
+            });
+        assert_eq!(
+            allocations, 0,
+            "armed complete worker abandonment allocated"
+        );
+        assert_eq!(frees, 0, "armed complete worker abandonment deallocated");
+        std::mem::forget((publication, rx, wake_consumer));
+    }
+
+    #[cfg(not(loom))]
     pub(in crate::net::packet_transaction) fn shutdown(self, abandon: bool) {
         let Self {
             owner,
