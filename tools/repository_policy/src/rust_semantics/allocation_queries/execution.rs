@@ -422,21 +422,46 @@ impl<'a, 'index> Execution<'a, 'index> {
                     .collect(),
             ),
             syn::Expr::ForLoop(repetition) => {
-                if let Value::Array(values) =
-                    self.expression(function, &repetition.expr, environment, measured)
-                {
-                    for value in values {
-                        let mut iteration = environment.clone();
-                        self.bind_pattern(function, &repetition.pat, value, &mut iteration);
-                        self.block(function, &repetition.body, &mut iteration, measured);
-                        if iteration.stopped {
-                            environment.stopped = true;
-                            break;
-                        }
+                let iterable = self.expression(function, &repetition.expr, environment, measured);
+                if environment.stopped || self.halted {
+                    return Value::Unknown;
+                }
+                let Value::Array(values) = iterable else {
+                    // An arbitrary iterator can diverge, return early, or
+                    // mutate captured state. No later operation is proven.
+                    environment.stopped = true;
+                    return Value::Unknown;
+                };
+                let mut pattern_names = BTreeSet::new();
+                collect_pattern_identifiers(&repetition.pat, &mut pattern_names);
+                let mut locals = BTreeSet::new();
+                for statement in &repetition.body.stmts {
+                    if let syn::Stmt::Local(local) = statement {
+                        collect_pattern_identifiers(&local.pat, &mut locals);
                     }
-                    for value in environment.values.values_mut() {
-                        if !matches!(value, Value::Owner(_) | Value::Borrowed { .. }) {
-                            *value = Value::Unknown;
+                }
+                for value in values {
+                    let mut iteration = environment.clone();
+                    iteration.writes.clear();
+                    self.bind_pattern(function, &repetition.pat, value, &mut iteration);
+                    self.block(function, &repetition.body, &mut iteration, measured);
+                    if iteration.stopped || self.halted {
+                        environment.stopped = true;
+                        break;
+                    }
+                    for name in iteration.writes.difference(&pattern_names) {
+                        if locals.contains(name) {
+                            // A write may precede a same-named body local.
+                            // Without statement-level scope proof, forget it.
+                            if environment.get(name).is_some() {
+                                environment.insert(name.clone(), Value::Unknown);
+                                environment.writes.insert(name.clone());
+                            }
+                        } else if let Some(value) = iteration.get(name)
+                            && environment.get(name).is_some()
+                        {
+                            environment.insert(name.clone(), value.clone());
+                            environment.writes.insert(name.clone());
                         }
                     }
                 }
@@ -523,7 +548,10 @@ impl<'a, 'index> Execution<'a, 'index> {
                 if reference.mutability.is_some()
                     && let syn::Expr::Path(path) = reference.expr.as_ref()
                     && let Some(name) = path.path.get_ident()
-                    && matches!(environment.get(&name.to_string()), Some(Value::Optional(_)))
+                    && matches!(
+                        environment.get(&name.to_string()),
+                        Some(Value::Optional(_) | Value::Boolean(_))
+                    )
                 {
                     let name = name.to_string();
                     environment.insert(name.clone(), Value::Unknown);
@@ -997,7 +1025,10 @@ impl<'a, 'index> Execution<'a, 'index> {
                         if name.mutability.is_some()
                             && !matches!(
                                 value,
-                                Value::Owner(_) | Value::Borrowed { .. } | Value::Optional(_)
+                                Value::Owner(_)
+                                    | Value::Borrowed { .. }
+                                    | Value::Optional(_)
+                                    | Value::Boolean(_)
                             )
                         {
                             Value::Unknown

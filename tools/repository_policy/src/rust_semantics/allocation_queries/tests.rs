@@ -1096,3 +1096,29 @@ fn nested_deallocation_wrapper_preserves_only_the_exact_asserted_allocation_scop
     "#;
     assert!(!binds(skipped, "drop"));
 }
+
+#[test]
+fn exact_array_iterations_carry_only_proven_outer_writes() {
+    for body in [
+        "let mut flag = true; for _ in [1, 2] { if flag { flag = false; } else { measured(|| Active.execute()); } }",
+        "let flag = true; for _ in [] {} if flag { measured(|| Active.execute()); }",
+        "let flag = true; for flag in [false] { if flag { panic!(); } } if flag { measured(|| Active.execute()); }",
+    ] {
+        assert!(
+            binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+    for body in [
+        "let mut flag = true; for _ in [1, 2] { if flag { flag = false; } } if flag { measured(|| Active.execute()); }",
+        "for _ in unknown_iterator() {} measured(|| Active.execute());",
+        "let mut flag = true; touch(&mut flag); for _ in [1] { if flag { measured(|| Active.execute()); } }",
+        "let mut flag = true; for _ in [1] { flag = false; let mut flag = true; flag = false; } if flag { measured(|| Active.execute()); }",
+        "for flag in [false] { if flag { measured(|| Active.execute()); } }",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}
