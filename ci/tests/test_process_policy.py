@@ -1603,6 +1603,34 @@ def test_unprivileged_behavior_uses_private_artifacts_when_cargo_outputs_change(
     execute.assert_called_once()
 
 
+def test_freebsd_unprivileged_reality_grants_only_group_read_and_traversal(
+    tmp_path: Path,
+) -> None:
+    app, reality = tmp_path / "app", tmp_path / "reality"
+    app.write_bytes(b"app")
+    reality.write_bytes(b"reality")
+    runner = TestRunner(tmp_path / "sealed.log", platform=NativePlatform.FREEBSD)
+    runner._freebsd_unprivileged_gid = 1234
+    ownership: list[tuple[Path, int, int]] = []
+
+    def observe_ownership(path: Path, uid: int, gid: int) -> None:
+        ownership.append((path, uid, gid))
+
+    def inspect(**arguments: object) -> None:
+        directory = cast(Path, arguments["sealed_root"])
+        assert directory.stat().st_mode & 0o777 == 0o750
+        for key in ("test_app_bin", "executable"):
+            assert cast(Path, arguments[key]).stat().st_mode & 0o777 == 0o550
+
+    with (
+        patch("ci.pkthere_ci.reality_runner.os.chown", side_effect=observe_ownership),
+        patch.object(runner, "_unprivileged_reality_sealed", side_effect=inspect),
+    ):
+        runner.unprivileged_reality(test_app_bin=app, executable=reality)
+    assert len(ownership) == 3
+    assert all((uid, gid) == (0, 1234) for _, uid, gid in ownership)
+
+
 def test_windows_reality_manifest_restricts_only_direct_socket_probes() -> None:
     isolation = {
         selection.test_name: selection.execution_isolation

@@ -78,6 +78,8 @@ def _capability_fingerprints(
 
 
 class RealityRunnerMixin(RunnerSupportMixin):
+    _freebsd_unprivileged_gid: int | None
+
     def _seal_behavioral_artifact(
         self, source: Path, sealed_root: Path, identity: str
     ) -> tuple[Path, ArtifactIdentity]:
@@ -86,6 +88,11 @@ class RealityRunnerMixin(RunnerSupportMixin):
         if destination.exists():
             raise RuntimeError(f"duplicate sealed behavioral artifact: {identity}")
         shutil.copy2(source, destination)
+        if self.platform is NativePlatform.FREEBSD:
+            if self._freebsd_unprivileged_gid is None:
+                raise RuntimeError("FreeBSD unprivileged group was not configured")
+            os.chown(destination, 0, self._freebsd_unprivileged_gid)
+            os.chmod(destination, 0o550)
         sealed_identity = self._artifact_identity(destination)
         self._record_artifact_identity(f"sealed-{identity}", sealed_identity)
         return destination, sealed_identity
@@ -432,6 +439,11 @@ class RealityRunnerMixin(RunnerSupportMixin):
     ) -> None:
         with tempfile.TemporaryDirectory(prefix="pkthere-behavioral-") as temporary:
             sealed_root = Path(temporary)
+            if self.platform is NativePlatform.FREEBSD:
+                if self._freebsd_unprivileged_gid is None:
+                    raise RuntimeError("FreeBSD unprivileged group was not configured")
+                os.chown(sealed_root, 0, self._freebsd_unprivileged_gid)
+                os.chmod(sealed_root, 0o750)
             sealed_app, app_identity = self._seal_behavioral_artifact(
                 test_app_bin, sealed_root, "application"
             )

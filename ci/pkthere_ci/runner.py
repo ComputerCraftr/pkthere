@@ -132,6 +132,7 @@ class TestRunner(RealityRunnerMixin):
         self._candidate_workspace_tests = ()
         self._active_candidate_phase = None
         self._candidate_execution_receipts = []
+        self._freebsd_unprivileged_gid: int | None = None
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
 
     def _platform_environment(self) -> dict[str, str]:
@@ -1062,6 +1063,18 @@ class TestRunner(RealityRunnerMixin):
             ) from error
         if uid <= 0:
             raise RuntimeError("FreeBSD CI identity must be non-root")
+        group = self._run(
+            "Resolve FreeBSD unprivileged CI group",
+            ("id", "-g", "pkthere-ci"),
+            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+        ).stdout.strip()
+        try:
+            gid = int(group)
+        except ValueError as error:
+            raise RuntimeError("FreeBSD CI group did not resolve to a GID") from error
+        if gid <= 0:
+            raise RuntimeError("FreeBSD CI group must be non-root")
+        self._freebsd_unprivileged_gid = gid
         self.platform_environment["SUDO_UID"] = str(uid)
 
     def _authority_audit_bound(self, *, deep: bool) -> None:
