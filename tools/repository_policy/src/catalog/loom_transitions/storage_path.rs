@@ -3,7 +3,7 @@ use super::{CanonicalOwnerIdentity, FunctionRecord, OwnerFieldDefinition, Transi
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum StorageType {
     Nominal(CanonicalOwnerIdentity, Vec<StorageType>),
     Parameter {
@@ -25,6 +25,44 @@ impl StorageType {
             } => format!("parameter({declaration:?},{ordinal})"),
         }
     }
+}
+
+/// Match only canonical nominal identities; a generic parameter is bound once
+/// and every repeated occurrence must resolve to the same complete shape.
+fn unify_storage_types(
+    pattern: &StorageType,
+    actual: &StorageType,
+    bindings: &mut BTreeMap<(CanonicalOwnerIdentity, usize), StorageType>,
+) -> Option<()> {
+    let mut pending = vec![(pattern, actual)];
+    while let Some((pattern, actual)) = pending.pop() {
+        match (pattern, actual) {
+            (
+                StorageType::Parameter {
+                    declaration,
+                    ordinal,
+                },
+                actual,
+            ) => {
+                let key = (declaration.clone(), *ordinal);
+                if let Some(existing) = bindings.get(&key) {
+                    if existing != actual {
+                        return None;
+                    }
+                } else {
+                    bindings.insert(key, actual.clone());
+                }
+            }
+            (
+                StorageType::Nominal(expected, expected_arguments),
+                StorageType::Nominal(actual, actual_arguments),
+            ) if expected == actual && expected_arguments.len() == actual_arguments.len() => {
+                pending.extend(expected_arguments.iter().zip(actual_arguments));
+            }
+            _ => return None,
+        }
+    }
+    Some(())
 }
 
 pub(super) struct ResolvedStoragePath {
@@ -102,7 +140,23 @@ impl<'a> StoragePaths<'a> {
             if names.len() != arguments.len() {
                 return None;
             }
-            let environment = names.into_iter().zip(arguments.iter().cloned()).collect();
+            let mut substitutions = BTreeMap::new();
+            for (ordinal, actual) in arguments.iter().enumerate() {
+                let parameter = StorageType::Parameter {
+                    declaration: identity.clone(),
+                    ordinal,
+                };
+                unify_storage_types(&parameter, actual, &mut substitutions)?;
+            }
+            let environment = names
+                .into_iter()
+                .enumerate()
+                .map(|(ordinal, name)| {
+                    substitutions
+                        .remove(&(identity.clone(), ordinal))
+                        .map(|value| (name, value))
+                })
+                .collect::<Option<BTreeMap<_, _>>>()?;
             let [field_definition] = definition.field_alternatives.get(field)?.as_slice() else {
                 return None;
             };
@@ -235,5 +289,71 @@ pub(super) fn receiver_path(expression: &syn::Expr) -> Option<Vec<String>> {
         syn::Expr::Paren(inner) => receiver_path(&inner.expr),
         syn::Expr::Group(inner) => receiver_path(&inner.expr),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod substitution_tests {
+    use super::{CanonicalOwnerIdentity, StorageType, unify_storage_types};
+    use crate::inventory::{CargoSourceDomain, CargoTargetIdentity};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+
+    fn owner(module: &str, name: &str) -> CanonicalOwnerIdentity {
+        CanonicalOwnerIdentity {
+            target: CargoTargetIdentity {
+                package: "fixture".into(),
+                name: "fixture".into(),
+                kinds: BTreeSet::from(["lib".into()]),
+                required_features: BTreeSet::new(),
+                source: PathBuf::from("fixture.rs"),
+                source_domain: CargoSourceDomain::Runtime,
+                resolved_dependencies: BTreeSet::new(),
+            },
+            module: vec![module.into()],
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn exact_nested_substitution_rejects_decoys_and_conflicting_repeated_parameters() {
+        let generic = owner("renamed", "CoreV91");
+        let wrapper = owner("deep", "CellV92");
+        let genuine = owner("real", "WordV93");
+        let decoy = owner("other", "WordV93");
+        let variable = StorageType::Parameter {
+            declaration: generic.clone(),
+            ordinal: 0,
+        };
+        let nominal = |owner| StorageType::Nominal(owner, Vec::new());
+        let pattern = StorageType::Nominal(wrapper.clone(), vec![variable.clone(), variable]);
+        let actual = StorageType::Nominal(
+            wrapper.clone(),
+            vec![nominal(genuine.clone()), nominal(genuine.clone())],
+        );
+        let mut bindings = BTreeMap::new();
+        assert!(unify_storage_types(&pattern, &actual, &mut bindings).is_some());
+        assert_eq!(
+            bindings.get(&(generic.clone(), 0)),
+            Some(&nominal(genuine.clone()))
+        );
+        let wrong = StorageType::Nominal(wrapper.clone(), vec![nominal(genuine), nominal(decoy)]);
+        assert!(unify_storage_types(&pattern, &wrong, &mut BTreeMap::new()).is_none());
+        assert!(
+            unify_storage_types(
+                &pattern,
+                &StorageType::Nominal(owner("other", "CellV92"), Vec::new()),
+                &mut BTreeMap::new()
+            )
+            .is_none()
+        );
+        assert!(
+            unify_storage_types(
+                &pattern,
+                &StorageType::Nominal(wrapper, Vec::new()),
+                &mut BTreeMap::new()
+            )
+            .is_none()
+        );
     }
 }
