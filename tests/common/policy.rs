@@ -18,6 +18,7 @@ mod inventory;
 mod policy_syntax;
 mod policy_types;
 mod portable_policy;
+mod release_evidence_contracts;
 mod release_evidence_policy;
 #[cfg(test)]
 mod release_evidence_policy_tests;
