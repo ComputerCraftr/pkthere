@@ -80,6 +80,7 @@ impl super::BoundStatsPacketExclusionV1<'_> {
 }
 
 impl Drop for super::BoundStatsPacketExclusionV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stats-recorder-boundstatspacketexclusion-drop|drop"]
     fn drop(&mut self) {
         if self.armed {
             super::record_bound_stats_exclusion_abandonment_v1();
@@ -448,6 +449,7 @@ impl Drop for StatsSealingTransactionV1<'_> {
 }
 
 impl Drop for StatsRecorder {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stats-recorder-statsrecorder-drop|drop"]
     fn drop(&mut self) {
         if self.armed
             && self
