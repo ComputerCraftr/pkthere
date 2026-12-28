@@ -4,6 +4,8 @@ use super::{
 use crate::allocation_test_support::{
     count_allocation_bytes, count_allocations, count_deallocations,
 };
+#[cfg(all(not(loom), not(miri)))]
+use crate::app_runtime::bootstrap::PreparedSequenceInventoryV1;
 use crate::app_runtime::bootstrap::create_flow_states;
 use crate::cli::WorkerFlowMode;
 use crate::cli::default_icmp_ready_session_target;
@@ -85,87 +87,92 @@ fn invalid_whole_runtime_budget_cannot_issue_non_icmp_allocation_authority() {
 #[cfg(all(not(loom), not(miri)))]
 #[doc = "pkthere-allocation-evidence|allocation-drop-app-runtime-bootstrap-preparedsequenceinventory-drop|drop"]
 fn flow_bootstrap_mints_one_arena_pair_per_physical_flow_before_logical_publication() {
-    for mode in [WorkerFlowMode::SharedFlow, WorkerFlowMode::SingleFlow] {
-        for workers in [1, 3] {
-            let mut workspace = RuntimeWorkspacePlanV1::resolve_dimensions(
-                workers,
-                mode,
-                MAX_RECEIVE_CAPTURE * workers * 2,
-                false,
-                default_icmp_ready_session_target(),
-                0,
-            )
-            .unwrap();
-            let (wake, wake_consumer) = pending_control_wake_v1();
-            let (invalidations, updates) = maintenance_deadline_invalidations_from_workspace_v1(
-                workspace.worker_pair_capacity(),
-                &wake,
-            )
-            .unwrap();
-            let (flows, prepared) = create_flow_states(
-                &mut workspace,
-                Duration::from_secs(1),
-                &wake,
-                &invalidations,
-            )
-            .unwrap();
-            let (duplicate, allocated) = count_allocation_bytes(|| {
-                create_flow_states(
-                    &mut workspace,
-                    Duration::from_secs(1),
-                    &wake,
-                    &invalidations,
-                )
-            });
-            assert!(
-                duplicate.is_err(),
-                "one runtime plan must not allocate a second physical arena inventory"
-            );
-            assert_eq!(allocated, 0, "rejected inventory must not allocate storage");
-            assert_eq!(flows.len(), workers);
-            assert_eq!(prepared.pairs().len(), workers);
-            assert_eq!(prepared.owners().len(), workspace.sequence_arena_count);
-            for (index, [client, upstream]) in prepared.pairs().iter().copied().enumerate() {
-                assert_eq!(
-                    prepared.owners()[client].flow_owner(),
-                    flows[index].ownership_id()
-                );
-                assert_eq!(
-                    prepared.owners()[upstream].flow_owner(),
-                    flows[index].ownership_id()
-                );
-                assert_ne!(client, upstream);
-                if mode == WorkerFlowMode::SharedFlow {
-                    assert!(Arc::ptr_eq(&flows[0], &flows[index]));
-                    assert_eq!([client, upstream], [0, 1]);
-                } else {
-                    assert_eq!([client, upstream], [index * 2, index * 2 + 1]);
-                    if index > 0 {
-                        assert!(!Arc::ptr_eq(&flows[0], &flows[index]));
-                    }
-                }
+    check_flow_bootstrap_inventory(WorkerFlowMode::SharedFlow, 1);
+    check_flow_bootstrap_inventory(WorkerFlowMode::SharedFlow, 3);
+    check_flow_bootstrap_inventory(WorkerFlowMode::SingleFlow, 1);
+    check_flow_bootstrap_inventory(WorkerFlowMode::SingleFlow, 3);
+}
+
+#[cfg(all(not(loom), not(miri)))]
+fn check_flow_bootstrap_inventory(mode: WorkerFlowMode, workers: usize) {
+    let mut workspace = RuntimeWorkspacePlanV1::resolve_dimensions(
+        workers,
+        mode,
+        MAX_RECEIVE_CAPTURE * workers * 2,
+        false,
+        default_icmp_ready_session_target(),
+        0,
+    )
+    .unwrap();
+    let (wake, wake_consumer) = pending_control_wake_v1();
+    let (invalidations, updates) = maintenance_deadline_invalidations_from_workspace_v1(
+        workspace.worker_pair_capacity(),
+        &wake,
+    )
+    .unwrap();
+    let (flows, prepared) = create_flow_states(
+        &mut workspace,
+        Duration::from_secs(1),
+        &wake,
+        &invalidations,
+    )
+    .unwrap();
+    let (duplicate, allocated) = count_allocation_bytes(|| {
+        create_flow_states(
+            &mut workspace,
+            Duration::from_secs(1),
+            &wake,
+            &invalidations,
+        )
+    });
+    assert!(
+        duplicate.is_err(),
+        "one runtime plan must not allocate a second physical arena inventory"
+    );
+    assert_eq!(allocated, 0, "rejected inventory must not allocate storage");
+    assert_eq!(flows.len(), workers);
+    assert_eq!(prepared.pairs().len(), workers);
+    assert_eq!(prepared.owners().len(), workspace.sequence_arena_count);
+    for (index, [client, upstream]) in prepared.pairs().iter().copied().enumerate() {
+        assert_eq!(
+            prepared.owners()[client].flow_owner(),
+            flows[index].ownership_id()
+        );
+        assert_eq!(
+            prepared.owners()[upstream].flow_owner(),
+            flows[index].ownership_id()
+        );
+        assert_ne!(client, upstream);
+        if mode == WorkerFlowMode::SharedFlow {
+            assert!(Arc::ptr_eq(&flows[0], &flows[index]));
+            assert_eq!([client, upstream], [0, 1]);
+        } else {
+            assert_eq!([client, upstream], [index * 2, index * 2 + 1]);
+            if index > 0 {
+                assert!(!Arc::ptr_eq(&flows[0], &flows[index]));
             }
-            let observations = workspace
-                .issue_sequence_observations()
-                .unwrap()
-                .collect(prepared.owners(), prepared.pairs())
-                .unwrap();
-            assert_eq!(observations.len(), workers * 2);
-            drop(observations);
-            let (((), allocations), deallocations) =
-                count_deallocations(|| count_allocations(|| drop(prepared)));
-            assert_eq!(allocations, 0, "populated inventory abandonment allocated");
-            assert_eq!(
-                deallocations, 0,
-                "populated inventory abandonment retired storage"
-            );
-            drop(flows);
-            drop(invalidations);
-            drop(updates);
-            drop(wake_consumer);
-            wake.terminal_release();
         }
     }
+    let observations = workspace
+        .issue_sequence_observations()
+        .unwrap()
+        .collect(prepared.owners(), prepared.pairs())
+        .unwrap();
+    assert_eq!(observations.len(), workers * 2);
+    drop(observations);
+    let inventory: PreparedSequenceInventoryV1 = prepared;
+    let (((), allocations), deallocations) =
+        count_deallocations(|| count_allocations(|| drop(inventory)));
+    assert_eq!(allocations, 0, "populated inventory abandonment allocated");
+    assert_eq!(
+        deallocations, 0,
+        "populated inventory abandonment retired storage"
+    );
+    drop(flows);
+    drop(invalidations);
+    drop(updates);
+    drop(wake_consumer);
+    wake.terminal_release();
 }
 
 #[test]
