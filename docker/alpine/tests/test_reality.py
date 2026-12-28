@@ -8,8 +8,8 @@ from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
-from typing import Self
-from unittest.mock import Mock, patch
+from typing import Self, cast
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -268,6 +268,10 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
             return {**base, "PKTHERE_LOSSY_ICMP_PEER_IPV4": "127.0.0.2"}
 
     output = io.StringIO()
+
+    def staged_executable(name: str) -> str:
+        return f"/usr/local/libexec/pkthere/{name}"
+
     with (
         tempfile.TemporaryDirectory() as temporary,
         patch.object(lossy_icmp_peer, "LOG_DIR", Path(temporary)),
@@ -294,7 +298,7 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
         patch.object(
             reality,
             "staged_executable_path",
-            side_effect=lambda name: f"/usr/local/libexec/pkthere/{name}",
+            side_effect=staged_executable,
         ),
         patch.object(reality, "AlpineLossyIcmpPeerV1", FakeLossyPeer),
         patch.object(reality, "run", side_effect=record_run),
@@ -401,8 +405,9 @@ def test_runtime_evidence_uses_writable_mount_not_image_checkout(
     def execute(*_args: object, **kwargs: object) -> CommandResult | int:
         environment = kwargs["env"]
         assert isinstance(environment, dict)
+        environment = cast(dict[str, object], environment)
         assert environment["TEST_APP_BIN"] == "/app"
-        destination = Path(environment["PKTHERE_ARTIFACT_DIR"])
+        destination = Path(cast(str, environment["PKTHERE_ARTIFACT_DIR"]))
         assert destination == mounted_logs
         (destination / "timing.log").write_text("actual test output", encoding="utf-8")
         return 1 if ordinary else CommandResult(("test",), 0, "", "", 0.01)
@@ -979,9 +984,10 @@ def test_release_pressure_survives_primary_failure_without_repeating_probes(
     renamed_selection = replace(
         renamed_selection, capabilities=frozenset({"icmp_peer_ready_reserve"})
     )
+    sampler = MagicMock()
     with (
         patch.object(reality, "LOG_DIR", tmp_path),
-        patch.object(reality, "DevelopmentPressureSamplerV1") as sampler_type,
+        patch.object(reality, "DevelopmentPressureSamplerV1", return_value=sampler),
         patch.object(reality, "_run_runtime_capability_probes") as probe,
         patch.object(
             reality,
@@ -990,7 +996,6 @@ def test_release_pressure_survives_primary_failure_without_repeating_probes(
         ) as execute,
         pytest.raises(RuntimeError, match="slot miss"),
     ):
-        sampler = sampler_type.return_value
         sampler.errors = []
         sampler.report.return_value = {"closure_credit": False}
         reality._run_with_pressure(

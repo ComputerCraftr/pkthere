@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
@@ -54,8 +55,24 @@ from ci.pkthere_ci.test_manifest import (
     unprivileged_socket_reality_tests,
 )
 from ci.pkthere_ci.timing import load_ci_tool_versions
+from docker.alpine.ci import Orchestrator
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _ignore_call(*_args: object, **_kwargs: object) -> None:
+    return None
+
+
+def _active_phase(*_args: object) -> bool:
+    return True
+
+
+def _event_callback(events: list[str], value: str) -> Callable[..., None]:
+    def record(*_args: object, **_kwargs: object) -> None:
+        events.append(value)
+
+    return record
 
 
 def local_commit_plan() -> dict[str, object]:
@@ -71,7 +88,7 @@ def local_commit_plan() -> dict[str, object]:
         )
     )
     assert isinstance(schedule, ast.Tuple)
-    rows = []
+    rows: list[dict[str, object]] = []
     for ordinal, entry in enumerate(schedule.elts):
         assert isinstance(entry, ast.Tuple) and len(entry.elts) == 2
         label, target = entry.elts
@@ -166,18 +183,28 @@ def test_quality_reuses_bootstrapped_interpreter_despite_inherited_paths(
     monkeypatch.setenv("PIPX_HOME", str(tmp_path / "foreign-home"))
     monkeypatch.setenv("PIPX_SHARED_LIBS", str(tmp_path / "foreign-shared"))
     monkeypatch.setenv("PIPX_GLOBAL_HOME", str(tmp_path / "foreign-global"))
-    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: False)
-    monkeypatch.setattr(runner, "_finish_behavioral_phase", lambda *_, **__: None)
-    monkeypatch.setattr(runner, "_record_candidate_cargo_invocation", lambda *_: None)
-    monkeypatch.setattr(
-        runner,
-        "_run",
-        lambda *_args, **_kwargs: CommandResult(("cargo",), 0, "{}", "", 0.0),
-    )
-    monkeypatch.setattr(runner, "_candidate_files", lambda *_args: ())
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner.cargo_benchmark_targets", lambda _value: ()
-    )
+
+    def inactive_phase(*_args: object) -> bool:
+        return False
+
+    def no_op(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    def metadata_result(*_args: object, **_kwargs: object) -> CommandResult:
+        return CommandResult(("cargo",), 0, "{}", "", 0.0)
+
+    def no_files(*_args: object) -> tuple[str, ...]:
+        return ()
+
+    def no_benchmarks(_metadata: str) -> tuple[tuple[str, str], ...]:
+        return ()
+
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", inactive_phase)
+    monkeypatch.setattr(runner, "_finish_behavioral_phase", no_op)
+    monkeypatch.setattr(runner, "_record_candidate_cargo_invocation", no_op)
+    monkeypatch.setattr(runner, "_run", metadata_result)
+    monkeypatch.setattr(runner, "_candidate_files", no_files)
+    monkeypatch.setattr("ci.pkthere_ci.runner.cargo_benchmark_targets", no_benchmarks)
     captured: list[str] = []
     bootstrap = quality_bootstrap_commands(ROOT)
     interpreter = next(
@@ -217,17 +244,24 @@ def local_commit_context(
     monkeypatch.setattr(
         "ci.pkthere_ci.runner.candidate_execution_is_claimed", lambda: True
     )
-    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", lambda _root: plan)
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner.require_isolated_candidate_root", lambda _root: None
-    )
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner.load_catalog", lambda _path: local_commit_plan()
-    )
-    monkeypatch.setattr(runner, "_local_execution_owner_report", lambda *_: [])
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner._validate_local_operations", lambda *_: None
-    )
+
+    def plan_path(_root: Path) -> Path:
+        return plan
+
+    def no_op(*_args: object) -> None:
+        return None
+
+    def catalog(_path: Path) -> dict[str, object]:
+        return local_commit_plan()
+
+    def no_owner_report(*_args: object) -> list[dict[str, str]]:
+        return []
+
+    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", plan_path)
+    monkeypatch.setattr("ci.pkthere_ci.runner.require_isolated_candidate_root", no_op)
+    monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", catalog)
+    monkeypatch.setattr(runner, "_local_execution_owner_report", no_owner_report)
+    monkeypatch.setattr("ci.pkthere_ci.runner._validate_local_operations", no_op)
     return plan, runner
 
 
@@ -421,10 +455,11 @@ def test_miri_operation_requires_runner_issued_exact_batch_evidence(
     monkeypatch.setattr(
         "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
     )
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner.load_ci_tool_versions",
-        lambda _root: Mock(miri_toolchain="nightly-test"),
-    )
+
+    def miri_versions(_root: Path) -> Mock:
+        return Mock(miri_toolchain="nightly-test")
+
+    monkeypatch.setattr("ci.pkthere_ci.runner.load_ci_tool_versions", miri_versions)
     runner = TestRunner(tmp_path / "miri.log", platform=NativePlatform.MACOS)
     plan_path = tmp_path / "candidate-plan.json"
     plan_bytes = b"fixture plan"
@@ -532,14 +567,13 @@ def test_local_commit_ready_runs_each_local_phase_once_but_requires_operation_re
             method,
             execute,
         )
-    monkeypatch.setattr(
-        runner,
-        "_local_commit_owner_projection",
-        lambda _plan: (
-            frozenset({("owner", "macos", "platform-native")}),
-            frozenset({"windows", "freebsd"}),
-        ),
-    )
+
+    def owners(_plan: object) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+        return frozenset({("owner", "macos", "platform-native")}), frozenset(
+            {"windows", "freebsd"}
+        )
+
+    monkeypatch.setattr(runner, "_local_commit_owner_projection", owners)
 
     with pytest.raises(RuntimeError, match="operation receipts"):
         runner.local_commit_ready()
@@ -562,14 +596,11 @@ def test_local_commit_ready_plan_mutation_cannot_produce_complete_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan, runner = local_commit_context
-    monkeypatch.setattr(
-        runner,
-        "_local_commit_owner_projection",
-        lambda _plan: (
-            frozenset({("owner", "macos", "platform-native")}),
-            frozenset(),
-        ),
-    )
+
+    def owners(_plan: object) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+        return frozenset({("owner", "macos", "platform-native")}), frozenset()
+
+    monkeypatch.setattr(runner, "_local_commit_owner_projection", owners)
     monkeypatch.setattr(
         runner,
         "quality_bootstrap",
@@ -588,7 +619,7 @@ def test_local_commit_ready_plan_mutation_cannot_produce_complete_report(
         "_build_local_candidate_image",
         "alpine_runtime",
     ):
-        monkeypatch.setattr(runner, method, lambda *_, **__: None)
+        monkeypatch.setattr(runner, method, _ignore_call)
     monkeypatch.setattr(
         runner,
         "platform_ci",
@@ -631,14 +662,11 @@ def test_local_commit_ready_phase_success_without_owner_receipt_is_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan, runner = local_commit_context
-    monkeypatch.setattr(
-        runner,
-        "_local_commit_owner_projection",
-        lambda _plan: (
-            frozenset({("missing-owner", "macos", "authority")}),
-            frozenset(),
-        ),
-    )
+
+    def owners(_plan: object) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+        return frozenset({("missing-owner", "macos", "authority")}), frozenset()
+
+    monkeypatch.setattr(runner, "_local_commit_owner_projection", owners)
     for method in (
         "quality_bootstrap",
         "quality",
@@ -653,7 +681,7 @@ def test_local_commit_ready_phase_success_without_owner_receipt_is_incomplete(
         "_build_local_candidate_image",
         "alpine_runtime",
     ):
-        monkeypatch.setattr(runner, method, lambda *_, **__: None)
+        monkeypatch.setattr(runner, method, _ignore_call)
 
     with pytest.raises(RuntimeError, match="receipts do not equal"):
         runner.local_commit_ready()
@@ -720,11 +748,17 @@ def test_local_commit_owner_projection_rejects_zero_duplicate_and_unmapped_owner
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+
+    def owner_platforms(_plan: object, row: dict[str, object]) -> frozenset[str]:
+        return frozenset(cast(list[str], row["required_platforms"]))
+
+    def workflow_owner(*_args: object) -> str:
+        return "job"
+
     monkeypatch.setattr(
-        "ci.pkthere_ci.runner.execution_owner_platforms",
-        lambda _plan, row: frozenset(cast(list[str], row["required_platforms"])),
+        "ci.pkthere_ci.runner.execution_owner_platforms", owner_platforms
     )
-    monkeypatch.setattr(runner, "_workflow_owner_for_execution", lambda *_: "job")
+    monkeypatch.setattr(runner, "_workflow_owner_for_execution", workflow_owner)
     with pytest.raises(RuntimeError, match="zero evidence owners"):
         runner._local_commit_owner_projection(
             {"evidence": [], "allocation_evidence": []}
@@ -934,12 +968,12 @@ def test_local_candidate_image_build_requires_canonical_staged_manifest(
     runner = TestRunner(tmp_path / "image.log", platform=NativePlatform.MACOS)
     finished: list[bool] = []
     monkeypatch.setattr("ci.pkthere_ci.runner.ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: True)
-    monkeypatch.setattr(
-        runner,
-        "_finish_behavioral_phase",
-        lambda _claimed, *, succeeded=False: finished.append(succeeded),
-    )
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", _active_phase)
+
+    def finish(_claimed: bool, *, succeeded: bool = False) -> None:
+        finished.append(succeeded)
+
+    monkeypatch.setattr(runner, "_finish_behavioral_phase", finish)
     with pytest.raises(FileNotFoundError):
         runner._build_local_candidate_image()
     assert finished == [False]
@@ -964,20 +998,29 @@ def test_local_candidate_image_build_uses_tree_bound_content_addressed_tag(
     commands: list[tuple[str, ...]] = []
     verified: list[Path] = []
     monkeypatch.setattr("ci.pkthere_ci.runner.ROOT", tmp_path)
-    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: True)
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", _active_phase)
+    monkeypatch.setattr(runner, "_finish_behavioral_phase", _ignore_call)
+
+    def record_command(
+        _label: str, command: tuple[str, ...], **_kwargs: object
+    ) -> None:
+        commands.append(command)
+
+    def plan_path(_root: Path) -> Path:
+        return plan
+
+    def catalog(_path: Path) -> dict[str, str]:
+        return identities
+
+    def verify_image(orchestrator: object) -> None:
+        assert isinstance(orchestrator, Orchestrator)
+        verified.append(orchestrator.artifact_dir)
+
+    monkeypatch.setattr(runner, "_run", record_command)
+    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", plan_path)
+    monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", catalog)
     monkeypatch.setattr(
-        runner, "_finish_behavioral_phase", lambda *_args, **_kwargs: None
-    )
-    monkeypatch.setattr(
-        runner,
-        "_run",
-        lambda _label, command, **_kwargs: commands.append(tuple(command)),
-    )
-    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", lambda _root: plan)
-    monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", lambda _path: identities)
-    monkeypatch.setattr(
-        "docker.alpine.ci.Orchestrator.require_staged_candidate_image",
-        lambda self: verified.append(self.artifact_dir),
+        "docker.alpine.ci.Orchestrator.require_staged_candidate_image", verify_image
     )
 
     runner._build_local_candidate_image()
@@ -1019,13 +1062,13 @@ def test_candidate_platform_phase_rejects_preexisting_external_artifact(
     external.write_bytes(b"substituted-before-seal")
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
     finished: list[bool] = []
+
+    def finish(claimed: bool, **_kwargs: object) -> None:
+        finished.append(claimed)
+
     with (
         patch.object(runner, "_begin_behavioral_phase", return_value=True),
-        patch.object(
-            runner,
-            "_finish_behavioral_phase",
-            side_effect=lambda claimed, **_: finished.append(claimed),
-        ),
+        patch.object(runner, "_finish_behavioral_phase", side_effect=finish),
         patch.object(runner, "_run") as execute,
         pytest.raises(RuntimeError, match="candidate-private Cargo target"),
     ):
@@ -1054,6 +1097,12 @@ def test_candidate_phase_replaces_ambient_target_and_recaptures_after_execution(
         stderr="",
         duration_seconds=0.01,
     )
+
+    def cache_state(
+        _root: Path, _target: Path, identity: Mapping[str, str]
+    ) -> tuple[Path, dict[str, str], Mapping[str, str]]:
+        return shared / "authority/state.json", {"candidate_tree": "tree"}, identity
+
     with (
         patch(
             "ci.pkthere_ci.runner_support.candidate_phase_target",
@@ -1073,11 +1122,7 @@ def test_candidate_phase_replaces_ambient_target_and_recaptures_after_execution(
         ),
         patch(
             "ci.pkthere_ci.runner_support.prepare_source_aware_target_cache",
-            side_effect=lambda _root, _target, identity: (
-                shared / "authority/state.json",
-                {"candidate_tree": "tree"},
-                identity,
-            ),
+            side_effect=cache_state,
         ),
         patch(
             "ci.pkthere_ci.runner_support.require_isolated_candidate_root",
@@ -1568,7 +1613,7 @@ def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:
     inventory = QualityInventory(python=("sample.py",), toml=(), shell=())
     commands = (*quality_bootstrap_commands(ROOT), *quality_commands(ROOT, inventory))
     required = {"pip", "ruff", "yamllint", "mypy", "pytest", "venv"}
-    observed = set()
+    observed: set[str] = set()
     for command in commands:
         arguments = command.arguments
         if "-m" not in arguments:
@@ -1856,14 +1901,15 @@ def mocked_platform_boundary(
         "ci.pkthere_ci.candidate_plan._generated_candidate_plan_result",
         reject_live_plan,
     )
-    monkeypatch.setattr(
-        "ci.pkthere_ci.runner.candidate_plan_phase", lambda _: nullcontext()
-    )
-    monkeypatch.setattr(
-        TestRunner,
-        "_destroy_privileged_copy",
-        lambda _runner, path: path.unlink(missing_ok=True),
-    )
+
+    def scoped_phase(_root: Path) -> object:
+        return nullcontext()
+
+    def remove_copy(_runner: TestRunner, path: Path) -> None:
+        path.unlink(missing_ok=True)
+
+    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_phase", scoped_phase)
+    monkeypatch.setattr(TestRunner, "_destroy_privileged_copy", remove_copy)
 
 
 def test_mocked_platform_boundary_rejects_live_candidate_discovery(
@@ -1951,6 +1997,20 @@ def test_windows_and_freebsd_use_the_same_privilege_isolated_order(
                 event_log.append("prepare")
                 copy_artifact(source, destination)
 
+            def unprivileged(
+                *, event_log: list[str] = events, **_kwargs: object
+            ) -> None:
+                event_log.append("unprivileged")
+
+            def raw(*, event_log: list[str] = events, **_kwargs: object) -> None:
+                event_log.append("raw-reality")
+
+            def native(*, event_log: list[str] = events, **_kwargs: object) -> None:
+                event_log.append("native")
+
+            def authority(event_log: list[str] = events) -> None:
+                event_log.append("authority-audit")
+
             with (
                 patch.object(runner, "_configure_freebsd_privilege_drop"),
                 patch.object(
@@ -1964,24 +2024,22 @@ def test_windows_and_freebsd_use_the_same_privilege_isolated_order(
                 patch.object(
                     runner,
                     "unprivileged_reality",
-                    side_effect=lambda events=events, **_: events.append(
-                        "unprivileged"
-                    ),
+                    side_effect=unprivileged,
                 ),
                 patch.object(
                     runner,
                     "raw_reality",
-                    side_effect=lambda events=events, **_: events.append("raw-reality"),
+                    side_effect=raw,
                 ),
                 patch.object(
                     runner,
                     "native",
-                    side_effect=lambda events=events, **_: events.append("native"),
+                    side_effect=native,
                 ),
                 patch.object(
                     runner,
                     "authority_audit",
-                    side_effect=lambda events=events: events.append("authority-audit"),
+                    side_effect=authority,
                 ),
                 patch.object(
                     runner, "_prepare_privileged_copy", side_effect=prepare_copy
@@ -2254,17 +2312,17 @@ def test_platform_ci_runs_every_phase_before_reporting_failures(
             patch.object(
                 runner,
                 "unprivileged_reality",
-                side_effect=lambda **_: events.append("unprivileged"),
+                side_effect=_event_callback(events, "unprivileged"),
             ),
             patch.object(runner, "_prepare_privileged_copy", side_effect=copy_artifact),
             patch.object(runner, "raw_reality", side_effect=fail_raw),
             patch.object(
-                runner, "native", side_effect=lambda **_: events.append("native")
+                runner, "native", side_effect=_event_callback(events, "native")
             ),
             patch.object(
                 runner,
                 "authority_audit",
-                side_effect=lambda: events.append("authority-audit"),
+                side_effect=_event_callback(events, "authority-audit"),
             ),
             pytest.raises(ExceptionGroup, match="native platform CI failures"),
         ):
@@ -2308,7 +2366,7 @@ def test_freebsd_capability_failure_does_not_mask_unprivileged_suites(
             patch.object(
                 runner,
                 "unprivileged_reality",
-                side_effect=lambda **_: events.append("unprivileged"),
+                side_effect=_event_callback(events, "unprivileged"),
             ),
             patch.object(
                 runner,
@@ -2317,12 +2375,12 @@ def test_freebsd_capability_failure_does_not_mask_unprivileged_suites(
             ),
             patch.object(runner, "raw_reality") as raw,
             patch.object(
-                runner, "native", side_effect=lambda **_: events.append("native")
+                runner, "native", side_effect=_event_callback(events, "native")
             ),
             patch.object(
                 runner,
                 "authority_audit",
-                side_effect=lambda: events.append("authority-audit"),
+                side_effect=_event_callback(events, "authority-audit"),
             ),
             pytest.raises(ExceptionGroup, match="native platform CI failures"),
         ):
