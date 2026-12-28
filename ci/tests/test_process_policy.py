@@ -710,6 +710,36 @@ def test_candidate_phase_replaces_ambient_target_and_recaptures_after_execution(
     assert recaptured == [ROOT]
 
 
+def test_rejected_runner_preserves_logs_and_separate_phase_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prior = tmp_path / "prior.log"
+    prior.write_bytes(b"prior receipt")
+    first = TestRunner(prior, platform=NativePlatform.MACOS)
+    second = TestRunner(tmp_path / "unopened.log", platform=NativePlatform.MACOS)
+    plan = tmp_path / "plan.json"
+    plan.write_bytes(b"plan")
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(plan))
+    with (
+        patch(
+            "ci.pkthere_ci.runner_support.candidate_phase_target",
+            return_value=tmp_path / "execution",
+        ),
+        patch("ci.pkthere_ci.runner_support.candidate_plan_path", return_value=plan),
+        patch("ci.pkthere_ci.runner_support.require_isolated_candidate_root"),
+    ):
+        for runner in (first, second):
+            assert runner._begin_behavioral_phase("native", ())
+        with pytest.raises(RuntimeError, match="cannot overlap"):
+            first._begin_behavioral_phase("native", ())
+        assert first._candidate_sealed_root != second._candidate_sealed_root
+        assert prior.read_bytes() == b"prior receipt"
+        assert not second.log_file.exists()
+        for runner in (first, second):
+            runner._finish_behavioral_phase(True, succeeded=False)
+
+
 def test_candidate_artifact_mutation_during_sealing_fails_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

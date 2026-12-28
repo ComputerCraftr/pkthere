@@ -563,6 +563,8 @@ class RunnerSupportMixin:
         isolated archive, so mutable-checkout/shared-target artifacts cannot be
         substituted before sealing.
         """
+        if self._active_candidate_phase is not None:
+            raise RuntimeError("candidate behavioral phases cannot overlap")
         target = candidate_phase_target(ROOT, phase)
         if target is None:
             print(f"NONCANDIDATE_EXECUTION phase={phase}", flush=True)
@@ -579,10 +581,10 @@ class RunnerSupportMixin:
             plan_path,
             hashlib.sha256(plan_path.read_bytes()).hexdigest(),
         )
-        self._candidate_sealed_root = target / "sealed" / phase
         if not normalized_invocations:
-            if self._active_candidate_phase is not None:
-                raise RuntimeError("candidate behavioral phases cannot overlap")
+            self._candidate_sealed_root = (
+                Path(tempfile.mkdtemp(prefix=f"{phase}-", dir=target)) / "sealed"
+            )
             self._active_candidate_phase = phase
             print(f"CANDIDATE_EXECUTION phase={phase} root={ROOT}", flush=True)
             return True
@@ -687,6 +689,9 @@ class RunnerSupportMixin:
                 shared_target,
                 cache_identity,
             )
+            self._candidate_sealed_root = (
+                Path(tempfile.mkdtemp(prefix=f"{phase}-", dir=target)) / "sealed"
+            )
             self._candidate_cache_state = (state_path, inputs, cache_identity)
         except BaseException:
             lease.__exit__(*sys.exc_info())
@@ -701,8 +706,6 @@ class RunnerSupportMixin:
             self.platform_environment["PKTHERE_AUTHORITY_TARGET_DIR"] = str(
                 shared_target
             )
-        if self._active_candidate_phase is not None:
-            raise RuntimeError("candidate behavioral phases cannot overlap")
         self._active_candidate_phase = phase
         print(f"CANDIDATE_EXECUTION phase={phase} root={ROOT}", flush=True)
         return True
@@ -752,8 +755,10 @@ class RunnerSupportMixin:
         sealed_root.mkdir(parents=True, exist_ok=True)
         destination = sealed_root / f"{identity}{source.suffix}"
         before = self._artifact_identity(source)
-        if destination.exists():
-            destination.unlink()
+        if destination.parent != sealed_root:
+            raise RuntimeError("sealed artifact identity escaped its run directory")
+        # Reserve this name exclusively. Never unlink another producer's output.
+        destination.touch(exist_ok=False)
         shutil.copy2(source, destination)
         after = self._artifact_identity(source)
         if destination.is_symlink() or not destination.is_file():

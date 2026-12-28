@@ -132,7 +132,6 @@ class TestRunner(RealityRunnerMixin):
         self._active_candidate_phase = None
         self._candidate_execution_receipts = []
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        self.log_file.write_text("", encoding="utf-8")
 
     def _platform_environment(self) -> dict[str, str]:
         return platform_environment(self.platform)
@@ -577,7 +576,6 @@ class TestRunner(RealityRunnerMixin):
         if log_file is not None:
             self.log_file = log_file.resolve()
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
-            self.log_file.write_text("", encoding="utf-8")
         try:
             if not selections:
                 raise RuntimeError("generated stress ownership selected zero tests")
