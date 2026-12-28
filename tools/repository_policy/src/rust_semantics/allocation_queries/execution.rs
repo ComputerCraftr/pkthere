@@ -581,6 +581,20 @@ impl<'a, 'index> Execution<'a, 'index> {
                         {
                             Some((false, None))
                         }
+                        // syn parses an unqualified unit variant as PatIdent.
+                        // Resolve it before attributing the branch to Option.
+                        (syn::Pat::Ident(pattern), Value::Optional(payload))
+                            if pattern.by_ref.is_none()
+                                && pattern.mutability.is_none()
+                                && pattern.subpat.is_none()
+                                && self.option_variant(
+                                    function,
+                                    &syn::Path::from(pattern.ident.clone()),
+                                    environment,
+                                ) == Some(false) =>
+                        {
+                            Some((payload.is_none(), None))
+                        }
                         (syn::Pat::Path(pattern), Value::Optional(payload))
                             if self.option_variant(function, &pattern.path, environment)
                                 == Some(false) =>
@@ -1060,7 +1074,7 @@ impl<'a, 'index> Execution<'a, 'index> {
             {
                 return self.complete_join(id, closure);
             }
-            Value::CheckedPayload(payload)
+            Value::CheckedPayload(payload) | Value::Optional(Some(payload))
                 if call.method == "unwrap" && call.args.is_empty()
                     || call.method == "expect" && call.args.len() == 1 =>
             {
