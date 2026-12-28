@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .pkthere_harness.main import main
+from docker.alpine.pkthere_harness.main import main
 
 if __name__ == "__main__":
     main()

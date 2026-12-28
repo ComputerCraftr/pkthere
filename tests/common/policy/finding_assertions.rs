@@ -1,4 +1,4 @@
-use super::{PolicyKind, WorkspaceAnalysis, line, relative};
+use super::{PolicyKind, policy_findings, source_line};
 use std::collections::BTreeSet;
 use syn::spanned::Spanned;
 
@@ -13,10 +13,10 @@ pub(super) fn collect_displaced_constants(
         for item in current_items {
             match item {
                 syn::Item::Const(constant) if runtime_item_seen => {
-                    violations.push((line(constant.span()), current_scope.clone()));
+                    violations.push((source_line(constant.span()), current_scope.clone()));
                 }
                 syn::Item::Static(item_static) if runtime_item_seen => {
-                    violations.push((line(item_static.span()), current_scope.clone()));
+                    violations.push((source_line(item_static.span()), current_scope.clone()));
                 }
                 syn::Item::Const(_)
                 | syn::Item::Static(_)
@@ -34,25 +34,12 @@ pub(super) fn collect_displaced_constants(
     }
 }
 
-pub(super) fn assert_none(
-    analysis: &WorkspaceAnalysis,
-    kinds: &[PolicyKind],
-    governed_paths: &[&str],
-) {
+pub(super) fn assert_none(kinds: &[PolicyKind]) {
     let expected = kinds.iter().copied().collect::<BTreeSet<_>>();
-    let findings = analysis
-        .parsed
+    let all_findings = policy_findings();
+    let findings = all_findings
         .iter()
-        .filter(|(path, _)| {
-            governed_paths.is_empty()
-                || governed_paths.contains(&relative(&analysis.inventory.repo_root, path).as_str())
-        })
-        .flat_map(|(_, parsed)| {
-            parsed
-                .findings
-                .iter()
-                .filter(|finding| expected.contains(&finding.kind))
-        })
+        .filter(|finding| expected.contains(&finding.kind))
         .collect::<Vec<_>>();
     assert!(
         findings.is_empty(),

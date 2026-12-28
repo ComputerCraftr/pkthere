@@ -1,11 +1,17 @@
 use super::{
-    ICMP_TUNNEL_COMPACT_MAX_CONTROL_LEN, ICMP_TUNNEL_COMPACT_RESET_REQUIRED_LEN,
-    ICMP_TUNNEL_SHIM_MAX_LEN, IcmpTunnelControl, IcmpTunnelFrameKind, RejectedFrameEvidence,
-    ReplyIdNegotiation, SHIM_IS_CADENCE, SHIM_IS_DATA, SHIM_SOURCE_ID_EQUALS_HEADER, SessionId,
-    SessionIdentityAllocator, SessionKey, encode_icmp_control_prefix_with_source,
-    encode_icmp_tunnel_prefix_with_source, parse_icmp_control, parse_icmp_reply_negotiation,
-    parse_icmp_reset_required,
+    DecodedIngressFrameV1, ICMP_TUNNEL_COMPACT_MAX_CONTROL_LEN,
+    ICMP_TUNNEL_COMPACT_RESET_REQUIRED_LEN, ICMP_TUNNEL_SHIM_MAX_LEN, IcmpTunnelControl,
+    IcmpTunnelFrameKind, RejectedFrameEvidence, ReplyIdNegotiation, SHIM_IS_CADENCE, SHIM_IS_DATA,
+    SHIM_SOURCE_ID_EQUALS_HEADER, SessionId, SessionIdentityAllocator, SessionKey,
+    decode_icmp_ingress_frame_v1, encode_icmp_control_prefix_with_source,
+    encode_icmp_tunnel_prefix_with_source, parse_icmp_control,
 };
+use crate::allocation_test_support::count_allocations;
+use crate::authority::IdentityGenerationV1;
+use crate::net::framing_shim::ChallengeControl;
+use crate::net::framing_shim::PoolGeneration;
+use crate::net::framing_shim::ResetRequired;
+use crate::net::framing_shim::identity::SessionIdentityAllocationErrorV1;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -23,8 +29,8 @@ fn test_control_body(opcode: u8, reply_id: u16) -> [u8; super::ICMP_TUNNEL_NEGOT
 #[test]
 fn framing_shim_parses_user_payload_as_no_reply_negotiation() {
     assert_eq!(
-        parse_icmp_reply_negotiation(SHIM_IS_DATA, b"hi").unwrap(),
-        None
+        decode_icmp_ingress_frame_v1(SHIM_IS_DATA, b"hi").unwrap(),
+        DecodedIngressFrameV1::UserPayload(b"hi")
     );
 }
 
@@ -68,10 +74,7 @@ fn fresh_generation_rejects_an_id_without_response_identity_headroom() {
 #[test]
 fn session_id_allocator_fails_before_wrap() {
     let allocator = SessionIdentityAllocator {
-        last_issued: crate::authority::AuthorityAtomic::new_u64(
-            u64::MAX - 1,
-            crate::authority::AtomicProtocolId::IdentityGeneration,
-        ),
+        last_issued: IdentityGenerationV1::new_u64(u64::MAX - 1),
     };
     assert_eq!(
         allocator.allocate().expect("last nonwrapping ID").get(),
@@ -80,18 +83,17 @@ fn session_id_allocator_fails_before_wrap() {
     let error = allocator
         .allocate()
         .expect_err("allocator must fail before wrapping");
-    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    assert_eq!(error, SessionIdentityAllocationErrorV1::IdentityExhausted);
 }
 
 #[test]
 fn directional_session_allocation_reserves_a_distinct_response_identity() {
     let allocator = SessionIdentityAllocator::from_seed(40);
-    let transmit = allocator
+    let pair = allocator
         .allocate_directional_pair()
         .expect("allocate directional session");
-    let response = transmit
-        .response_session_id()
-        .expect("directional session reserves its response identity");
+    let transmit = pair.transmit();
+    let response = pair.response();
     let next = allocator.allocate().expect("allocate after reserved pair");
 
     assert_eq!(transmit.get(), 41);
@@ -100,12 +102,10 @@ fn directional_session_allocation_reserves_a_distinct_response_identity() {
 }
 
 #[test]
+#[doc = "pkthere-miri|Directional session allocator wrap boundary|pkthere|--bin|pkthere|net::framing_shim::tests::directional_session_allocation_fails_before_response_identity_wraps"]
 fn directional_session_allocation_fails_before_response_identity_wraps() {
     let allocator = SessionIdentityAllocator {
-        last_issued: crate::authority::AuthorityAtomic::new_u64(
-            u64::MAX - 1,
-            crate::authority::AtomicProtocolId::IdentityGeneration,
-        ),
+        last_issued: IdentityGenerationV1::new_u64(u64::MAX - 1),
     };
     assert!(
         allocator.allocate_directional_pair().is_err(),
@@ -114,20 +114,69 @@ fn directional_session_allocation_fails_before_response_identity_wraps() {
 }
 
 #[test]
-fn terminal_random_seed_preserves_fail_before_wrap() {
-    let allocator = SessionIdentityAllocator::from_seed(u64::MAX);
-    assert_eq!(
-        allocator.allocate().expect("last nonwrapping ID").get(),
-        u64::MAX
-    );
-    assert!(allocator.allocate().is_err());
+fn terminal_random_seeds_preserve_directional_headroom() {
+    for seed in [u64::MAX, u64::MAX - 1, u64::MAX - 2] {
+        let allocator = SessionIdentityAllocator::from_seed(seed);
+        let normalized = seed & (u64::MAX >> 1);
+        assert_eq!(
+            allocator
+                .last_issued
+                .load(std::sync::atomic::Ordering::Relaxed),
+            normalized
+        );
+        let generation = allocator.allocate().expect("initial pool generation");
+        let pair = allocator
+            .allocate_directional_pair()
+            .expect("initial directional pair");
+        let transmit = pair.transmit();
+        assert_eq!(generation.get(), normalized + 1);
+        assert_eq!(transmit.get(), normalized + 2);
+        assert_eq!(pair.response().get(), normalized + 3);
+        assert!(u64::MAX - normalized >= 1_u64 << 63);
+    }
 }
 
 #[test]
 fn session_id_allocator_reports_seed_failure() {
-    let result = SessionIdentityAllocator::from_random_seed(|_| Err("rng unavailable".to_owned()));
+    let result = SessionIdentityAllocator::from_random_seed_test_result(Err(
+        SessionIdentityAllocationErrorV1::SecureSeedUnavailable,
+    ));
     let error = result.expect_err("seed failure must remain fatal");
-    assert_eq!(error, "rng unavailable");
+    assert_eq!(
+        error,
+        SessionIdentityAllocationErrorV1::SecureSeedUnavailable
+    );
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|serving-session-identity-allocation-v1"]
+fn serving_identity_success_and_exhaustion_evidence_allocate_nothing() {
+    let allocator = SessionIdentityAllocator::from_seed(40);
+    let (pair, success_allocations) = count_allocations(|| allocator.allocate_directional_pair());
+    let pair = pair.expect("allocate fixed directional identities");
+    assert_ne!(pair.transmit(), pair.response());
+    assert_eq!(success_allocations, 0);
+
+    let exhausted = SessionIdentityAllocator {
+        last_issued: IdentityGenerationV1::new_u64(u64::MAX - 1),
+    };
+    let (failure, failure_allocations) = count_allocations(|| {
+        let error = exhausted
+            .allocate_directional_pair()
+            .expect_err("directional identity headroom must fail closed");
+        let io_error = error.into_io();
+        let kind = io_error.kind();
+        drop(io_error);
+        (error, kind)
+    });
+    assert_eq!(
+        failure,
+        (
+            SessionIdentityAllocationErrorV1::DirectionalIdentityExhausted,
+            std::io::ErrorKind::Other
+        )
+    );
+    assert_eq!(failure_allocations, 0);
 }
 
 #[test]
@@ -170,11 +219,23 @@ fn session_key_maps_the_reverse_direction_without_more_wire_metadata() {
 }
 
 #[test]
+fn wire_session_without_response_headroom_cannot_enter_a_session_key() {
+    let mut body = test_control_body(super::ICMP_CONTROL_NEGOTIATE, 0x4444);
+    body[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+    assert_eq!(
+        parse_icmp_control(0, &body),
+        Err(crate::net::packet_headers::IcmpMalformedReason::InvalidSessionControlFlags)
+    );
+}
+
+#[test]
 fn framing_shim_parses_session_control_reply_id() {
     let body = test_control_body(super::ICMP_CONTROL_NEGOTIATE, 0x3003);
     assert_eq!(
-        parse_icmp_reply_negotiation(0, &body).unwrap(),
-        ReplyIdNegotiation::negotiate(0x3003)
+        decode_icmp_ingress_frame_v1(0, &body).unwrap(),
+        DecodedIngressFrameV1::Control(IcmpTunnelControl::Negotiate(
+            ReplyIdNegotiation::negotiate(0x3003).expect("negotiation")
+        ))
     );
 }
 
@@ -182,8 +243,10 @@ fn framing_shim_parses_session_control_reply_id() {
 fn framing_shim_parses_compact_session_control() {
     let body = test_control_body(super::ICMP_CONTROL_NEGOTIATE_ACK, 0x4444);
     assert_eq!(
-        parse_icmp_reply_negotiation(SHIM_SOURCE_ID_EQUALS_HEADER, &body).unwrap(),
-        ReplyIdNegotiation::acknowledge(0x4444)
+        decode_icmp_ingress_frame_v1(SHIM_SOURCE_ID_EQUALS_HEADER, &body).unwrap(),
+        DecodedIngressFrameV1::Control(IcmpTunnelControl::NegotiateAck(
+            ReplyIdNegotiation::acknowledge(0x4444).expect("acknowledgement")
+        ))
     );
 }
 
@@ -191,7 +254,7 @@ fn framing_shim_parses_compact_session_control() {
 fn framing_shim_rejects_reserved_control_flags() {
     for reserved_bit in [0x01, 0x02, 0x08, 0x20, 0x40] {
         assert!(
-            parse_icmp_reply_negotiation(reserved_bit, &[0x30, 0x03]).is_err(),
+            decode_icmp_ingress_frame_v1(reserved_bit, &[0x30, 0x03]).is_err(),
             "reserved shim bit {reserved_bit:#04x} was accepted"
         );
     }
@@ -199,7 +262,7 @@ fn framing_shim_rejects_reserved_control_flags() {
 
 #[test]
 fn framing_shim_rejects_conflicting_frame_classes() {
-    assert!(parse_icmp_reply_negotiation(SHIM_IS_DATA | SHIM_IS_CADENCE, b"").is_err());
+    assert!(decode_icmp_ingress_frame_v1(SHIM_IS_DATA | SHIM_IS_CADENCE, b"").is_err());
 }
 
 #[test]
@@ -307,15 +370,16 @@ fn framing_shim_encodes_compact_session_control() {
 }
 
 #[test]
+#[doc = "pkthere-evidence|ingress-wire-grammar-roundtrip|INGRESS-WIRE-GRAMMAR-001|production-core|native|net::framing_shim::tests::largest_v3_control_exactly_fills_shared_scratch_and_rejects_trailing_bytes"]
 fn largest_v3_control_exactly_fills_shared_scratch_and_rejects_trailing_bytes() {
     let rejected =
         SessionKey::new(7, 9, SessionId::new(11).expect("rejected session")).expect("rejected key");
     let replacement = SessionKey::new(8, 0, SessionId::new(12).expect("replacement session"))
         .expect("replacement key");
-    let challenge = super::ChallengeControl::new(
+    let challenge = ChallengeControl::new(
         0x3003,
         NonZeroU64::new(13).expect("challenge"),
-        super::PoolGeneration::new(6),
+        PoolGeneration::new(6),
         RejectedFrameEvidence::Negotiate {
             candidate: rejected,
             sequence: 14,
@@ -348,10 +412,10 @@ fn largest_v3_control_exactly_fills_shared_scratch_and_rejects_trailing_bytes() 
 
 #[test]
 fn reset_required_is_compact_control_only_and_round_trips() {
-    let reset = super::ResetRequired::new(
+    let reset = ResetRequired::new(
         SessionId::for_tests(),
         0x1234,
-        super::PoolGeneration::new(9),
+        PoolGeneration::new(9),
         NonZeroU64::new(77).expect("test challenge"),
     );
     let mut scratch = [0; ICMP_TUNNEL_SHIM_MAX_LEN];
@@ -367,19 +431,47 @@ fn reset_required_is_compact_control_only_and_round_trips() {
     .expect("encode compact reset-required");
     assert_eq!(encoded.len(), ICMP_TUNNEL_COMPACT_RESET_REQUIRED_LEN);
     assert_eq!(
-        parse_icmp_reset_required(encoded[0], &encoded[1..]).expect("parse reset-required"),
-        Some(reset)
+        decode_icmp_ingress_frame_v1(encoded[0], &encoded[1..]).expect("parse reset-required"),
+        DecodedIngressFrameV1::Control(IcmpTunnelControl::ResetRequired(reset))
     );
     assert_eq!(
-        parse_icmp_reply_negotiation(encoded[0], &encoded[1..])
-            .expect("reset-required is a valid non-negotiation control"),
-        None
+        decode_icmp_ingress_frame_v1(encoded[0], &encoded[1..])
+            .expect("reset-required is a valid control"),
+        DecodedIngressFrameV1::Control(IcmpTunnelControl::ResetRequired(reset))
     );
 }
 
 #[test]
+fn terminal_wire_session_remains_opaque_reset_evidence_only() {
+    let reset = ResetRequired::new(
+        SessionId::new(u64::MAX).expect("opaque wire identity is nonzero"),
+        0x1234,
+        None,
+        NonZeroU64::new(91).expect("test challenge"),
+    );
+    let mut scratch = [0; ICMP_TUNNEL_SHIM_MAX_LEN];
+    let encoded = encode_icmp_tunnel_prefix_with_source(
+        IcmpTunnelFrameKind::ResetRequired(reset),
+        0x2002,
+        0x2002,
+        SessionId::new(u64::MAX).expect("opaque wire identity is nonzero"),
+        None,
+        0,
+        &mut scratch,
+    )
+    .expect("encode opaque rejected identity");
+    let DecodedIngressFrameV1::Control(IcmpTunnelControl::ResetRequired(parsed)) =
+        decode_icmp_ingress_frame_v1(encoded[0], &encoded[1..]).expect("parse reset evidence")
+    else {
+        panic!("expected reset evidence");
+    };
+    assert_eq!(parsed.rejected_session().get(), u64::MAX);
+    assert!(super::SessionKey::initial(parsed.rejected_session()).is_none());
+}
+
+#[test]
 fn reset_required_never_echoes_user_payload() {
-    let reset = super::ResetRequired::new(
+    let reset = ResetRequired::new(
         SessionId::for_tests(),
         7,
         None,

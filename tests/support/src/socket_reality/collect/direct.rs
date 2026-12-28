@@ -1,20 +1,21 @@
-use super::direct_icmp::{loopback, require_case};
-use super::receive_buffer::ProbeReceiveBuffer;
 use crate::socket_reality::case::{
-    ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation, RealitySocketPath, SocketCreateSpec,
+    ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation, SocketCreateSpec, SocketCreationPath,
 };
+use crate::socket_reality::collect::direct_icmp::{loopback, require_case};
+use crate::socket_reality::collect::disconnect_platform::configure_protocol_zero_capture;
+use crate::socket_reality::collect::disconnect_platform::disconnect;
+use crate::socket_reality::collect::receive_buffer::ProbeReceiveBuffer;
 use crate::socket_reality::evidence::{
     CallResult, ConnectedFilterEvidence, DatagramBindShape, DatagramDisconnectAttempt,
     DatagramDisconnectEvidence, DatagramQueueIsolationEvidence, DatagramReceiveEvidence,
     DirectSocketEvidence, OrderedSocketCall, ProbeSocketEvidence, ProbeSocketId, ReceiveApi,
-    ReceiveEvidence, SocketCall, SocketCreateEvidence, SocketDisconnectAttempt,
-    SocketDisconnectEvidence,
+    ReceiveEvidence, ServingReceiveErrorEvidenceV1, SocketCall, SocketCreateEvidence,
+    SocketDisconnectAttempt, SocketDisconnectEvidence,
 };
 use crate::timing::{
-    DRAIN_WAIT_MS, SOCKET_DISCONNECT_OBSERVATION_WAIT, SOCKET_REALITY_RECEIVE_WAIT,
-    TEST_POLL_INTERVAL,
+    DRAIN_WAIT, SOCKET_DISCONNECT_OBSERVATION_WAIT, SOCKET_REALITY_RECEIVE_WAIT, TEST_POLL_INTERVAL,
 };
-use pkthere_socket_policy::SocketRole;
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
@@ -313,6 +314,90 @@ pub fn collect_udp_datagram(case: &RealityCase) -> io::Result<DatagramReceiveEvi
     ))
 }
 
+pub fn collect_serving_receive_error(
+    case: &RealityCase,
+) -> io::Result<ServingReceiveErrorEvidenceV1> {
+    const CONNECTED_RETRY_PAYLOAD: &[u8] = b"connected-retry";
+    const SEND_TO_RECOVERY_PAYLOAD: &[u8] = b"send-to-recovery";
+    require_case(case, SupportedProtocol::UDP, Type::DGRAM, true)?;
+    let connected_id = ProbeSocketId(1);
+    let unconnected_id = ProbeSocketId(2);
+    let sink_id = ProbeSocketId(3);
+    let spec = case.socket_create_spec();
+    let local = loopback(case.domain);
+
+    let mut sockets = Vec::with_capacity(3);
+    let mut connected = match InstrumentedSocket::create(connected_id, spec) {
+        Ok(socket) => socket,
+        Err(create) => {
+            sockets.push(create);
+            return Ok(ServingReceiveErrorEvidenceV1 {
+                direct: DirectSocketEvidence { sockets },
+                connected: connected_id,
+                unconnected: unconnected_id,
+                sink: sink_id,
+            });
+        }
+    };
+    let mut unconnected = match InstrumentedSocket::create(unconnected_id, spec) {
+        Ok(socket) => socket,
+        Err(create) => {
+            sockets.extend([connected.finish(), create]);
+            return Ok(ServingReceiveErrorEvidenceV1 {
+                direct: DirectSocketEvidence { sockets },
+                connected: connected_id,
+                unconnected: unconnected_id,
+                sink: sink_id,
+            });
+        }
+    };
+    let mut sink = match InstrumentedSocket::create(sink_id, spec) {
+        Ok(socket) => socket,
+        Err(create) => {
+            sockets.extend([connected.finish(), unconnected.finish(), create]);
+            return Ok(ServingReceiveErrorEvidenceV1 {
+                direct: DirectSocketEvidence { sockets },
+                connected: connected_id,
+                unconnected: unconnected_id,
+                sink: sink_id,
+            });
+        }
+    };
+
+    let reservation = UdpSocket::bind(SocketAddr::new(local, 0))?;
+    let closed_peer = reservation.local_addr()?;
+    drop(reservation);
+
+    connected.bind(SocketAddr::new(local, 0));
+    connected.connect(closed_peer);
+    connected.set_read_timeout(SOCKET_REALITY_RECEIVE_WAIT);
+    connected.send(PROBE_PAYLOAD);
+    connected.recv(2_048);
+
+    // Rebind the exact peer after the asynchronous error is observed. A
+    // second connected send then measures whether the same realized socket
+    // can keep serving rather than inferring recoverability from errno alone.
+    sink.bind(closed_peer);
+    let sink_addr = sink.getsockname();
+    sink.set_read_timeout(SOCKET_REALITY_RECEIVE_WAIT);
+    connected.send(CONNECTED_RETRY_PAYLOAD);
+    sink.recv_from(2_048);
+    unconnected.bind(SocketAddr::new(local, 0));
+    unconnected.send(PROBE_PAYLOAD);
+    if let Some(sink_addr) = sink_addr {
+        unconnected.send_to(SEND_TO_RECOVERY_PAYLOAD, sink_addr);
+        sink.recv_from(2_048);
+    }
+
+    sockets.extend([connected.finish(), unconnected.finish(), sink.finish()]);
+    Ok(ServingReceiveErrorEvidenceV1 {
+        direct: DirectSocketEvidence { sockets },
+        connected: connected_id,
+        unconnected: unconnected_id,
+        sink: sink_id,
+    })
+}
+
 pub fn collect_udp_disconnect(case: &RealityCase) -> io::Result<DatagramDisconnectEvidence> {
     require_case(case, SupportedProtocol::UDP, Type::DGRAM, true)?;
     let local = loopback(case.domain);
@@ -340,10 +425,7 @@ pub fn collect_udp_disconnect(case: &RealityCase) -> io::Result<DatagramDisconne
             subject.connect(peer_a.local_addr()?)?;
             let connected_local = subject.local_addr()?;
 
-            let disconnect_result = CallResult::from_io(super::disconnect_platform::disconnect(
-                &subject,
-                case.domain,
-            ));
+            let disconnect_result = CallResult::from_io(disconnect(&subject, case.domain));
             let peer_after_disconnect = CallResult::from_io(observe_peer(&subject));
             let local_after_disconnect = CallResult::from_io(subject.local_addr());
 
@@ -414,7 +496,7 @@ pub(super) fn collect_udp_queue_isolation(
     subject.connect(peer_a.local_addr()?)?;
     peer_a.send_to(QUEUED_BEFORE, destination)?;
     await_udp_peek(&subject, QUEUED_BEFORE, SOCKET_DISCONNECT_OBSERVATION_WAIT)?;
-    let disconnect_error = super::disconnect_platform::disconnect(&subject, domain).err();
+    let disconnect_error = disconnect(&subject, domain).err();
     if observe_peer(&subject)?.is_some() {
         return Err(match disconnect_error {
             Some(error) => error,
@@ -588,10 +670,9 @@ pub fn collect_socket_disconnect(case: &RealityCase) -> io::Result<SocketDisconn
                 .local_addr()
                 .and_then(|address| inet_socket_addr(address, "disconnect bound address")),
         );
-        let post_bind_setup = if case.socket_path == RealitySocketPath::WindowsProtocolZeroCapture {
-            CallResult::from_io(super::disconnect_platform::configure_protocol_zero_capture(
-                &socket,
-            ))
+        let post_bind_setup = if case.socket_path == SocketCreationPath::WindowsProtocolZeroCapture
+        {
+            CallResult::from_io(configure_protocol_zero_capture(&socket))
         } else {
             CallResult::Ok(())
         };
@@ -616,8 +697,7 @@ pub fn collect_socket_disconnect(case: &RealityCase) -> io::Result<SocketDisconn
                 .and_then(|address| inet_socket_addr(address, "disconnect connected address")),
         );
         let peer_before = CallResult::from_io(observe_socket_peer(&socket));
-        let disconnect_result =
-            CallResult::from_io(super::disconnect_platform::disconnect(&socket, case.domain));
+        let disconnect_result = CallResult::from_io(disconnect(&socket, case.domain));
         let peer_after_disconnect = CallResult::from_io(observe_socket_peer(&socket));
         let local_after_disconnect = CallResult::from_io(socket.local_addr().and_then(|address| {
             inet_socket_addr(address, "disconnect postcondition local address")
@@ -755,7 +835,7 @@ pub fn collect_udp_connected_filter(case: &RealityCase) -> io::Result<ConnectedF
         ));
     }
     rejected.getsockname();
-    if !receiver.set_read_timeout(DRAIN_WAIT_MS) {
+    if !receiver.set_read_timeout(DRAIN_WAIT) {
         return Ok(connected_evidence(
             receiver_id,
             accepted_id,

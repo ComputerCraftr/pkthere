@@ -1,73 +1,28 @@
-"""Canonical source and artifact provenance for release builders."""
+"""Git-tree and external-boundary provenance for candidate evidence."""
 
 from __future__ import annotations
 
-import hashlib
+import fnmatch
 import json
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from .command_runner import CommandRunner
-from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS, DOCKER_CONTROL_TIMEOUT_SECONDS
+from ci.pkthere_ci import candidate_runtime
+from ci.pkthere_ci.build_environment import stored_git_environment
+from ci.pkthere_ci.candidate_plan import candidate_plan_path, load_catalog
+from ci.pkthere_ci.command_runner import CommandRunner
+from ci.pkthere_ci.evidence.types import sha256_file
+from ci.pkthere_ci.timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
 
-WORKSPACE_SOURCE_EXCLUDED_PARTS = frozenset(
-    {
-        ".artifacts",
-        ".git",
-        ".mypy_cache",
-        ".ruff_cache",
-        "__pycache__",
-        "cross-artifacts",
-        "docker-artifacts",
-        "target",
-    }
-)
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def workspace_input_hashes(
-    root: Path,
-    excluded_parts: frozenset[str],
-) -> dict[str, str]:
-    inputs: dict[str, str] = {}
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if any(part in excluded_parts for part in relative.parts):
-            continue
-        if path.is_symlink():
-            digest = hashlib.sha256(os.readlink(path).encode("utf-8")).hexdigest()
-        elif path.is_file():
-            digest = sha256_file(path)
-        else:
-            continue
-        inputs[relative.as_posix()] = digest
-    return inputs
-
-
-def workspace_input_sha256(inputs: Mapping[str, str]) -> str:
-    aggregate = hashlib.sha256()
-    for path, digest in sorted(inputs.items()):
-        aggregate.update(path.encode("utf-8"))
-        aggregate.update(b"\0")
-        aggregate.update(digest.encode("ascii"))
-        aggregate.update(b"\0")
-    return aggregate.hexdigest()
+__all__ = ["sha256_file", "stored_git_environment"]
 
 
 def workspace_source_identity(root: Path) -> str:
-    """Return the content identity used to isolate mutable-worktree build outputs."""
-
-    return workspace_input_sha256(
-        workspace_input_hashes(root, WORKSPACE_SOURCE_EXCLUDED_PARTS)
-    )
+    """Return the opaque Git tree identity used for candidate caches."""
+    value = load_catalog(candidate_plan_path(root))["candidate_tree"]
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("candidate plan has no candidate tree")
+    return value
 
 
 def candidate_file_paths(
@@ -77,34 +32,35 @@ def candidate_file_paths(
     runner: CommandRunner,
     environment: Mapping[str, str],
 ) -> tuple[str, ...]:
-    """Return candidate tracked/untracked regular files from one Git authority."""
-
+    """Query names from the exact candidate Git tree for lexical tool adapters."""
+    tree = workspace_source_identity(root)
     result = runner.run(
-        (
-            "git",
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            *patterns,
-        ),
+        ("git", "ls-tree", "-rz", "--name-only", tree),
         cwd=root,
-        env=environment,
-        timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+        env=stored_git_environment(environment),
+        timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
         capture_output=True,
+        output_errors="surrogateescape",
     )
-    files = []
-    for relative in result.stdout.split("\0"):
-        if not relative:
+    names = result.stdout.encode("utf-8", errors="surrogateescape").split(b"\0")
+    if names.pop() != b"":
+        raise RuntimeError("Git candidate path response is not NUL terminated")
+    selected: list[str] = []
+    for name in names:
+        if not name:
+            raise RuntimeError("Git candidate path response contains an empty entry")
+        if not any(
+            fnmatch.fnmatchcase(name.rsplit(b"/", 1)[-1], pattern.encode("utf-8"))
+            for pattern in patterns
+        ):
             continue
-        candidate = root / relative
-        if candidate.is_symlink():
-            raise RuntimeError(f"candidate repository file is a symlink: {relative}")
-        if candidate.is_file():
-            files.append(relative)
-    return tuple(files)
+        try:
+            selected.append(name.decode("utf-8"))
+        except UnicodeDecodeError as error:
+            raise RuntimeError("governed candidate source path is not UTF-8") from error
+    if len(set(selected)) != len(selected):
+        raise RuntimeError("Git candidate path response contains duplicate sources")
+    return tuple(selected)
 
 
 def record_source_provenance(
@@ -114,73 +70,34 @@ def record_source_provenance(
     runner: CommandRunner,
     environment: Mapping[str, str],
 ) -> dict[str, object]:
+    """Record one candidate tree and its boundary archive, never live-file hashes."""
+    del runner, environment
+    plan_path = candidate_plan_path(root)
+    plan = load_catalog(plan_path)
+    source_archive = plan_path.parent / "candidate-tree.tar"
+    candidate_tree = str(plan["candidate_tree"])
+    object_format = str(plan["object_format"])
+    archive_bytes = candidate_runtime.verified_git_tree_archive_bytes(
+        source_archive, candidate_tree, object_format, candidate_root=root
+    )
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    commit = _git_value(
-        root,
-        ("git", "rev-parse", "HEAD"),
-        runner=runner,
-        environment=environment,
-    )
-    tree = _git_value(
-        root,
-        ("git", "rev-parse", f"{commit}^{{tree}}"),
-        runner=runner,
-        environment=environment,
-    )
-    dirty = bool(
-        _git_value(
-            root,
-            ("git", "status", "--porcelain=v1"),
-            runner=runner,
-            environment=environment,
-            permit_empty=True,
-        )
-    )
-    archive = evidence_dir / "canonical-source.tar"
-    runner.run(
-        ("git", "archive", "--format=tar", f"--output={archive}", commit),
-        cwd=root,
-        env=environment,
-        timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
-    )
-    workspace_inputs = workspace_input_hashes(root, WORKSPACE_SOURCE_EXCLUDED_PARTS)
+    archived = evidence_dir / "candidate-tree.tar"
+    archived.write_bytes(archive_bytes)
     evidence: dict[str, object] = {
-        "artifact_source_contract": (
-            "canonical-commit-tree" if not dirty else "dirty-worktree-development-build"
-        ),
-        "canonical_source_contract": "git archive --format=tar <commit>",
-        "canonical_source_tar": str(archive),
-        "canonical_source_tar_sha256": sha256_file(archive),
-        "cargo_lock_sha256": sha256_file(root / "Cargo.lock"),
-        "commit_sha": commit,
-        "dirty_worktree": dirty,
-        "release_eligible": not dirty,
-        "tree_sha": tree,
-        "workspace_input_sha256": workspace_input_sha256(workspace_inputs),
+        "artifact_source_contract": "git-candidate-tree",
+        "base_commit": plan["base_commit"],
+        "base_tree": plan["base_tree"],
+        "candidate_tree": candidate_tree,
+        "candidate_tree_archive": str(archived),
+        "candidate_tree_archive_sha256": sha256_file(archived),
+        "cargo_lock_blob": plan["cargo_lock_blob"],
+        "differs_from_head": plan["differs_from_head"],
+        "object_format": object_format,
+        "runtime_tree": plan["runtime_tree"],
+        "schema": 2,
     }
     (evidence_dir / "source-provenance.json").write_text(
         json.dumps(evidence, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     return evidence
-
-
-def _git_value(
-    root: Path,
-    command: tuple[str, ...],
-    *,
-    runner: CommandRunner,
-    environment: Mapping[str, str],
-    permit_empty: bool = False,
-) -> str:
-    result = runner.run(
-        command,
-        cwd=root,
-        env=environment,
-        timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        capture_output=True,
-    )
-    value = result.stdout.strip()
-    if not value and not permit_empty:
-        raise RuntimeError(f"{' '.join(command)} returned no provenance value")
-    return value

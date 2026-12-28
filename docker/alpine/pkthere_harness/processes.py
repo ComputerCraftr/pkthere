@@ -3,26 +3,31 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 
 from ci.pkthere_ci.command_runner import (
+    CommandResult,
     CommandRunner,
 )
+from ci.pkthere_ci.evidence.registry import selections_by_executable
 from ci.pkthere_ci.test_discovery import (
+    listed_rust_test_counts,
     listed_rust_tests,
     require_exactly_one_listed_rust_test,
+    require_executed_rust_tests,
     require_nonempty_rust_tests,
 )
 from ci.pkthere_ci.timing import (
     EVENT_POLL_SECONDS,
     TOPOLOGY_EVENT_TIMEOUT_SECONDS,
 )
-
-from .config import LOG_DIR, PKTHERE
+from docker.alpine.pkthere_harness.config import LOG_DIR, PKTHERE
 
 RUNNER = CommandRunner()
-FORWARDER_DEBUG_LOGS = ("drops", "handles", "handshake")
+FORWARDER_DEBUG_LOGS = ("drops", "sockets", "handshake")
 
 
 def run(
@@ -30,12 +35,18 @@ def run(
     *,
     timeout_seconds: float,
     env: Mapping[str, str] | None = None,
-) -> None:
-    RUNNER.run(
+    capture_output: bool = False,
+) -> CommandResult:
+    result = RUNNER.run(
         command,
         timeout_seconds=timeout_seconds,
         env=env,
+        capture_output=capture_output,
     )
+    if capture_output:
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+    return result
 
 
 def require_rust_test(
@@ -76,6 +87,71 @@ def require_rust_tests(
     )
 
 
+def run_complete_rust_suite(
+    executable: str,
+    command: Sequence[str],
+    *,
+    timeout_seconds: float,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Execute the ordinary partition; catalog-owned cases run under their owners."""
+    listing = rust_test_listing(
+        executable,
+        timeout_seconds=timeout_seconds,
+        env=env,
+    )
+    counts = listed_rust_test_counts(listing)
+    duplicates = sorted(name for name, count in counts.items() if count != 1)
+    if duplicates:
+        raise RuntimeError(
+            f"staged Rust suite {executable} lists duplicate tests: {duplicates}"
+        )
+    require_nonempty_rust_tests(
+        frozenset(counts),
+        f"staged Rust test executable {executable}",
+    )
+    owned = frozenset(
+        selection.test_name
+        for selection in selections_by_executable(Path(executable).name)
+    )
+    ignored = listed_rust_test_counts(
+        rust_test_listing(
+            executable,
+            timeout_seconds=timeout_seconds,
+            env=env,
+            ignored_only=True,
+        )
+    )
+    if any(count != 1 for count in ignored.values()) or not set(ignored) <= set(counts):
+        raise RuntimeError(
+            f"staged Rust suite {executable} has inconsistent ignored discovery"
+        )
+    if unowned := set(ignored) - owned:
+        raise RuntimeError(
+            f"staged Rust suite has ignored tests without execution owners: {sorted(unowned)}"
+        )
+    delegated = tuple(sorted(set(counts) & owned))
+    selected = tuple(sorted(set(counts) - owned))
+    if not selected:
+        print(
+            f"ordinary suite delegated all {len(delegated)} tests to catalog owners: {executable}"
+        )
+        return 0
+    arguments = [*command, "--exact"]
+    for name in delegated:
+        arguments.extend(("--skip", name))
+    result = RUNNER.run(
+        arguments,
+        timeout_seconds=timeout_seconds,
+        env=env,
+        capture_output=True,
+    )
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    require_executed_rust_tests(result.stdout, selected, f"complete suite {executable}")
+    return len(selected)
+
+
 def rust_test_inventory(
     executable: str,
     *,
@@ -92,9 +168,10 @@ def rust_test_listing(
     *,
     timeout_seconds: float,
     env: Mapping[str, str] | None = None,
+    ignored_only: bool = False,
 ) -> str:
     result = RUNNER.run(
-        [executable, "--list"],
+        [executable, "--list", *(["--ignored"] if ignored_only else [])],
         timeout_seconds=timeout_seconds,
         env=env,
         capture_output=True,

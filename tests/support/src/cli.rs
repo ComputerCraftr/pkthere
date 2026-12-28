@@ -13,7 +13,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use pkthere_socket_policy::TimeoutAction;
+pub use pkthere_socket_policy::v1::TimeoutAction;
 pub use pkthere_wire::SupportedProtocol;
 
 #[derive(Clone, Debug)]

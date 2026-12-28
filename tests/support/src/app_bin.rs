@@ -1,4 +1,4 @@
-use crate::test_paths as path_policy;
+use crate::test_paths;
 
 use std::collections::BTreeMap;
 
@@ -6,14 +6,6 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 const APP_BIN_NAME: &str = "pkthere";
-
-fn alternate_profile(profile: &str) -> Option<&'static str> {
-    match profile {
-        "debug" => Some("release"),
-        "release" => Some("debug"),
-        _ => None,
-    }
-}
 
 fn profile_candidates_from_current_exe(
     current_exe: &Path,
@@ -26,12 +18,6 @@ fn profile_candidates_from_current_exe(
         && let Some(profile_dir) = deps_dir.parent()
     {
         candidates.push(profile_dir.join(exe_name));
-        if let Some(profile) = profile_dir.file_name().and_then(|n| n.to_str())
-            && let Some(other) = alternate_profile(profile)
-            && let Some(target_dir) = profile_dir.parent()
-        {
-            candidates.push(target_dir.join(other).join(exe_name));
-        }
     }
 
     candidates.into_iter()
@@ -61,7 +47,7 @@ fn resolve_app_bin_with(
         return None;
     }
 
-    let exe_name = PathBuf::from(path_policy::platform_executable_name(APP_BIN_NAME));
+    let exe_name = PathBuf::from(test_paths::platform_executable_name(APP_BIN_NAME));
     let cargo_bin_key = format!("CARGO_BIN_EXE_{}", APP_BIN_NAME.replace('-', "_"));
     if let Some(exact_path) = env_map.get(&cargo_bin_key) {
         let path = PathBuf::from(exact_path);
@@ -94,16 +80,9 @@ fn resolve_app_bin_with(
             .filter(|profile| !profile.is_empty())
             .unwrap_or("debug");
 
-        let mut profiles = vec![current_profile];
-        if let Some(other) = alternate_profile(current_profile) {
-            profiles.push(other);
-        }
-
-        for profile in profiles {
-            let candidate = target_dir.join(profile).join(&exe_name);
-            if exists(&candidate) {
-                return Some(candidate);
-            }
+        let candidate = target_dir.join(current_profile).join(&exe_name);
+        if exists(&candidate) {
+            return Some(candidate);
         }
     }
 

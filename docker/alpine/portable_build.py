@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import importlib
 import json
 import os
 import platform
@@ -12,29 +10,36 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
-import time
 import uuid
-from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import Literal
 
 from ci.pkthere_ci.build_environment import (
     sanitize_environment,
+)
+from ci.pkthere_ci.candidate_plan import (
+    candidate_plan_path,
+    portable_build_catalog,
+    require_isolated_candidate_root,
+)
+from ci.pkthere_ci.candidate_runtime import (
+    PORTABLE_MANIFEST_NAME,
+    runtime_executable_catalog,
+    stage_runtime_sources,
+    verified_git_tree_archive_bytes,
+    verified_tooling_archive_bytes,
+    verify_runtime_candidate,
 )
 from ci.pkthere_ci.cargo import cargo_executables
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 from ci.pkthere_ci.provenance import record_source_provenance, sha256_file
 from ci.pkthere_ci.source_cache import (
-    commit_source_aware_target_cache,
+    exclusive_target_cache_lock,
     prepare_source_aware_target_cache,
     target_cache_identity,
-)
-from ci.pkthere_ci.test_manifest import (
-    ALPINE_CONCURRENCY_TESTS,
-    PRIVILEGED_ICMP_TESTS,
-    RAW_SOCKET_REALITY_TEST,
 )
 from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
@@ -59,26 +64,12 @@ CROSS_IMAGE = (
 )
 NATIVE_CONTAINER_DOCKERFILE = ROOT / "docker/alpine/portable_builder.Dockerfile"
 NATIVE_CONTAINER_MARKER = "PKTHERE_PORTABLE_NATIVE_CONTAINER"
-NATIVE_CONTAINER_RUSTFLAGS = (
-    "-C linker=clang "
-    "-C link-arg=-fuse-ld=lld "
-    "-C link-arg=-Wno-unused-command-line-argument "
-    "-C target-feature=+crt-static "
-    "-C target-cpu=generic"
-)
+NATIVE_CONTAINER_RUSTFLAGS = "-C target-feature=+crt-static -C target-cpu=generic"
+# Two concurrent compiler jobs fit the four-GiB portable builder domain.
+# This controlled setting overrides inherited host Cargo job counts.
+PORTABLE_CARGO_BUILD_JOBS = "2"
 Aarch64Backend = Literal["auto", "cross", "native-container"]
 X86Backend = Literal["host", "native-container"]
-STAGED_EXECUTABLE_NAMES = {
-    "pkthere": "pkthere",
-    "pkthere_authority_audit": "pkthere-authority-audit",
-    "socket_reality": "socket-reality-test",
-    "icmp_integration": "icmp-integration-test",
-    "worker_modes": "worker-modes-test",
-    "pkthere_test_support": "pkthere-test-support-test",
-    "pkthere_unit_test": "pkthere-unit-test",
-    "stress": "stress-test",
-    "topology-verifier": "topology-verifier",
-}
 
 
 def verify_static_elf(
@@ -158,12 +149,12 @@ def build_x86_64(
     toolchain: tuple[tuple[str, ...], ...]
     if inside_native_container and backend == "native-container":
         environment["RUSTFLAGS"] = NATIVE_CONTAINER_RUSTFLAGS
-        environment["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] = "clang"
-        _require_tools(("cargo", "rustc", "clang", "file", "readelf"), environment)
+        environment["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] = "cc"
+        _require_tools(("cargo", "rustc", "cc", "file", "readelf"), environment)
         toolchain = (
             ("rustc", "-vV"),
             ("cargo", "-V"),
-            ("clang", "--version"),
+            ("cc", "--version"),
         )
     else:
         _require_tools(("cargo", "rustc", "musl-gcc", "file", "readelf"), environment)
@@ -172,28 +163,28 @@ def build_x86_64(
             ("cargo", "-V"),
             ("musl-gcc", "--version"),
         )
-    _record_toolchain(
+    environment["PKTHERE_TOOLCHAIN_IDENTITY"] = _record_toolchain(
         toolchain,
         evidence_dir,
         runner=runner,
         environment=environment,
     )
-    executables = _build_alpine_executables_with_cache(
+    _build_alpine_executables_with_cache(
         X86_TARGET,
         ("cargo",),
         evidence_dir,
         runner=runner,
         environment=environment,
         target_dir=X86_TARGET_DIR,
-    )
-    _stage_alpine_executables(
-        executables,
-        output,
-        expected_machine="Advanced Micro Devices X86-64",
-        evidence_name="x86_64-musl",
-        evidence_dir=evidence_dir,
-        runner=runner,
-        environment=environment,
+        validate_and_stage=lambda executables: _stage_alpine_executables(
+            executables,
+            output,
+            expected_machine="Advanced Micro Devices X86-64",
+            evidence_name="x86_64-musl",
+            evidence_dir=evidence_dir,
+            runner=runner,
+            environment=environment,
+        ),
     )
 
 
@@ -207,152 +198,66 @@ def _build_alpine_executables(
     target_dir: Path | None = None,
     container_target_dir: Path | None = None,
 ) -> dict[str, Path]:
-    common = ["--locked", "--release"]
+    common = ["--locked"]
     if target is not None:
-        common[1:1] = ["--target", target]
+        common.extend(("--target", target))
     if target_dir is not None:
         common.extend(("--target-dir", str(target_dir)))
-    executables: dict[str, Path] = {}
-    production = cargo_executables(
-        ["build", *common, "-p", "pkthere", "--bin", "pkthere"],
-        {"pkthere"},
-        root=ROOT,
-        runner=runner,
-        environment=environment,
-        cargo_command=cargo_command,
-        evidence_prefix=evidence_dir / "cargo-build-pkthere",
-        container_target_dir=container_target_dir,
-    )
     preserved_dir = evidence_dir / "staged-executables"
     preserved_dir.mkdir(parents=True, exist_ok=True)
-    preserved_production = preserved_dir / "pkthere-production"
-    shutil.copy2(production["pkthere"], preserved_production)
-    executables["pkthere"] = preserved_production
-    pkthere_unit_test = cargo_executables(
-        [
-            "test",
-            *common,
-            "-p",
-            "pkthere",
-            "--bin",
-            "pkthere",
-            "--no-run",
-        ],
-        {"pkthere"},
-        root=ROOT,
-        runner=runner,
-        environment=environment,
-        cargo_command=cargo_command,
-        evidence_prefix=evidence_dir / "cargo-test-pkthere-unit",
-        container_target_dir=container_target_dir,
-    )
-    executables["pkthere_unit_test"] = pkthere_unit_test["pkthere"]
-    executables.update(
-        cargo_executables(
-            [
-                "test",
-                *common,
-                "-p",
-                "pkthere",
-                "--test",
-                "socket_reality",
-                "--test",
-                "icmp_integration",
-                "--test",
-                "worker_modes",
-                "--no-run",
-            ],
-            {"socket_reality", "icmp_integration", "worker_modes"},
-            root=ROOT,
-            runner=runner,
-            environment=environment,
-            cargo_command=cargo_command,
-            evidence_prefix=evidence_dir / "cargo-test-integration-artifacts",
-            container_target_dir=container_target_dir,
-        )
-    )
-    audited_app = cargo_executables(
-        [
-            "build",
-            *common,
-            "--features",
-            "authority-audit",
-            "-p",
-            "pkthere",
-            "--bin",
-            "pkthere",
-        ],
-        {"pkthere"},
-        root=ROOT,
-        runner=runner,
-        environment=environment,
-        cargo_command=cargo_command,
-        evidence_prefix=evidence_dir / "cargo-build-pkthere-authority-audit",
-        container_target_dir=container_target_dir,
-    )
-    preserved_audited_app = preserved_dir / "pkthere-authority-audit"
-    shutil.copy2(audited_app["pkthere"], preserved_audited_app)
-    executables["pkthere_authority_audit"] = preserved_audited_app
-    executables.update(
-        cargo_executables(
-            [
-                "test",
-                *common,
-                "--features",
-                "authority-audit",
-                "-p",
-                "pkthere",
-                "--test",
-                "stress",
-                "--no-run",
-            ],
-            {"stress"},
-            root=ROOT,
-            runner=runner,
-            environment=environment,
-            cargo_command=cargo_command,
-            evidence_prefix=evidence_dir / "cargo-test-authority-stress",
-            container_target_dir=container_target_dir,
-        )
-    )
-    executables.update(
-        cargo_executables(
-            [
-                "test",
-                *common,
-                "-p",
-                "pkthere-test-support",
-                "--lib",
-                "--no-run",
-            ],
-            {"pkthere_test_support"},
-            root=ROOT,
-            runner=runner,
-            environment=environment,
-            cargo_command=cargo_command,
-            evidence_prefix=evidence_dir / "cargo-test-support-unit",
-            container_target_dir=container_target_dir,
-        )
-    )
-    executables.update(
-        cargo_executables(
-            [
-                "build",
-                *common,
-                "-p",
-                "pkthere-test-support",
-                "--bin",
-                "topology-verifier",
-            ],
-            {"topology-verifier"},
-            root=ROOT,
-            runner=runner,
-            environment=environment,
-            cargo_command=cargo_command,
-            evidence_prefix=evidence_dir / "cargo-build-topology-verifier",
-            container_target_dir=container_target_dir,
-        )
-    )
+    executables: dict[str, Path] = {}
+    compiled: dict[tuple[tuple[str, ...], tuple[str, ...], str], Path] = {}
+    for plan in portable_build_catalog(ROOT):
+        mode = str(plan["cargo_mode"])
+        package = str(plan["package"])
+        target_flag = str(plan["target_flag"])
+        target_name = plan.get("target_name")
+        artifact_name = str(plan["artifact_name"])
+        destination_name = str(plan["staged_executable"])
+        if destination_name in executables:
+            raise RuntimeError(
+                f"duplicate portable executable destination {destination_name}"
+            )
+        arguments = [mode, *common]
+        if mode == "build":
+            arguments.append("--release")
+        elif mode == "test":
+            arguments.extend(("--profile", "release-debug"))
+        else:
+            raise RuntimeError(f"unsupported portable Cargo mode {mode}")
+        features = plan["features"]
+        if not isinstance(features, list) or not all(
+            isinstance(feature, str) for feature in features
+        ):
+            raise TypeError("generated portable build feature set is malformed")
+        if features:
+            arguments.extend(("--features", ",".join(features)))
+        arguments.extend(("-p", package, target_flag))
+        if target_name is not None:
+            arguments.append(str(target_name))
+        if mode == "test":
+            arguments.append("--no-run")
+        preserved = preserved_dir / destination_name
+        invocation = (tuple(cargo_command), tuple(arguments), artifact_name)
+        previous = compiled.get(invocation)
+        if previous is None:
+            built = cargo_executables(
+                arguments,
+                {artifact_name},
+                root=ROOT,
+                runner=runner,
+                environment=environment,
+                cargo_command=cargo_command,
+                evidence_prefix=evidence_dir / f"cargo-{mode}-{destination_name}",
+                container_target_dir=container_target_dir,
+            )
+            shutil.copy2(built[artifact_name], preserved)
+            compiled[invocation] = preserved
+        else:
+            # A later feature/profile build may overwrite Cargo's artifact path.
+            # Reuse the preserved first copy, only within this exact build call.
+            shutil.copy2(previous, preserved)
+        executables[destination_name] = preserved
     return executables
 
 
@@ -364,13 +269,22 @@ def _build_alpine_executables_with_cache(
     runner: CommandRunner,
     environment: Mapping[str, str],
     target_dir: Path,
+    validate_and_stage: Callable[[Mapping[str, Path]], None],
     container_target_dir: Path | None = None,
-) -> dict[str, Path]:
-    with _exclusive_file_lock(
+) -> None:
+    with exclusive_target_cache_lock(
         target_dir / ".pkthere-source-cache.lock",
         timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
     ):
-        cache_identity = target_cache_identity(target, cargo_command, environment)
+        generated_invocations = json.dumps(
+            portable_build_catalog(ROOT), separators=(",", ":"), sort_keys=True
+        )
+        cache_identity = target_cache_identity(
+            target,
+            (*cargo_command, f"generated-portable-invocations={generated_invocations}"),
+            environment,
+        )
+        cache_identity["target_dir"] = str(target_dir)
         state_path, current_inputs, refresh = prepare_source_aware_target_cache(
             ROOT,
             target_dir,
@@ -378,7 +292,15 @@ def _build_alpine_executables_with_cache(
         )
         evidence_dir.mkdir(parents=True, exist_ok=True)
         (evidence_dir / "source-cache-refresh.json").write_text(
-            json.dumps(refresh, indent=2, sort_keys=True) + "\n",
+            json.dumps(
+                {
+                    **refresh,
+                    "validation_state": "compile-cache-hint-unvalidated",
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
             encoding="utf-8",
         )
         executables = _build_alpine_executables(
@@ -390,12 +312,11 @@ def _build_alpine_executables_with_cache(
             target_dir=target_dir,
             container_target_dir=container_target_dir,
         )
-        commit_source_aware_target_cache(
-            state_path,
-            current_inputs,
-            cache_identity,
-        )
-        return executables
+        validate_and_stage(executables)
+        # Cargo objects remain reusable as an unvalidated compile hint. This
+        # helper cannot publish a success record: complete candidate validation
+        # and the final source recapture occur in the outer atomic publisher.
+        del state_path, current_inputs
 
 
 def _stage_alpine_executables(
@@ -408,11 +329,15 @@ def _stage_alpine_executables(
     runner: CommandRunner,
     environment: Mapping[str, str],
 ) -> None:
+    expected_runtime_executables = runtime_executable_catalog(ROOT)
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True)
-    for name, destination_name in STAGED_EXECUTABLE_NAMES.items():
-        source = executables[name]
+    if expected_runtime_executables != set(executables):
+        raise RuntimeError(
+            "portable build outputs differ from the generated execution catalog"
+        )
+    for destination_name, source in sorted(executables.items()):
         if not source.is_absolute():
             source = ROOT / source
         destination = output / destination_name
@@ -525,17 +450,18 @@ def _build_aarch64_with_cross(
     runner: CommandRunner,
     environment: Mapping[str, str],
 ) -> None:
+    build_environment = dict(environment)
     _require_tools(
-        ("cargo", "cross", "docker", "file", "readelf", "rustc"), environment
+        ("cargo", "cross", "docker", "file", "readelf", "rustc"), build_environment
     )
     _recorded_command(
         ["docker", "pull", CROSS_IMAGE],
         evidence_dir / "cross-image-pull",
         runner=runner,
-        environment=environment,
+        environment=build_environment,
         timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
     )
-    _record_toolchain(
+    build_environment["PKTHERE_TOOLCHAIN_IDENTITY"] = _record_toolchain(
         (
             ("rustc", "-vV"),
             ("cargo", "-V"),
@@ -552,25 +478,25 @@ def _build_aarch64_with_cross(
         ),
         evidence_dir,
         runner=runner,
-        environment=environment,
+        environment=build_environment,
     )
-    executables = _build_alpine_executables_with_cache(
+    _build_alpine_executables_with_cache(
         AARCH64_TARGET,
         ("cross",),
         evidence_dir,
         runner=runner,
-        environment=environment,
+        environment=build_environment,
         target_dir=AARCH64_CROSS_TARGET_DIR,
         container_target_dir=AARCH64_CROSS_TARGET_DIR,
-    )
-    _stage_alpine_executables(
-        executables,
-        output,
-        expected_machine="AArch64",
-        evidence_name="aarch64-musl",
-        evidence_dir=evidence_dir,
-        runner=runner,
-        environment=environment,
+        validate_and_stage=lambda executables: _stage_alpine_executables(
+            executables,
+            output,
+            expected_machine="AArch64",
+            evidence_name="aarch64-musl",
+            evidence_dir=evidence_dir,
+            runner=runner,
+            environment=build_environment,
+        ),
     )
 
 
@@ -587,22 +513,63 @@ def _run_native_container(
         prefix=f"pkthere-{architecture}-native-"
     ) as temporary:
         export_root = Path(temporary)
+        plan = candidate_plan_path(ROOT)
+        plan_context = export_root / "candidate-plan-context"
+        plan_context.mkdir()
+        shutil.copy2(plan, plan_context / "candidate-plan.json")
+        plan_identity = json.loads(plan.read_text(encoding="utf-8"))
+        candidate_tree = str(plan_identity["candidate_tree"])
+        object_format = str(plan_identity["object_format"])
+        # Docker must consume the archived candidate, never a live checkout
+        # filtered a second time by .dockerignore. In particular, ignored build
+        # products cannot enter the context and tracked inputs cannot disappear.
+        source_context = export_root / "candidate-source-context"
+        source_context.mkdir()
+        source_archive = source_context / "candidate-tree.tar"
+        source_archive.write_bytes(
+            verified_git_tree_archive_bytes(
+                plan.parent / "candidate-tree.tar",
+                candidate_tree,
+                object_format,
+                candidate_root=ROOT,
+            )
+        )
+        (source_context / "verified-tooling.tar").write_bytes(
+            verified_tooling_archive_bytes(ROOT, candidate_tree)
+        )
+        dockerfile_name = NATIVE_CONTAINER_DOCKERFILE.relative_to(ROOT)
+        with tarfile.open(source_archive) as archive:
+            member = archive.getmember(dockerfile_name.as_posix())
+            if not member.isfile():
+                raise RuntimeError("candidate portable builder is not a regular file")
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise RuntimeError("candidate archive has no portable builder bytes")
+            with stream:
+                (source_context / "Dockerfile").write_bytes(stream.read())
         _recorded_command(
             [
                 "docker",
                 "buildx",
                 "build",
+                "--progress=plain",
                 "--platform",
                 platform_name,
+                "--build-context",
+                f"pkthere_candidate_plan={plan_context}",
+                "--build-arg",
+                f"PKTHERE_IMPORTED_CANDIDATE_TREE={candidate_tree}",
+                "--build-arg",
+                f"PKTHERE_IMPORTED_GIT_OBJECT_FORMAT={object_format}",
                 "--build-arg",
                 f"PORTABLE_ARCHITECTURE={architecture}",
                 "--file",
-                str(NATIVE_CONTAINER_DOCKERFILE.relative_to(ROOT)),
+                str(source_context / "Dockerfile"),
                 "--target",
                 "export",
                 "--output",
                 f"type=local,dest={export_root}",
-                ".",
+                str(source_context),
             ],
             evidence_dir / "native-container-build",
             runner=runner,
@@ -634,36 +601,37 @@ def _build_aarch64_in_native_container(
         )
     native_environment = dict(environment)
     native_environment["RUSTFLAGS"] = NATIVE_CONTAINER_RUSTFLAGS
+    native_environment["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"] = "cc"
     _require_tools(
-        ("cargo", "clang", "file", "readelf", "rustc"),
+        ("cargo", "cc", "file", "readelf", "rustc"),
         native_environment,
     )
-    _record_toolchain(
+    native_environment["PKTHERE_TOOLCHAIN_IDENTITY"] = _record_toolchain(
         (
             ("rustc", "-vV"),
             ("cargo", "-V"),
-            ("clang", "--version"),
+            ("cc", "--version"),
         ),
         evidence_dir,
         runner=runner,
         environment=native_environment,
     )
-    executables = _build_alpine_executables_with_cache(
+    _build_alpine_executables_with_cache(
         AARCH64_TARGET,
         ("cargo",),
         evidence_dir,
         runner=runner,
         environment=native_environment,
         target_dir=AARCH64_NATIVE_TARGET_DIR,
-    )
-    _stage_alpine_executables(
-        executables,
-        output,
-        expected_machine="AArch64",
-        evidence_name="aarch64-native-musl",
-        evidence_dir=evidence_dir,
-        runner=runner,
-        environment=native_environment,
+        validate_and_stage=lambda executables: _stage_alpine_executables(
+            executables,
+            output,
+            expected_machine="AArch64",
+            evidence_name="aarch64-native-musl",
+            evidence_dir=evidence_dir,
+            runner=runner,
+            environment=native_environment,
+        ),
     )
 
 
@@ -675,82 +643,76 @@ def _replace_directory(source: Path, destination: Path) -> None:
     lock_path = destination.parent / f".{destination.name}.publish.lock"
     shutil.copytree(source, staging)
     try:
-        with _exclusive_file_lock(lock_path):
+        with exclusive_target_cache_lock(lock_path, DOCKER_CONTROL_TIMEOUT_SECONDS):
             if destination.exists():
                 os.replace(destination, backup)
             try:
                 os.replace(staging, destination)
             except BaseException:
                 if backup.exists() and not destination.exists():
-                    os.replace(backup, destination)
+                    try:
+                        os.replace(backup, destination)
+                    except OSError as error:
+                        raise RuntimeError(
+                            "candidate publication rollback failed; "
+                            f"the previous candidate is retained at {backup}"
+                        ) from error
                 raise
             if backup.exists():
                 shutil.rmtree(backup)
     finally:
         if staging.exists():
             shutil.rmtree(staging)
-        if backup.exists():
-            shutil.rmtree(backup)
+        # A failed rollback must retain the only copy of the previous stage.
+        # Backups are removed above only after successful publication.
 
 
-@contextmanager
-def _exclusive_file_lock(
-    path: Path,
-    timeout_seconds: float = DOCKER_CONTROL_TIMEOUT_SECONDS,
-) -> Generator[None]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + timeout_seconds
-    with path.open("a+b") as lock_file:
-        if os.name == "nt":
-            lock_file.seek(0, os.SEEK_END)
-            if lock_file.tell() == 0:
-                lock_file.write(b"\0")
-                lock_file.flush()
-        while True:
-            try:
-                _set_file_lock(lock_file, acquire=True)
-                break
-            except OSError as error:
-                if error.errno not in {errno.EACCES, errno.EAGAIN}:
-                    raise
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        f"timed out publishing portable artifacts through {path}"
-                    ) from error
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            _set_file_lock(lock_file, acquire=False)
-
-
-def _set_file_lock(lock_file: BinaryIO, *, acquire: bool) -> None:
-    if os.name == "nt":
-        module = importlib.import_module("msvcrt")
-        locking = cast(
-            Callable[[int, int, int], None],
-            module.locking,
+def _validate_complete_candidate(stage: Path, *, require_manifest: bool) -> None:
+    expected = runtime_executable_catalog(ROOT)
+    missing = sorted(name for name in expected if not (stage / name).is_file())
+    if missing:
+        raise RuntimeError(
+            "portable candidate stage is incomplete; missing executables: "
+            + ", ".join(missing)
         )
-        mode_name = "LK_NBLCK" if acquire else "LK_UNLCK"
-        mode = cast(int, getattr(module, mode_name))
-        lock_file.seek(0)
-        locking(lock_file.fileno(), mode, 1)
+    if not require_manifest:
         return
+    manifest = stage / PORTABLE_MANIFEST_NAME
+    runtime_root = stage / "runtime-source"
+    if not manifest.is_file() or not runtime_root.is_dir():
+        raise RuntimeError(
+            "portable candidate stage lacks its manifest or runtime source closure"
+        )
+    verify_runtime_candidate(manifest, stage, runtime_root)
 
-    module = importlib.import_module("fcntl")
-    flock = cast(Callable[[int, int], None], module.flock)
-    exclusive = cast(int, module.LOCK_EX)
-    nonblocking = cast(int, module.LOCK_NB)
-    unlock = cast(int, module.LOCK_UN)
-    flock(lock_file.fileno(), exclusive | nonblocking if acquire else unlock)
+
+def _construct_and_publish_candidate(
+    canonical: Path,
+    archive: Path | None,
+    constructor: Callable[[Path], None],
+    *,
+    require_manifest: bool,
+) -> None:
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f".{canonical.name}.candidate-", dir=canonical.parent
+    ) as temporary:
+        private_stage = Path(temporary) / canonical.name
+        constructor(private_stage)
+        _validate_complete_candidate(private_stage, require_manifest=require_manifest)
+        _replace_directory(private_stage, canonical)
+    if archive is not None and archive != canonical:
+        _replace_directory(canonical, archive)
 
 
 def _portable_environment(
     source: Mapping[str, str], evidence_dir: Path
 ) -> dict[str, str]:
     environment, removed = sanitize_environment(source)
+    environment["CARGO_BUILD_JOBS"] = PORTABLE_CARGO_BUILD_JOBS
     evidence_dir.mkdir(parents=True, exist_ok=True)
     rendered = "".join(f"portable build: cleared {name}\n" for name in removed)
+    rendered += f"portable build: set CARGO_BUILD_JOBS={PORTABLE_CARGO_BUILD_JOBS}\n"
     (evidence_dir / "sanitized-environment.txt").write_text(rendered, encoding="utf-8")
     sys.stdout.write(rendered)
     return environment
@@ -769,7 +731,7 @@ def _record_toolchain(
     *,
     runner: CommandRunner,
     environment: Mapping[str, str],
-) -> None:
+) -> str:
     output: list[str] = []
     for index, command in enumerate(commands):
         result = _recorded_command(
@@ -780,7 +742,9 @@ def _record_toolchain(
             timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
         )
         output.extend((result.stdout, result.stderr))
-    (evidence_dir / "toolchain.txt").write_text("".join(output), encoding="utf-8")
+    path = evidence_dir / "toolchain.txt"
+    path.write_text("".join(output), encoding="utf-8")
+    return sha256_file(path)
 
 
 def _recorded_command(
@@ -819,7 +783,12 @@ def parse_args() -> argparse.Namespace:
     subparsers = parser.add_subparsers(dest="architecture", required=True)
     x86 = subparsers.add_parser("x86_64")
     x86.add_argument("--evidence-dir", type=Path, required=True)
-    x86.add_argument("--output", type=Path, default=DEFAULT_STAGE)
+    x86.add_argument(
+        "--archive-output",
+        dest="archive_output",
+        type=Path,
+        help="optional post-publication copy; never used as the runtime image input",
+    )
     x86.add_argument("--require-clean-source", action="store_true")
     x86.add_argument(
         "--backend",
@@ -828,7 +797,12 @@ def parse_args() -> argparse.Namespace:
     )
     arm = subparsers.add_parser("aarch64")
     arm.add_argument("--evidence-dir", type=Path, required=True)
-    arm.add_argument("--output", type=Path, default=DEFAULT_STAGE)
+    arm.add_argument(
+        "--archive-output",
+        dest="archive_output",
+        type=Path,
+        help="optional post-publication copy; never used as the runtime image input",
+    )
     arm.add_argument("--require-clean-source", action="store_true")
     arm.add_argument(
         "--backend",
@@ -842,8 +816,13 @@ def main() -> None:
     args = parse_args()
     runner = CommandRunner()
     evidence_dir = args.evidence_dir.resolve()
-    output = args.output.resolve()
+    canonical = DEFAULT_STAGE.resolve()
+    archive = args.archive_output.resolve() if args.archive_output is not None else None
     source_evidence: dict[str, object] = {}
+    # Provenance is mandatory for every portable build, not an opt-in CLI
+    # promise. Recording an archive while compiling ROOT would otherwise let a
+    # dirty checkout manufacture artifacts attributed to different source bytes.
+    require_isolated_candidate_root(ROOT)
     if os.environ.get(NATIVE_CONTAINER_MARKER) != "1":
         source_evidence = record_source_provenance(
             ROOT,
@@ -851,54 +830,74 @@ def main() -> None:
             runner=runner,
             environment=os.environ,
         )
-        if args.require_clean_source and source_evidence["dirty_worktree"]:
-            raise RuntimeError(
-                "release artifact build requires a clean source tree; "
-                "dirty worktrees are development evidence only"
+    target = X86_TARGET if args.architecture == "x86_64" else AARCH64_TARGET
+    builder = args.backend
+
+    def construct(private_stage: Path) -> None:
+        if args.architecture == "x86_64":
+            build_x86_64(
+                evidence_dir,
+                private_stage,
+                runner=runner,
+                source_environment=os.environ,
+                backend=args.backend,
             )
-    if args.architecture == "x86_64":
-        build_x86_64(
-            evidence_dir,
-            output,
-            runner=runner,
-            source_environment=os.environ,
-            backend=args.backend,
-        )
-        target = X86_TARGET
-        builder = args.backend
-    else:
-        build_aarch64(
-            evidence_dir,
-            output,
-            runner=runner,
-            source_environment=os.environ,
-            backend=args.backend,
-        )
-        target = AARCH64_TARGET
-        builder = args.backend
-    if source_evidence:
-        selections = (
-            *PRIVILEGED_ICMP_TESTS,
-            RAW_SOCKET_REALITY_TEST,
-            *ALPINE_CONCURRENCY_TESTS,
-        )
-        artifact_evidence = {
-            path.name: sha256_file(path)
-            for path in sorted(output.iterdir())
-            if path.is_file()
-        }
-        manifest = {
-            **source_evidence,
-            "artifact_sha256": artifact_evidence,
-            "builder_identity": builder,
-            "evidence_ids": [selection.evidence_id for selection in selections],
-            "selected_test_count": len(selections),
-            "target_triple": target,
-        }
-        (evidence_dir / "portable-artifact-evidence.json").write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        else:
+            build_aarch64(
+                evidence_dir,
+                private_stage,
+                runner=runner,
+                source_environment=os.environ,
+                backend=args.backend,
+            )
+        # Reject mutation before publishing any output from this build. The
+        # imported container plan is bound by the outer isolated build context;
+        # the outer invocation recaptures that context here as well.
+        require_isolated_candidate_root(ROOT)
+        if source_evidence:
+            candidate_plan = candidate_plan_path(ROOT)
+            staged_candidate_plan = private_stage / "candidate-plan.json"
+            shutil.copy2(candidate_plan, staged_candidate_plan)
+            artifact_evidence = {
+                name: sha256_file(private_stage / name)
+                for name in sorted(runtime_executable_catalog(ROOT))
+            }
+            runtime_archive_sha256, runtime_tree = stage_runtime_sources(
+                ROOT, private_stage
+            )
+            manifest = {
+                **source_evidence,
+                "artifact_sha256": artifact_evidence,
+                "candidate_plan_sha256": sha256_file(staged_candidate_plan),
+                "builder_identity": {
+                    "backend": builder,
+                    "cache_identity_sha256": sha256_file(
+                        evidence_dir / "source-cache-refresh.json"
+                    ),
+                    "cross_image": CROSS_IMAGE if builder == "cross" else None,
+                    "portable_builder_dockerfile_sha256": sha256_file(
+                        NATIVE_CONTAINER_DOCKERFILE
+                    ),
+                    "toolchain_sha256": sha256_file(evidence_dir / "toolchain.txt"),
+                },
+                "target_triple": target,
+                "runtime_archive_sha256": runtime_archive_sha256,
+                "runtime_tree": runtime_tree,
+            }
+            rendered = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+            (evidence_dir / PORTABLE_MANIFEST_NAME).write_text(
+                rendered, encoding="utf-8"
+            )
+            (private_stage / PORTABLE_MANIFEST_NAME).write_text(
+                rendered, encoding="utf-8"
+            )
+
+    _construct_and_publish_candidate(
+        canonical,
+        archive,
+        construct,
+        require_manifest=bool(source_evidence),
+    )
 
 
 if __name__ == "__main__":

@@ -1,19 +1,37 @@
-use super::model::{
-    DerivedFacts, RawIdObservation, VerificationError, VerificationErrorKind, VerifiedReality,
-};
-use super::raw::verify_forwarder_kernel_evidence;
+use super::parse_evidence_key;
 use crate::packet_diagnostics::{DiagnosticLogIndex, TraceKey, trace_key};
+use crate::socket_reality::case::SocketCreationPath::WindowsProtocolZeroCapture;
 use crate::socket_reality::case::{RealityCase, RealityOperation};
+use crate::socket_reality::evidence::ForwarderProcessEvidence;
+use crate::socket_reality::evidence::OsErrorEvidence;
 use crate::socket_reality::evidence::{
     CallResult, ConnectedFilterEvidence, DatagramReceiveEvidence, DirectSocketEvidence,
     ForwarderEvidence, ProbeSocketEvidence, ProbeSocketId, RawReceiveEvidence, RealityEvidence,
     ReceiveApi, ReceiveEvidence, SocketCall,
 };
-use pkthere_socket_policy::{
+use crate::socket_reality::verify::availability::classify_creation_failure;
+use crate::socket_reality::verify::contract::require_case_contract;
+use crate::socket_reality::verify::creation::verify_creation_policy;
+use crate::socket_reality::verify::disconnect::verify as verify_disconnect;
+use crate::socket_reality::verify::disconnect::verify_socket;
+use crate::socket_reality::verify::icmp_dgram::verify as verify_icmp_datagram;
+use crate::socket_reality::verify::icmp_dgram::verify_shared_id;
+use crate::socket_reality::verify::lifecycle::verify_lifecycle;
+use crate::socket_reality::verify::model::RawConnectedFilteringEvidence::NotMeasured as RawConnectedFilteringEvidenceNotMeasured;
+use crate::socket_reality::verify::model::RawDestinationPacketInfoEvidence::NotMeasured as RawDestinationPacketInfoEvidenceNotMeasured;
+use crate::socket_reality::verify::model::{
+    DerivedFacts, RawIdObservation, RealityCaseTerminalResultV1, RealityExecutionFingerprintV1,
+    VerificationError, VerificationErrorKind, VerifiedReality,
+};
+use crate::socket_reality::verify::raw::verify_forwarder_kernel_evidence;
+use crate::socket_reality::verify::reuse_port::verify_listener_owner_replacement;
+use crate::socket_reality::verify::reuse_port::verify_reuse_port_fanout;
+use crate::socket_reality::verify::serving_error::verify as verify_serving_error;
+use pkthere_socket_policy::v1::{
     IcmpChecksumMode, IcmpKernelIdPolicy, IcmpPolicyIntent, Ipv4HeaderAction,
     PeerSourceRequirement, PeerVerification, ProtocolPolicyIntent, ReceiveSyscall,
-    ResolvedSocketPolicy, SocketCaptureAction, SocketEvidenceKey, SocketPathContext, SocketRole,
-    TimeoutAction, ip_version_for_domain, listener_worker_socket_policy,
+    ResolvedSocketPolicy, SocketCaptureAction, SocketPathContext, SocketRole, TimeoutAction,
+    ip_version_for_domain, listener_worker_socket_policy,
     resolve_listener_socket_policy_for_creation_path_with_protocol_intent,
     resolve_socket_policy_for_creation_path_with_protocol_intent, socket_post_bind_policy,
 };
@@ -25,20 +43,28 @@ use pkthere_wire::packet_headers::{
 use serde_json::Value;
 use socket2::Domain;
 use std::net::SocketAddr;
+use std::process::Command;
 
 pub fn verify(
     requested: RealityCase,
     evidence: &RealityEvidence,
 ) -> Result<VerifiedReality, VerificationError> {
-    verify_observation(requested, evidence, None)
+    verify_observation(
+        requested,
+        evidence,
+        None,
+        RealityCaseTerminalResultV1::ExecutedPass,
+    )
 }
 
 pub(super) fn verify_observation(
     requested: RealityCase,
     evidence: &RealityEvidence,
-    unavailable: Option<&crate::socket_reality::evidence::OsErrorEvidence>,
+    unavailable: Option<&OsErrorEvidence>,
+    terminal_result: RealityCaseTerminalResultV1,
 ) -> Result<VerifiedReality, VerificationError> {
-    super::contract::require_case_contract(requested)?;
+    require_case_contract(requested)?;
+    let execution_fingerprint = execution_fingerprint(requested)?;
     let timeout_action = if requested.operation == RealityOperation::ListenerRelock {
         TimeoutAction::Drop
     } else {
@@ -74,10 +100,10 @@ pub(super) fn verify_observation(
             },
         )
     };
-    let creation_policy = super::creation::verify_creation_policy(requested, policy)?;
+    let creation_policy = verify_creation_policy(requested, policy)?;
     let facts = if let Some(error) = unavailable {
         DerivedFacts::SocketUnavailable {
-            failure_class: super::availability::classify_creation_failure(error),
+            failure_class: classify_creation_failure(error),
             raw_os_error: error.raw_os_error,
         }
     } else {
@@ -87,11 +113,15 @@ pub(super) fn verify_observation(
                 RealityEvidence::DatagramReceive(evidence),
             ) => verify_datagram(requested, policy, evidence)?,
             (
+                RealityOperation::ServingReceiveError,
+                RealityEvidence::ServingReceiveError(evidence),
+            ) => verify_serving_error(requested, policy, evidence)?,
+            (
                 RealityOperation::DatagramDisconnect,
                 RealityEvidence::DatagramDisconnect(evidence),
-            ) => super::disconnect::verify(evidence)?,
+            ) => verify_disconnect(evidence)?,
             (RealityOperation::SocketDisconnect, RealityEvidence::SocketDisconnect(evidence)) => {
-                super::disconnect::verify_socket(requested, evidence)?
+                verify_socket(requested, evidence)?
             }
             (
                 RealityOperation::ConnectedPeerFiltering,
@@ -100,17 +130,17 @@ pub(super) fn verify_observation(
             (
                 RealityOperation::IcmpDgramReceiveId | RealityOperation::IcmpDgramFixedId,
                 RealityEvidence::IcmpDgram(evidence),
-            ) => super::icmp_dgram::verify(requested, policy, evidence)?,
+            ) => verify_icmp_datagram(requested, policy, evidence)?,
             (RealityOperation::IcmpDgramSharedId, RealityEvidence::IcmpDgramSharedId(evidence)) => {
-                super::icmp_dgram::verify_shared_id(requested, policy, evidence)?
+                verify_shared_id(requested, policy, evidence)?
             }
             (RealityOperation::ReusePortFanout, RealityEvidence::ReusePortFanout(evidence)) => {
-                super::reuse_port::verify_reuse_port_fanout(evidence)?
+                verify_reuse_port_fanout(evidence)?
             }
             (
                 RealityOperation::ListenerOwnerReplacement,
                 RealityEvidence::ListenerOwnerReplacement(evidence),
-            ) => super::reuse_port::verify_listener_owner_replacement(requested, evidence)?,
+            ) => verify_listener_owner_replacement(requested, evidence)?,
             (RealityOperation::RawReceiveEvidence, RealityEvidence::RawReceive(evidence)) => {
                 verify_raw_receive(requested, policy, evidence)?
             }
@@ -122,7 +152,7 @@ pub(super) fn verify_observation(
                 | RealityOperation::ListenerRelock
                 | RealityOperation::ListenerRebind,
                 RealityEvidence::Lifecycle(evidence),
-            ) => super::lifecycle::verify_lifecycle(requested, policy, evidence)?,
+            ) => verify_lifecycle(requested, policy, evidence)?,
             _ => {
                 return Err(error(format!(
                     "evidence variant does not execute requested operation {:?}",
@@ -132,10 +162,62 @@ pub(super) fn verify_observation(
         }
     };
     Ok(VerifiedReality {
+        execution_fingerprint,
         requested,
         creation_policy,
         policy,
         facts,
+        terminal_result,
+    })
+}
+
+pub(crate) fn execution_fingerprint(
+    requested: RealityCase,
+) -> Result<RealityExecutionFingerprintV1, VerificationError> {
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("uname");
+        command.args(["-s", "-r", "-m"]);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/D", "/C", "ver"]);
+        command
+    };
+    #[cfg(not(any(unix, windows)))]
+    let mut command = {
+        let mut command = Command::new("uname");
+        command.args(["-s", "-r", "-m"]);
+        command
+    };
+    let output = command.output().map_err(|io_error| {
+        error(format!(
+            "could not collect exact kernel identity for socket reality: {io_error}"
+        ))
+    })?;
+    if !output.status.success() {
+        return Err(error(format!(
+            "kernel identity command failed for socket reality: {:?}",
+            output.status.code()
+        )));
+    }
+    let kernel_release = String::from_utf8(output.stdout)
+        .map_err(|utf8_error| error(format!("kernel identity was not UTF-8: {utf8_error}")))?
+        .trim()
+        .to_owned();
+    if kernel_release.is_empty() {
+        return Err(error(
+            "kernel identity command returned an empty fingerprint",
+        ));
+    }
+    Ok(RealityExecutionFingerprintV1 {
+        os: std::env::consts::OS,
+        architecture: std::env::consts::ARCH,
+        kernel_release,
+        requested_case: requested,
+        requested_socket: requested.socket_create_spec(),
     })
 }
 
@@ -374,7 +456,7 @@ fn verify_raw_receive(
                         error("RAW IPv4 evidence omitted the kernel IP_HDRINCL state")
                     })?;
                 let expected = policy.send_policy.ip_header
-                    == pkthere_socket_policy::IpHeaderMode::Ipv4HeaderIncluded;
+                    == pkthere_socket_policy::v1::IpHeaderMode::Ipv4HeaderIncluded;
                 if observed != expected {
                     return Err(error(format!(
                         "kernel IP_HDRINCL state {observed} differs from resolved send policy {expected}"
@@ -442,16 +524,28 @@ fn verify_raw_receive(
                 ip_header_present,
                 source_metadata_present,
                 ipv4_header_included,
-                connected_filtering: super::model::RawConnectedFilteringEvidence::NotMeasured,
-                destination_packet_info:
-                    super::model::RawDestinationPacketInfoEvidence::NotMeasured,
+                connected_filtering: RawConnectedFilteringEvidenceNotMeasured,
+                destination_packet_info: RawDestinationPacketInfoEvidenceNotMeasured,
                 icmp_checksum_authority: policy.send_policy.icmp_checksum,
                 id_observation,
             })
         }
-        RawReceiveEvidence::ProductionForwarder(evidence) => {
+        RawReceiveEvidence::FallbackExecuted {
+            primary,
+            primary_socket,
+            fallback,
+            ..
+        } => {
+            require_direct_dimensions(primary, requested, &[*primary_socket])?;
+            let primary = require_socket(primary, *primary_socket)?;
+            if primary.create.result.is_ok() {
+                return Err(error(
+                    "RAW fallback evidence did not record a failed primary socket creation",
+                ));
+            }
+            verify_raw_four_id(requested, policy, fallback)?;
             let observed = verify_forwarder_kernel_evidence(
-                evidence,
+                fallback,
                 requested.domain,
                 requested.policy_role,
             )?;
@@ -464,9 +558,8 @@ fn verify_raw_receive(
                 ip_header_present: observed.ip_header_present,
                 source_metadata_present: observed.source_metadata_present,
                 ipv4_header_included: None,
-                connected_filtering: super::model::RawConnectedFilteringEvidence::NotMeasured,
-                destination_packet_info:
-                    super::model::RawDestinationPacketInfoEvidence::NotMeasured,
+                connected_filtering: RawConnectedFilteringEvidenceNotMeasured,
+                destination_packet_info: RawDestinationPacketInfoEvidenceNotMeasured,
                 icmp_checksum_authority: policy.send_policy.icmp_checksum,
                 id_observation,
             })
@@ -498,8 +591,7 @@ fn verify_raw_four_id(
         ));
     }
     let post_bind = socket_post_bind_policy(requested.socket_path);
-    if requested.socket_path
-        == crate::socket_reality::case::RealitySocketPath::WindowsProtocolZeroCapture
+    if requested.socket_path == WindowsProtocolZeroCapture
         && (post_bind.capture != SocketCaptureAction::WindowsReceiveAllIp
             || post_bind.ipv4_header != Ipv4HeaderAction::ApplicationIncluded)
     {
@@ -591,7 +683,7 @@ fn verify_raw_four_id(
     })
 }
 
-fn require_direct_dimensions(
+pub(super) fn require_direct_dimensions(
     evidence: &DirectSocketEvidence,
     requested: RealityCase,
     socket_ids: &[ProbeSocketId],
@@ -789,7 +881,7 @@ pub(super) fn require_untrusted_raw_kernel_id(
 fn process<'a>(
     evidence: &'a ForwarderEvidence,
     label: &str,
-) -> Result<&'a crate::socket_reality::evidence::ForwarderProcessEvidence, VerificationError> {
+) -> Result<&'a ForwarderProcessEvidence, VerificationError> {
     evidence
         .processes
         .iter()
@@ -798,7 +890,7 @@ fn process<'a>(
 }
 
 fn diagnostic_index(
-    process: &crate::socket_reality::evidence::ForwarderProcessEvidence,
+    process: &ForwarderProcessEvidence,
 ) -> Result<DiagnosticLogIndex, VerificationError> {
     DiagnosticLogIndex::parse(&process.stdout, &process.stderr)
         .map_err(|message| error(format!("{} diagnostics: {message}", process.label)))
@@ -876,37 +968,6 @@ fn require_complete_trace(
         )));
     }
     Ok(())
-}
-
-pub(super) fn parse_evidence_key(value: &Value) -> Result<SocketEvidenceKey, VerificationError> {
-    let role = match value.get("role").and_then(Value::as_str) {
-        Some("listener") => SocketRole::Listener,
-        Some("upstream") => SocketRole::Upstream,
-        other => return Err(error(format!("invalid socket evidence role {other:?}"))),
-    };
-    let domain = match value.get("domain").and_then(Value::as_str) {
-        Some("ipv4") => Domain::IPV4,
-        Some("ipv6") => Domain::IPV6,
-        other => return Err(error(format!("invalid socket evidence domain {other:?}"))),
-    };
-    Ok(SocketEvidenceKey {
-        process_id: value
-            .get("process_id")
-            .and_then(Value::as_u64)
-            .and_then(|id| u32::try_from(id).ok())
-            .ok_or_else(|| error("socket evidence key omitted process_id"))?,
-        role,
-        domain,
-        socket_slot: value
-            .get("socket_slot")
-            .and_then(Value::as_u64)
-            .and_then(|slot| u32::try_from(slot).ok())
-            .ok_or_else(|| error("socket evidence key omitted socket_slot"))?,
-        generation: value
-            .get("generation")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| error("socket evidence key omitted generation"))?,
-    })
 }
 
 fn role_rank(role: SocketRole) -> u8 {

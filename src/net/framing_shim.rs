@@ -9,6 +9,7 @@ use crate::net::packet_headers::{
     ICMP_TUNNEL_SESSION_KEY_LEN, ICMP_TUNNEL_SESSION_ORDINAL_LEN, IcmpMalformedReason,
     SHIM_IS_CADENCE, SHIM_IS_DATA, SHIM_SOURCE_ID_EQUALS_HEADER, icmp_control_body_len,
 };
+use crate::runtime_support::fatal_invariant_or_shutdown;
 use pkthere_wire::be16_16;
 use std::io;
 use std::num::NonZeroU16;
@@ -38,6 +39,54 @@ const _: () = assert!(ICMP_TUNNEL_EXPLICIT_DATA_LEN == 11);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct SessionId(NonZeroU64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+struct WireSessionIdV1(NonZeroU64);
+
+impl WireSessionIdV1 {
+    const fn new(value: u64) -> Option<Self> {
+        let Some(session) = SessionId::new(value) else {
+            return None;
+        };
+        Some(Self(session.0))
+    }
+
+    const fn into_transmit_session(self) -> Option<SessionId> {
+        let session = SessionId(self.0);
+        if session.response_session_id().is_some() {
+            Some(session)
+        } else {
+            None
+        }
+    }
+
+    const fn into_opaque_rejected_session(self) -> SessionId {
+        SessionId(self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) struct DirectionalSessionPairV1 {
+    transmit: SessionId,
+    response: SessionId,
+}
+
+impl DirectionalSessionPairV1 {
+    pub(crate) fn fresh() -> io::Result<Self> {
+        identity::allocate_directional_session()
+    }
+
+    pub(crate) const fn transmit(self) -> SessionId {
+        self.transmit
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn response(self) -> SessionId {
+        self.response
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PoolGeneration(NonZeroU64);
@@ -98,7 +147,7 @@ impl SessionKey {
     pub(crate) fn response_session_id(self) -> SessionId {
         match self.session_id.response_session_id() {
             Some(session_id) => session_id,
-            None => crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+            None => fatal_invariant_or_shutdown(format_args!(
                 "validated ICMP session key lost its reserved response identity"
             )),
         }
@@ -114,7 +163,7 @@ impl SessionKey {
 
     pub(crate) fn fresh_initial() -> io::Result<Self> {
         let pool_generation = PoolGeneration::fresh()?;
-        let session_id = SessionId::fresh()?;
+        let session_id = DirectionalSessionPairV1::fresh()?.transmit();
         Ok(Self {
             pool_generation,
             ordinal: 0,
@@ -129,16 +178,14 @@ impl SessionKey {
         Ok(Self {
             pool_generation,
             ordinal,
-            session_id: SessionId::fresh()?,
+            session_id: DirectionalSessionPairV1::fresh()?.transmit(),
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn with_fresh_generation(session_id: SessionId) -> io::Result<Self> {
         if session_id.response_session_id().is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ICMP session ID lacks response identity headroom",
-            ));
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         Ok(Self {
             pool_generation: PoolGeneration::fresh()?,
@@ -167,8 +214,7 @@ impl SessionKey {
 mod identity;
 #[cfg(test)]
 use identity::SessionIdentityAllocator;
-pub(crate) type HandshakeInstance = SessionId;
-
+pub(crate) use identity::initialize_session_identity_allocator;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyIdNegotiation {
     Negotiate {
@@ -444,7 +490,7 @@ impl ReplyIdNegotiation {
     #[cfg(test)]
     pub(crate) const fn negotiate_with_instance(
         reply_id: u16,
-        instance: HandshakeInstance,
+        instance: SessionId,
     ) -> Option<Self> {
         match SessionKey::initial(instance) {
             Some(session_key) => Self::negotiate_with_key(reply_id, session_key),
@@ -484,10 +530,7 @@ impl ReplyIdNegotiation {
 
     #[inline]
     #[cfg(test)]
-    pub(crate) const fn acknowledge_instance(
-        reply_id: u16,
-        instance: HandshakeInstance,
-    ) -> Option<Self> {
+    pub(crate) const fn acknowledge_instance(reply_id: u16, instance: SessionId) -> Option<Self> {
         match SessionKey::initial(instance) {
             Some(session_key) => Self::acknowledge_key(reply_id, session_key),
             None => None,
@@ -524,7 +567,7 @@ impl ReplyIdNegotiation {
     }
 
     #[inline]
-    pub(crate) const fn instance(self) -> HandshakeInstance {
+    pub(crate) const fn instance(self) -> SessionId {
         self.session_key().session_id()
     }
 
@@ -570,48 +613,55 @@ pub(crate) enum IcmpTunnelFrameKind {
     ResetRequired(ResetRequired),
 }
 
-#[cfg(test)]
-pub(crate) fn parse_icmp_reply_negotiation(
-    shim: u8,
-    payload: &[u8],
-) -> Result<Option<ReplyIdNegotiation>, IcmpMalformedReason> {
-    if (shim & SHIM_IS_CADENCE) != 0 {
-        if shim & SHIM_IS_DATA != 0 || shim & !ICMP_TUNNEL_ALLOWED_FLAGS != 0 || !payload.is_empty()
-        {
-            return Err(IcmpMalformedReason::IllegalFrameFlags);
+/// Canonical decoded ICMP tunnel grammar. Runtime admission consumes this
+/// immutable classification and never reinterprets raw shim flags or opcodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "decoded ingress evidence must be admitted or explicitly rejected"]
+pub(crate) enum DecodedIngressFrameV1<'payload> {
+    UserPayload(&'payload [u8]),
+    Cadence,
+    Control(IcmpTunnelControl),
+}
+
+impl<'payload> DecodedIngressFrameV1<'payload> {
+    pub(crate) const fn control(self) -> Option<IcmpTunnelControl> {
+        match self {
+            Self::Control(control) => Some(control),
+            Self::UserPayload(_) | Self::Cadence => None,
         }
-        return Ok(None);
     }
-    if (shim & SHIM_IS_DATA) != 0 {
-        if shim & !ICMP_TUNNEL_ALLOWED_FLAGS != 0 {
-            return Err(IcmpMalformedReason::IllegalFrameFlags);
+
+    pub(crate) const fn payload(self) -> &'payload [u8] {
+        match self {
+            Self::UserPayload(payload) => payload,
+            Self::Cadence | Self::Control(_) => &[],
         }
-        return Ok(None);
-    }
-    match parse_icmp_control(shim, payload)? {
-        Some(IcmpTunnelControl::Negotiate(negotiation))
-        | Some(IcmpTunnelControl::NegotiateAck(negotiation)) => Ok(Some(negotiation)),
-        Some(
-            IcmpTunnelControl::ResetRequired(_)
-            | IcmpTunnelControl::ChallengeNegotiate(_)
-            | IcmpTunnelControl::ChallengeAck(_)
-            | IcmpTunnelControl::GenerationAdvance(_)
-            | IcmpTunnelControl::GenerationAdvanceAck(_)
-            | IcmpTunnelControl::SessionActivated(_),
-        )
-        | None => Ok(None),
     }
 }
 
-#[cfg(test)]
-pub(crate) fn parse_icmp_reset_required(
+pub(crate) fn decode_icmp_ingress_frame_v1(
     shim: u8,
     payload: &[u8],
-) -> Result<Option<ResetRequired>, IcmpMalformedReason> {
-    match parse_icmp_control(shim, payload)? {
-        Some(IcmpTunnelControl::ResetRequired(reset)) => Ok(Some(reset)),
-        Some(_) | None => Ok(None),
+) -> Result<DecodedIngressFrameV1<'_>, IcmpMalformedReason> {
+    if shim & !ICMP_TUNNEL_ALLOWED_FLAGS != 0
+        || shim & (SHIM_IS_DATA | SHIM_IS_CADENCE) == (SHIM_IS_DATA | SHIM_IS_CADENCE)
+    {
+        return Err(IcmpMalformedReason::IllegalFrameFlags);
     }
+    if shim & SHIM_IS_CADENCE != 0 {
+        return if payload.is_empty() {
+            Ok(DecodedIngressFrameV1::Cadence)
+        } else {
+            Err(IcmpMalformedReason::IllegalFrameFlags)
+        };
+    }
+    if shim & SHIM_IS_DATA != 0 {
+        return Ok(DecodedIngressFrameV1::UserPayload(payload));
+    }
+    parse_icmp_control(shim, payload)?.map_or_else(
+        || Err(IcmpMalformedReason::SessionControlReplyIdLength),
+        |control| Ok(DecodedIngressFrameV1::Control(control)),
+    )
 }
 
 pub(crate) fn parse_icmp_control(
@@ -654,7 +704,7 @@ pub(crate) fn parse_icmp_control(
             require_control_len(payload, ICMP_TUNNEL_RESET_REQUIRED_BODY_LEN)?;
             let rejected_kind = RejectedFrameKind::from_wire(payload[2])
                 .ok_or(IcmpMalformedReason::InvalidSessionControlFlags)?;
-            let rejected_session = read_session_id(payload, 3)?;
+            let rejected_session = read_wire_session_id(payload, 3)?.into_opaque_rejected_session();
             let rejected_sequence = read_u16(payload, 11);
             let receiver_generation = PoolGeneration::new(read_u64(payload, 13));
             let challenge = NonZeroU64::new(read_u64(payload, 21))
@@ -741,17 +791,22 @@ fn read_nonzero_reply_id(payload: &[u8], offset: usize) -> Result<u16, IcmpMalfo
     }
 }
 
-fn read_session_id(payload: &[u8], offset: usize) -> Result<SessionId, IcmpMalformedReason> {
-    SessionId::new(read_u64(payload, offset)).ok_or(IcmpMalformedReason::ZeroSessionId)
+fn read_wire_session_id(
+    payload: &[u8],
+    offset: usize,
+) -> Result<WireSessionIdV1, IcmpMalformedReason> {
+    WireSessionIdV1::new(read_u64(payload, offset)).ok_or(IcmpMalformedReason::ZeroSessionId)
 }
 
 fn read_session_key(payload: &[u8], offset: usize) -> Result<SessionKey, IcmpMalformedReason> {
     let generation = read_u64(payload, offset);
     let ordinal = read_u32(payload, offset + ICMP_TUNNEL_POOL_GENERATION_LEN);
-    let session_id = read_session_id(
+    let session_id = read_wire_session_id(
         payload,
         offset + ICMP_TUNNEL_POOL_GENERATION_LEN + ICMP_TUNNEL_SESSION_ORDINAL_LEN,
-    )?;
+    )?
+    .into_transmit_session()
+    .ok_or(IcmpMalformedReason::InvalidSessionControlFlags)?;
     SessionKey::new(generation, ordinal, session_id)
         .ok_or(IcmpMalformedReason::InvalidSessionControlFlags)
 }
@@ -769,10 +824,12 @@ fn read_wire_rejected_key(
             if generation != 0 || ordinal != 0 {
                 return Err(IcmpMalformedReason::InvalidSessionControlFlags);
             }
-            let session = read_session_id(
+            let session = read_wire_session_id(
                 payload,
                 offset + ICMP_TUNNEL_POOL_GENERATION_LEN + ICMP_TUNNEL_SESSION_ORDINAL_LEN,
-            )?;
+            )?
+            .into_transmit_session()
+            .ok_or(IcmpMalformedReason::InvalidSessionControlFlags)?;
             SessionKey::initial(session).ok_or(IcmpMalformedReason::InvalidSessionControlFlags)
         }
     }
@@ -780,7 +837,7 @@ fn read_wire_rejected_key(
 
 fn read_u16(payload: &[u8], offset: usize) -> u16 {
     let Some([high, low]) = payload.get(offset..offset.saturating_add(size_of::<u16>())) else {
-        crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+        fatal_invariant_or_shutdown(format_args!(
             "validated ICMP control u16 field exceeded its packet extent"
         ));
     };
@@ -789,7 +846,7 @@ fn read_u16(payload: &[u8], offset: usize) -> u16 {
 
 fn read_u32(payload: &[u8], offset: usize) -> u32 {
     let Some([a, b, c, d]) = payload.get(offset..offset.saturating_add(size_of::<u32>())) else {
-        crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+        fatal_invariant_or_shutdown(format_args!(
             "validated ICMP control u32 field exceeded its packet extent"
         ));
     };
@@ -800,7 +857,7 @@ fn read_u64(payload: &[u8], offset: usize) -> u64 {
     let Some([a, b, c, d, e, f, g, h]) =
         payload.get(offset..offset.saturating_add(size_of::<u64>()))
     else {
-        crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+        fatal_invariant_or_shutdown(format_args!(
             "validated ICMP control u64 field exceeded its packet extent"
         ));
     };

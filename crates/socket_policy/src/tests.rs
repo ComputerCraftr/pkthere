@@ -1,10 +1,13 @@
-use super::{
-    IcmpChecksumMode, IcmpPolicyIntent, IpHeaderMode, ListenerLockLifecycle, ProtocolPolicyIntent,
-    ResolvedSocketPolicy, SocketCreationPath, SocketLifecycleContext, SocketPathContext,
-    SocketPlatform, SocketPolicyContext, SocketReresolveMode, SocketReuseCapability, SocketRole,
-    StartupPeerMode, TimeoutAction, current_icmp_platform_capabilities,
-    datagram_disconnect_evidence, listener_relock_capability, listener_socket_creation_policy,
-    listener_worker_socket_policy, resolve_icmp_socket_policy_with_intent,
+use crate::v1::DatagramDisconnectCapability;
+use crate::v1::{
+    IcmpChecksumMode, IcmpPolicyIntent, IcmpSocketRealityKeyV1, IpHeaderMode,
+    ListenerLockLifecycle, ListenerWorkerSocketPolicy, PeerVerification, ProtocolPolicyIntent,
+    ReceiveCaptureScope, ResolvedSocketPolicy, SocketCreationPath, SocketLifecycleContext,
+    SocketPathContext, SocketPlatform, SocketPolicyContext, SocketReresolveMode,
+    SocketReuseCapability, SocketRole, StartupPeerMode, TimeoutAction, UpstreamBindAddress,
+    datagram_disconnect_evidence, icmp_socket_reality_record_v1, listener_relock_capability,
+    listener_socket_creation_policy, listener_worker_socket_policy,
+    resolve_icmp_socket_policy_with_intent,
     resolve_listener_socket_policy_for_creation_path_with_lifecycle,
     resolve_socket_policy_for_creation_path_with_lifecycle, upstream_reresolve_capability,
     upstream_socket_bind_policy, upstream_socket_creation_policy,
@@ -17,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 fn datagram_disconnect_capability(
     protocol: SupportedProtocol,
     family: Domain,
-) -> super::DatagramDisconnectCapability {
+) -> DatagramDisconnectCapability {
     datagram_disconnect_evidence(protocol, family)
         .measured()
         .expect("current test platform has measured UDP disconnect evidence")
@@ -119,7 +122,7 @@ fn exact_test_policy_with_icmp_intent(
             },
         );
         let bind = upstream_socket_bind_policy(preliminary, 0, 0);
-        if bind.address == super::UpstreamBindAddress::RouteSelected {
+        if bind.address == UpstreamBindAddress::RouteSelected {
             concrete
         } else {
             unspecified
@@ -164,7 +167,7 @@ fn resolve_listener_test_policy(
     timeout_action: TimeoutAction,
     debug_unconnected: bool,
     family: Domain,
-    worker: super::ListenerWorkerSocketPolicy,
+    worker: ListenerWorkerSocketPolicy,
 ) -> ResolvedSocketPolicy {
     let ip = if family == Domain::IPV6 {
         IpAddr::V6(Ipv6Addr::LOCALHOST)
@@ -366,7 +369,7 @@ fn protocol_zero_capture_uses_raw_l3_connected_startup_when_not_forced_unconnect
 
     assert_eq!(
         policy.receive_capture_scope,
-        super::ReceiveCaptureScope::InterfaceIpv4
+        ReceiveCaptureScope::InterfaceIpv4
     );
     assert_eq!(policy.reuse.startup_peer_mode, StartupPeerMode::Connected);
     assert_eq!(
@@ -375,7 +378,7 @@ fn protocol_zero_capture_uses_raw_l3_connected_startup_when_not_forced_unconnect
     );
     assert_eq!(
         policy.peer_verification,
-        super::PeerVerification::RequirePeerNetworkAddress
+        PeerVerification::RequirePeerNetworkAddress
     );
 }
 
@@ -403,7 +406,14 @@ fn receive_header_policy_selects_the_socket_wire_layout() {
             IcmpPolicyIntent::default(),
         );
         let expected = if family == Domain::IPV4 {
-            current_icmp_platform_capabilities().icmp_v4_dgram_receive_header
+            icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+                platform: SocketPlatform::current(),
+                family,
+                socket_type: Type::DGRAM,
+                creation_path: SocketCreationPath::Datagram,
+            })
+            .expect("current target has exact ICMP-DGRAM evidence")
+            .icmp_v4_dgram_receive_header
         } else {
             ReceiveHeaderMode::TransportHeaderOnly
         };
@@ -449,7 +459,15 @@ fn linux_android_icmp_dgram_policy_uses_kernel_checksum() {
     );
     assert_eq!(
         policy.send_policy.icmp_checksum,
-        if current_icmp_platform_capabilities().kernel_computed_dgram_checksum {
+        if icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+            platform: SocketPlatform::current(),
+            family: Domain::IPV4,
+            socket_type: Type::DGRAM,
+            creation_path: SocketCreationPath::Datagram,
+        })
+        .expect("current target has exact ICMP-DGRAM evidence")
+        .kernel_computed_dgram_checksum
+        {
             IcmpChecksumMode::KernelComputed
         } else {
             IcmpChecksumMode::ApplicationComputed

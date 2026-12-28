@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::timing::{SOCKET_WITNESS_POLL, SOCKET_WITNESS_WAIT};
+use crate::network::SocketWitnessShutdown;
+use crate::timing::SOCKET_WITNESS_POLL;
 
 const PROBE_PREFIX: &[u8] = b"pkthere-reality-probe:";
 
@@ -41,6 +42,7 @@ pub fn payload_digest(payload: &[u8]) -> [u8; 32] {
     Sha256::digest(payload).into()
 }
 
+#[must_use]
 pub struct UdpWitness {
     local_addr: SocketAddr,
     observations: Arc<Mutex<Vec<EndpointObservation>>>,
@@ -179,9 +181,17 @@ fn run_witness(
 
 impl Drop for UdpWitness {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            drop(self.shutdown_inner(Instant::now() + SOCKET_WITNESS_WAIT));
-        }
+        self.shutdown_on_drop();
+    }
+}
+
+impl SocketWitnessShutdown for UdpWitness {
+    fn has_running_thread(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    fn shutdown_by(&mut self, deadline: Instant) -> io::Result<()> {
+        self.shutdown_inner(deadline)
     }
 }
 

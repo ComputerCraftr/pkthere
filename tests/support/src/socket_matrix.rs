@@ -1,5 +1,5 @@
 use crate::matrix::MatrixCase;
-use pkthere_socket_policy::{
+use pkthere_socket_policy::v1::{
     IcmpPolicyIntent, ProtocolPolicyIntent, SocketRole, TimeoutAction,
     listener_worker_socket_policy, resolve_listener_socket_policy_with_protocol_intent,
     resolve_socket_policy_with_protocol_intent,

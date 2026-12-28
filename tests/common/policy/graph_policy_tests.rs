@@ -1,4 +1,5 @@
-use super::{PolicyKind, analyze_rust_source, function_logic::function_graph_violations};
+use super::{PolicyKind, analyze_rust_source};
+use pkthere_repository_policy::function_logic::function_graph_violations;
 
 #[test]
 fn call_graph_detects_deep_mutual_method_recursion() {
@@ -132,5 +133,29 @@ fn seqcst_cross_atomic_gate_lane_protocol_cannot_claim_loom_evidence() {
             .count(),
         2,
         "SEQCST-DEPENDENCY-001 must identify both cross-atomic accesses"
+    );
+}
+
+#[test]
+fn seqcst_free_fence_policy_is_ast_backed_and_ignores_literal_lookalikes() {
+    let findings = analyze_rust_source(
+        "src/fixture.rs",
+        r#"
+            use std::{sync::{atomic::{fence as ordering_barrier}}};
+            fn protocol() {
+                let _lookalike = "fence(Ordering::SeqCst)";
+                std::sync::atomic::fence(Ordering::SeqCst);
+                ordering_barrier(Ordering::SeqCst);
+            }
+        "#,
+    )
+    .findings;
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|finding| finding.kind == PolicyKind::SequentiallyConsistentProtocol)
+            .count(),
+        2,
+        "SEQCST-DEPENDENCY-001 must inspect direct and renamed free-function fences"
     );
 }

@@ -13,8 +13,7 @@ from ci.pkthere_ci.timing import (
     EVENT_POLL_SECONDS,
     PROCESS_LIFECYCLE_CLEANUP_TIMEOUT_SECONDS,
 )
-
-from .config import LOG_DIR, PKTHERE, TEST_APP
+from docker.alpine.pkthere_harness.config import LOG_DIR, PKTHERE, TEST_APP
 
 FORWARDER_EXECUTABLES = frozenset((Path(PKTHERE).resolve(), Path(TEST_APP).resolve()))
 PROCESS_LIFECYCLE_EVIDENCE = LOG_DIR / "process-lifecycle.jsonl"
@@ -120,7 +119,12 @@ def _read_process(process_directory: Path) -> ProcessEvidence | None:
         wait_channel = (
             process_directory.joinpath("wchan").read_text(encoding="utf-8").strip()
         )
-    except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
+    except (
+        FileNotFoundError,
+        PermissionError,
+        ProcessLookupError,
+        OSError,
+    ):
         return None
     if len(stat_fields) < 20:
         return None

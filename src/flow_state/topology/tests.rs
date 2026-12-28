@@ -1,11 +1,15 @@
 use super::{
-    DEFAULT_FLOW_READER_LANES, FlowReaderLane, FlowTopologyCoordinator, FlowTopologyError,
-    ReleasedFlowOperationError, TransitionPhase,
+    DEFAULT_FLOW_READER_LANES, FlowReaderLane, FlowTopologyError, FlowTopologyReadPermitV1,
+    FlowTopologyV1, TransitionPhase,
 };
+use crate::allocation_test_support::count_allocations;
+use crate::flow_state::FlowRuntimeStateV1;
 use crate::runtime_support::FailureClass;
+use crate::test_timing::RUNTIME_READINESS_WAIT;
+use crate::test_timing::SHORT_CONTENTION_WAIT;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[test]
 fn worker_lane_mapping_preserves_direction_for_every_flow_mode() {
@@ -48,14 +52,14 @@ fn topology_error_classification_is_exhaustive() {
 
 #[test]
 fn rollback_advances_epoch_and_invalidates_old_reader() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
-    let reader = coordinator
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let reader: FlowTopologyReadPermitV1<'_> = coordinator
         .try_read_lane(FlowReaderLane::new(0))
         .expect("initial reader");
     let epoch = reader.transaction_epoch();
-    drop(reader);
+    reader.release();
     coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
         .expect("writer")
         .rollback()
         .expect("rollback");
@@ -63,52 +67,15 @@ fn rollback_advances_epoch_and_invalidates_old_reader() {
         .try_read_lane(FlowReaderLane::new(0))
         .expect("reader after rollback");
     assert_eq!(next.transaction_epoch(), epoch + 1);
+    next.release();
 }
 
 #[test]
-fn released_operation_reacquires_only_the_epoch_it_released() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
-    let read = coordinator
-        .try_read_lane(FlowReaderLane::new(0))
-        .expect("initial read");
-    let epoch = read.transaction_epoch();
-    let (reacquired, ()) = read
-        .run_released(|| Ok::<(), ()>(()))
-        .expect("unchanged epoch reacquires");
-    assert_eq!(reacquired.transaction_epoch(), epoch);
-}
-
-#[test]
-fn released_operation_rejects_an_intervening_publication_epoch() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
-    let read = coordinator
-        .try_read_lane(FlowReaderLane::new(0))
-        .expect("initial read");
-    let result = read.run_released(|| {
-        coordinator
-            .reserve_until(Instant::now() + Duration::from_secs(1))
-            .expect("writer")
-            .rollback()
-            .expect("fresh rollback epoch");
-        Ok::<(), ()>(())
-    });
-    assert!(matches!(
-        result,
-        Err(ReleasedFlowOperationError::Reacquire(
-            FlowTopologyError::Busy
-        ))
-    ));
-    assert!(
-        coordinator.try_read_lane(FlowReaderLane::new(0)).is_ok(),
-        "stale refresh rejection must release the newly admitted lane"
-    );
-}
-
-#[test]
+#[doc = "pkthere-miri|Flow topology normal publication releases its coordinator and writer reservation exactly once|pkthere|--bin|pkthere|net::flow_state::topology::tests::committed_session_requires_matching_receipt"]
 fn committed_session_requires_matching_receipt() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
     let writer = coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
         .expect("writer");
     writer
         .prepare_for_session_commit()
@@ -120,33 +87,141 @@ fn committed_session_requires_matching_receipt() {
 }
 
 #[test]
-fn active_reader_prevents_writer_from_draining_past_deadline() {
-    let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(
+#[doc = "pkthere-evidence|parked-flow-contender-release-native|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::parked_publication_contender_releases_fifo_without_poisoning_owner"]
+fn parked_publication_contender_releases_fifo_without_poisoning_owner() {
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
+    let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(
+        1,
         DEFAULT_FLOW_READER_LANES,
+    );
+    let parked = coordinator
+        .try_reserve_owned_with_runtime_wake(&runtime)
+        .expect("reserve publication owner")
+        .prepare_for_session_commit()
+        .expect("prepare publication owner")
+        .commit_session(0, 1)
+        .expect("commit publication owner")
+        .park_for_worker_publication()
+        .expect("park publication owner");
+
+    assert!(matches!(
+        coordinator.try_reserve_owned_with_runtime_wake(&runtime),
+        Err(FlowTopologyError::Busy)
     ));
+    parked
+        .publish()
+        .expect("original parked owner publishes after contender cancellation");
+    coordinator
+        .try_reserve_owned_with_runtime_wake(&runtime)
+        .expect("later writer proves FIFO remains usable")
+        .rollback()
+        .expect("later writer releases normally");
+}
+
+#[test]
+#[doc = "pkthere-evidence|flow-topology-armed-drop-retains-owner|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner"]
+#[doc = "pkthere-allocation-supplement|flow-topology-writer-abandonment-v1"]
+fn armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner() {
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
+    let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(
+        1,
+        DEFAULT_FLOW_READER_LANES,
+    );
+    let writer = coordinator
+        .try_reserve_owned_with_runtime_wake(&runtime)
+        .expect("reserve armed topology writer");
+    let retained_owner_count = Arc::strong_count(&coordinator);
+
+    let (_, allocations) = count_allocations(|| drop(writer));
+
+    assert_eq!(
+        allocations, 0,
+        "armed Drop must publish only fixed evidence"
+    );
+    assert_eq!(
+        Arc::strong_count(&coordinator),
+        retained_owner_count,
+        "armed Drop must retain both the transaction owner and its bound gate owner"
+    );
+    assert!(coordinator.admission_closed_for_test());
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(0)),
+        Err(FlowTopologyError::Poisoned | FlowTopologyError::Busy)
+    ));
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-topology-flowtopologyreadpermit-drop|drop"]
+fn armed_reader_drop_is_allocation_free_and_retains_its_exact_lane_authority() {
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let lane = FlowReaderLane::new(0);
+    let reader: FlowTopologyReadPermitV1<'_> = coordinator
+        .try_read_lane(lane)
+        .expect("reserve exact topology read lane");
+
+    let ((), allocations) = count_allocations(|| drop(reader));
+
+    assert_eq!(allocations, 0, "armed Drop emits only fixed evidence");
+    assert!(
+        coordinator.try_read_lane(lane).is_err(),
+        "armed Drop must retain rather than release the exact reader lane",
+    );
+}
+
+#[test]
+fn unwind_after_session_commit_never_reopens_flow_admission() {
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let committed = coordinator
+            .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
+            .expect("writer")
+            .prepare_for_session_commit()
+            .expect("prepare")
+            .commit_session(1, 2)
+            .expect("commit irreversible session state");
+        let _owned_until_unwind = committed;
+        panic!("injected unwind after session commit");
+    }));
+
+    assert!(unwind.is_err());
+    assert!(coordinator.admission_closed_for_test());
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(0)),
+        Err(FlowTopologyError::Poisoned | FlowTopologyError::Busy)
+    ));
+}
+
+#[test]
+fn active_reader_drain_timeout_is_fail_closed() {
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let reader = coordinator
         .try_read_lane(FlowReaderLane::new(0))
         .expect("reader");
     let writer = Arc::clone(&coordinator);
     let result = std::thread::spawn(move || {
         writer
-            .reserve_until(Instant::now() + Duration::from_millis(10))
+            .reserve_until(Instant::now() + SHORT_CONTENTION_WAIT)
             .map(|reservation| reservation.phase())
     })
     .join()
     .expect("join writer");
-    assert!(matches!(result, Err(FlowTopologyError::TimedOut)));
+    assert!(matches!(result, Err(FlowTopologyError::Poisoned)));
     assert!(
-        !reader.is_current(),
-        "rollback advances the epoch so a pre-transition lease cannot regain authority"
+        reader.is_current(),
+        "an already-admitted reader retains authority until its bounded operation releases"
     );
+    assert!(coordinator.admission_closed_for_test());
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(1)),
+        Err(FlowTopologyError::Busy | FlowTopologyError::Poisoned)
+    ));
+    reader.release();
 }
 
 #[test]
-fn unwinding_reader_releases_its_production_lane() {
-    let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(
-        DEFAULT_FLOW_READER_LANES,
-    ));
+#[doc = "pkthere-evidence|flow-reader-unwind-successor-exclusion|FLOW-LANE-ADMISSION-001|production-core|native|net::flow_state::topology::tests::unwinding_reader_retains_its_production_lane_and_excludes_a_successor"]
+fn unwinding_reader_retains_its_production_lane_and_excludes_a_successor() {
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let panicking_coordinator = Arc::clone(&coordinator);
     let panicked = std::thread::spawn(move || {
         let _reader = panicking_coordinator
@@ -157,29 +232,30 @@ fn unwinding_reader_releases_its_production_lane() {
     .join();
     assert!(panicked.is_err());
 
-    coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
-        .expect("writer must drain after reader unwind")
-        .rollback()
-        .expect("reopen after unwind regression");
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(0)),
+        Err(FlowTopologyError::OwnershipLost)
+    ));
+    assert!(matches!(
+        coordinator.try_read_lane(FlowReaderLane::new(1)),
+        Err(FlowTopologyError::Poisoned)
+    ));
 }
 
 #[test]
 fn admitted_reader_remains_authoritative_while_writer_drains() {
-    let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(
-        DEFAULT_FLOW_READER_LANES,
-    ));
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let reader = coordinator
         .try_read_lane(FlowReaderLane::new(0))
         .expect("reader");
     let writer = Arc::clone(&coordinator);
     let writer_thread = std::thread::spawn(move || {
         let reservation = writer
-            .reserve_until(Instant::now() + Duration::from_secs(1))
+            .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
             .expect("writer drains after reader completes");
         reservation.rollback().expect("rollback")
     });
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + RUNTIME_READINESS_WAIT;
     while !coordinator.admission_closed_for_test() {
         assert!(Instant::now() < deadline, "writer did not close admission");
         std::thread::yield_now();
@@ -188,13 +264,13 @@ fn admitted_reader_remains_authoritative_while_writer_drains() {
         reader.is_current(),
         "a reader admitted before closure remains valid until it releases its lane"
     );
-    drop(reader);
+    reader.release();
     writer_thread.join().expect("join writer");
 }
 
 #[test]
 fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
-    let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(3));
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(3));
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(2);
     let (first_release_tx, first_release_rx) = std::sync::mpsc::sync_channel(1);
     let (second_release_tx, second_release_rx) = std::sync::mpsc::sync_channel(1);
@@ -211,7 +287,7 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
             .expect("publish first reader");
         first_release_rx.recv().expect("release first reader");
         assert!(reader.is_current());
-        drop(reader);
+        reader.release();
         first_released.send(()).expect("first reader released");
     });
     let second_coordinator = Arc::clone(&coordinator);
@@ -224,14 +300,14 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
             .expect("publish second reader");
         second_release_rx.recv().expect("release second reader");
         assert!(reader.is_current());
-        drop(reader);
+        reader.release();
         released_tx.send(()).expect("second reader released");
     });
     let first_epoch = entered_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("first reader entered");
     let second_epoch = entered_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("second reader entered");
     assert_eq!(first_epoch, second_epoch);
 
@@ -239,13 +315,13 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
     let (completed_tx, completed_rx) = std::sync::mpsc::sync_channel(1);
     let writer = std::thread::spawn(move || {
         let reservation = writer_coordinator
-            .reserve_until(Instant::now() + Duration::from_secs(1))
+            .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
             .expect("writer drains admitted readers");
         reservation.rollback().expect("writer rollback");
         completed_tx.send(()).expect("publish writer completion");
     });
 
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + RUNTIME_READINESS_WAIT;
     while !coordinator.admission_closed_for_test() {
         assert!(Instant::now() < deadline, "writer did not close admission");
         std::thread::yield_now();
@@ -256,27 +332,27 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
     ));
     assert!(
         completed_rx
-            .recv_timeout(Duration::from_millis(20))
+            .recv_timeout(crate::test_timing::NO_PROGRESS_OBSERVATION_WAIT)
             .is_err(),
         "writer must wait for every admitted lane"
     );
 
     first_release_tx.send(()).expect("release first reader");
     released_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("first reader exits");
     assert!(
         completed_rx
-            .recv_timeout(Duration::from_millis(20))
+            .recv_timeout(crate::test_timing::NO_PROGRESS_OBSERVATION_WAIT)
             .is_err(),
         "one reader cannot release another reader's authority"
     );
     second_release_tx.send(()).expect("release second reader");
     released_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("second reader exits");
     completed_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("writer completes after all readers drain");
     first_reader.join().expect("join first reader");
     second_reader.join().expect("join second reader");
@@ -286,11 +362,13 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
         .try_read_lane(FlowReaderLane::new(2))
         .expect("later reader enters under fresh epoch");
     assert!(later.transaction_epoch() > 0);
+    later.release();
 }
 
 #[test]
+#[doc = "pkthere-evidence|flow-writer-fifo-progress|WRITER-PROGRESS-001|production-core|native|net::flow_state::topology::tests::competing_flow_writers_are_served_fifo_without_reader_barging"]
 fn competing_flow_writers_are_served_fifo_without_reader_barging() {
-    let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(2));
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(2));
     let reader = coordinator
         .try_read_lane(FlowReaderLane::new(0))
         .expect("initial reader");
@@ -301,13 +379,13 @@ fn competing_flow_writers_are_served_fifo_without_reader_barging() {
     let first_acquired = acquired_tx.clone();
     let first = std::thread::spawn(move || {
         let reservation = first_coordinator
-            .reserve_until(Instant::now() + Duration::from_secs(1))
+            .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
             .expect("first FIFO writer");
         first_acquired.send(1).expect("publish first writer");
         release_first_rx.recv().expect("release first writer");
         reservation.rollback().expect("first writer rollback");
     });
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + RUNTIME_READINESS_WAIT;
     while coordinator.pending_writers.load(Ordering::Acquire) != 1 {
         assert!(Instant::now() < deadline, "first writer did not queue");
         std::thread::yield_now();
@@ -316,7 +394,7 @@ fn competing_flow_writers_are_served_fifo_without_reader_barging() {
     let second_coordinator = Arc::clone(&coordinator);
     let second = std::thread::spawn(move || {
         let reservation = second_coordinator
-            .reserve_until(Instant::now() + Duration::from_secs(1))
+            .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
             .expect("second FIFO writer");
         acquired_tx.send(2).expect("publish second writer");
         reservation.rollback().expect("second writer rollback");
@@ -330,21 +408,23 @@ fn competing_flow_writers_are_served_fifo_without_reader_barging() {
         Err(FlowTopologyError::Busy)
     ));
 
-    drop(reader);
+    reader.release();
     assert_eq!(
         acquired_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(crate::test_timing::RUNTIME_READINESS_WAIT)
             .expect("first writer acquires"),
         1
     );
     assert!(
-        acquired_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+        acquired_rx
+            .recv_timeout(crate::test_timing::NO_PROGRESS_OBSERVATION_WAIT)
+            .is_err(),
         "second writer cannot pass the first FIFO owner"
     );
     release_first_tx.send(()).expect("release first writer");
     assert_eq!(
         acquired_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(crate::test_timing::RUNTIME_READINESS_WAIT)
             .expect("second writer acquires"),
         2
     );
@@ -353,10 +433,53 @@ fn competing_flow_writers_are_served_fifo_without_reader_barging() {
 }
 
 #[test]
+#[doc = "pkthere-evidence|flow-nonblocking-close-generation-guard|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::nonblocking_writer_does_not_advance_snapshot_generation_while_a_reader_is_active"]
+fn nonblocking_writer_does_not_advance_snapshot_generation_while_a_reader_is_active() {
+    let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(1));
+    let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
+    let (acquired_tx, acquired_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let reader_coordinator = Arc::clone(&coordinator);
+    let reader = std::thread::spawn(move || {
+        let old_reader = reader_coordinator
+            .try_read_lane(FlowReaderLane::new(0))
+            .expect("old-generation reader");
+        acquired_tx.send(()).expect("publish old reader");
+        release_rx.recv().expect("release old reader");
+        old_reader.release();
+    });
+    acquired_rx
+        .recv_timeout(RUNTIME_READINESS_WAIT)
+        .expect("old reader acquired");
+
+    assert!(matches!(
+        coordinator.try_reserve_with_runtime_wake(&runtime),
+        Err(FlowTopologyError::Busy)
+    ));
+    assert!(matches!(
+        coordinator.try_reserve_with_runtime_wake(&runtime),
+        Err(FlowTopologyError::Busy)
+    ));
+
+    release_tx.send(()).expect("release old reader");
+    reader.join().expect("join old reader");
+    coordinator
+        .try_reserve_with_runtime_wake(&runtime)
+        .expect("writer after old-generation acknowledgement")
+        .rollback()
+        .expect("publish fresh generation");
+    let current = coordinator
+        .try_read_lane(FlowReaderLane::new(0))
+        .expect("topology remains usable after cancelled close");
+    assert_eq!(current.transaction_epoch(), 1);
+    current.release();
+}
+
+#[test]
 fn abandoning_irreversible_session_commit_poison_closes_barrier() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
     let writer = coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
         .expect("writer");
     let committed = writer
         .prepare_for_session_commit()
@@ -372,7 +495,7 @@ fn abandoning_irreversible_session_commit_poison_closes_barrier() {
 
 #[test]
 fn readers_observe_complete_old_or_complete_new_topology() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
     let manager = AtomicU64::new(10);
     let session = AtomicU64::new(10);
     {
@@ -387,10 +510,11 @@ fn readers_observe_complete_old_or_complete_new_topology() {
             (10, 10)
         );
         assert!(lease.is_current());
+        lease.release();
     }
 
     let writer = coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
         .expect("writer");
     manager.store(11, Ordering::Release);
     assert!(matches!(
@@ -418,13 +542,14 @@ fn readers_observe_complete_old_or_complete_new_topology() {
         (11, 11)
     );
     assert!(lease.is_current());
+    lease.release();
 }
 
 #[test]
 fn skipped_transition_phase_poison_closes_barrier() {
-    let coordinator = FlowTopologyCoordinator::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
+    let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
     let mut writer = coordinator
-        .reserve_until(Instant::now() + Duration::from_secs(1))
+        .reserve_until(Instant::now() + RUNTIME_READINESS_WAIT)
         .expect("writer");
     assert!(matches!(
         writer.advance_to(TransitionPhase::ManagerStatePrepared),

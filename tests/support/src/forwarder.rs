@@ -1,11 +1,12 @@
 use crate::app_bin::find_app_bin;
 use crate::managed_child::{
     CapturedOutput, ChildHarnessError, ChildIdentity, ChildLimits, CompletedChild, ManagedChild,
-    OutputCursor, ProcessExit,
+    OutputCursor, ProcessExit, StderrCapturePauseGuard,
 };
 use crate::packet_diagnostics::{DiagnosticKind, parse_diagnostic_line};
 use crate::runtime_io::{parse_listen_addr, strip_log_prefix};
-use crate::timing::MAX_WAIT_SECS;
+use crate::timing::{CHILD_CLEANUP_WAIT, DEFAULT_TEST_IDLE_TIMEOUT, HARNESS_EVENT_WAIT};
+use crate::user_policy::apply_root_user_args;
 
 use std::io;
 use std::net::SocketAddr;
@@ -68,6 +69,13 @@ impl ForwarderSession {
                 .map(|completed| completed.output.clone())
                 .unwrap_or_default()
         }
+    }
+
+    pub fn pause_stderr_capture(&self, deadline: Instant) -> io::Result<StderrCapturePauseGuard> {
+        self.child
+            .as_ref()
+            .ok_or_else(|| io::Error::other("forwarder child is already complete"))?
+            .pause_stderr_capture(deadline)
     }
 
     pub fn diagnostic_snapshot(&self, max_lines: usize) -> String {
@@ -287,7 +295,7 @@ fn try_launch_forwarder_with_extra_args(
         .arg(
             config
                 .timeout_secs
-                .unwrap_or(crate::timing::TIMEOUT_SECS.as_secs())
+                .unwrap_or(DEFAULT_TEST_IDLE_TIMEOUT.as_secs())
                 .to_string(),
         )
         .arg("--on-timeout")
@@ -328,7 +336,7 @@ fn try_launch_forwarder_with_extra_args(
     }
     command.args(extra_args);
 
-    crate::user_policy::apply_root_user_args(&mut command);
+    apply_root_user_args(&mut command);
     let command_arguments = command
         .get_args()
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -342,17 +350,29 @@ fn try_launch_forwarder_with_extra_args(
     )
     .map_err(child_error)?;
     let mut cursor = child.output_cursor();
-    let mut stderr_cursor = child.stderr_cursor();
+    let startup_deadline = Instant::now() + HARNESS_EVENT_WAIT;
+    child
+        .wait_for_line(&mut cursor, startup_deadline, "runtime serving", |line| {
+            let (kind, value) = parse_diagnostic_line(line).ok().flatten()?;
+            (kind == DiagnosticKind::Runtime
+                && value["diagnostic_schema"] == 3
+                && value["event"] == "runtime-serving"
+                && value["expected_workers"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0))
+            .then_some(())
+        })
+        .map_err(|error| child_error_with_diagnostics(error, &diagnostic_label, &command_line))?;
     let listen_result = child.wait_for_line(
         &mut cursor,
-        Instant::now() + MAX_WAIT_SECS,
+        startup_deadline,
         "listening address",
         parse_listen_addr,
     );
     let listen_addr = match listen_result {
         Ok(address) => address,
         Err(error) => {
-            let termination_deadline = Instant::now() + crate::timing::CHILD_CLEANUP_WAIT;
+            let termination_deadline = Instant::now() + CHILD_CLEANUP_WAIT;
             let final_output = match child.terminate_and_reap(termination_deadline) {
                 Ok(completed) => completed.output,
                 Err(termination_error) => termination_error
@@ -378,15 +398,7 @@ fn try_launch_forwarder_with_extra_args(
         }
     };
 
-    if config.debug_logs.contains(&"handles") {
-        wait_for_worker_pair_ready(&mut child, &mut stderr_cursor).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("forwarding workers did not become ready: {error}"),
-            )
-        })?;
-    }
-
+    let stderr_cursor = child.stderr_cursor();
     Ok(ForwarderSession {
         child: Some(child),
         completed: None,
@@ -399,34 +411,6 @@ fn try_launch_forwarder_with_extra_args(
     })
 }
 
-fn wait_for_worker_pair_ready(
-    child: &mut ManagedChild,
-    cursor: &mut OutputCursor,
-) -> io::Result<()> {
-    let deadline = Instant::now() + MAX_WAIT_SECS;
-    let mut c2u_ready = false;
-    let mut u2c_ready = false;
-    while !(c2u_ready && u2c_ready) {
-        let direction = child
-            .wait_for_line(cursor, deadline, "worker readiness", |line| {
-                let (kind, value) = parse_diagnostic_line(line).ok().flatten()?;
-                (kind == DiagnosticKind::Runtime
-                    && value["diagnostic_schema"] == 3
-                    && value["event"] == "worker-ready"
-                    && value["worker_pair"] == 0)
-                    .then(|| value["direction"].as_str().map(str::to_owned))
-                    .flatten()
-            })
-            .map_err(child_error)?;
-        match direction.as_str() {
-            "c2u" => c2u_ready = true,
-            "u2c" => u2c_ready = true,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 fn child_error(error: ChildHarnessError) -> io::Error {
     let kind = match error {
         ChildHarnessError::DeadlineExpired { .. } | ChildHarnessError::CaptureIncomplete { .. } => {
@@ -435,6 +419,33 @@ fn child_error(error: ChildHarnessError) -> io::Error {
         _ => io::ErrorKind::Other,
     };
     io::Error::new(kind, error)
+}
+
+fn child_error_with_diagnostics(
+    error: ChildHarnessError,
+    label: &str,
+    command_line: &str,
+) -> io::Error {
+    let kind = match &error {
+        ChildHarnessError::DeadlineExpired { .. } | ChildHarnessError::CaptureIncomplete { .. } => {
+            io::ErrorKind::TimedOut
+        }
+        _ => io::ErrorKind::Other,
+    };
+    let diagnostics = error.output().map_or_else(String::new, |output| {
+        format!(
+            "\n{}",
+            render_session_diagnostics(
+                label,
+                command_line,
+                None,
+                &output.stdout_lossy(),
+                &output.stderr_lossy(),
+                80,
+            )
+        )
+    });
+    io::Error::new(kind, format!("{error}{diagnostics}"))
 }
 
 fn render_command(command: &Command) -> String {
@@ -481,7 +492,7 @@ fn render_session_diagnostics(
     )
 }
 
-fn last_stats_json(stdout: &str) -> Option<serde_json::Value> {
+pub(crate) fn last_stats_json(stdout: &str) -> Option<serde_json::Value> {
     stdout.lines().rev().find_map(|line| {
         let line = strip_log_prefix(line);
         (line.starts_with('{') && line.ends_with('}'))
@@ -513,4 +524,22 @@ fn render_output_tail(text: &str, max_lines: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::render_session_diagnostics;
+
+    #[test]
+    fn diagnostics_include_latest_stats_and_both_output_tails() {
+        let rendered = render_session_diagnostics(
+            "node-a",
+            "pkthere --here UDP:127.0.0.1:0",
+            None,
+            "boot\n[INFO] {\"locked\":true}\nlast stdout",
+            "first stderr\nlast stderr",
+            2,
+        );
+        assert!(rendered.contains("node-a"));
+        assert!(rendered.contains("{\"locked\":true}"));
+        assert!(rendered.contains("last stdout"));
+        assert!(rendered.contains("last stderr"));
+    }
+}

@@ -1,6 +1,7 @@
-use super::{
-    ReusePortAction, SocketPlatform, SupportedProtocol, icmp_platform_capabilities,
-    reuse_port_action_for,
+use super::SupportedProtocol;
+use crate::v1::{
+    IcmpSocketRealityKeyV1, ReusePortAction, SocketCreationPath, SocketPlatform,
+    icmp_socket_reality_record_v1, reuse_port_action_for,
 };
 use socket2::{Domain, Type};
 
@@ -15,7 +16,13 @@ pub struct SharedIcmpIdentityRealityKey {
 pub fn shared_icmp_identity_supported(key: SharedIcmpIdentityRealityKey) -> bool {
     matches!(key.family, Domain::IPV4 | Domain::IPV6)
         && key.socket_type == Type::DGRAM
-        && icmp_platform_capabilities(key.platform).shared_dgram_echo_id
+        && icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+            platform: key.platform,
+            family: key.family,
+            socket_type: key.socket_type,
+            creation_path: SocketCreationPath::Datagram,
+        })
+        .is_some_and(|evidence| evidence.shared_dgram_echo_id)
         && matches!(
             reuse_port_action_for(key.platform, true),
             ReusePortAction::Enable

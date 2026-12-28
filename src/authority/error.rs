@@ -1,9 +1,11 @@
+use super::AuthorityId;
 #[cfg(any(test, feature = "authority-audit"))]
 use super::OperationId;
-use super::{AuthorityId, WaitId};
+use crate::runtime_support::format_debug;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[doc = "pkthere-semantic-classification|authority-instance-identity"]
 pub(crate) struct AuthorityInstance {
     pub(crate) id: AuthorityId,
     pub(crate) flow: u64,
@@ -13,6 +15,7 @@ pub(crate) struct AuthorityInstance {
 }
 
 impl AuthorityInstance {
+    #[cfg(any(test, feature = "authority-audit"))]
     pub(crate) const fn singleton(id: AuthorityId) -> Self {
         Self {
             id,
@@ -27,6 +30,8 @@ impl AuthorityInstance {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AuthorityError {
     Poisoned(AuthorityId),
+    /// A nonblocking, uniquely claimed control-plane owner was already held.
+    ExclusiveOwnershipBusy(AuthorityId),
     #[cfg(any(test, feature = "authority-audit"))]
     AuditViolation,
     #[cfg(any(test, feature = "authority-audit"))]
@@ -50,18 +55,6 @@ pub(crate) enum AuthorityError {
     OperationAcquisitionConflict {
         operation: OperationId,
         requested: AuthorityId,
-    },
-    #[cfg(any(test, feature = "authority-audit"))]
-    MissingWaitContract {
-        wait: WaitId,
-    },
-    #[cfg(any(test, feature = "authority-audit"))]
-    MissingRetainedWaitAuthority {
-        wait: WaitId,
-        required: AuthorityId,
-    },
-    WaitGuardOwnershipLost {
-        wait: WaitId,
     },
 }
 
@@ -87,7 +80,7 @@ impl fmt::Display for AuthorityError {
                 held.id, held_at, requested.id, requested_at
             );
         }
-        crate::runtime_support::format_debug(self, formatter)
+        format_debug(self, formatter)
     }
 }
 

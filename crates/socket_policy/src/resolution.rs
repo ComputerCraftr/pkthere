@@ -1,14 +1,23 @@
-use crate::{
-    DisconnectBindShape, DisconnectRealityKey, IcmpChecksumMode, IcmpKernelIdPolicy,
-    IcmpSocketIdCapability, IcmpWildcardIdPolicy, InterfaceBindingKind, IpHeaderMode,
-    Ipv6DestinationScopeEvidence, ListenerLockLifecycle, ListenerWorkerSocketPolicy,
-    PeerSourceRequirement, ProtocolIdRequirement, ReceiveCaptureScope, ReceiveEvidencePolicy,
-    ReceiveSyscall, ResolvedDisconnectContract, ResolvedIcmpSocketPolicy, ResolvedReceiveEvidence,
-    ResolvedReceiveSyscall, ResolvedSocketPolicy, SocketCreationPath, SocketPlatform,
-    SocketReresolveMode, SocketRole, SocketSendPolicy, StartupPeerMode, TimeoutAction,
-    current_icmp_platform_capabilities, icmp_platform_capabilities, listener_lifecycle,
-    listener_worker_socket_policy, raw_icmp_creation_path, resolution_api,
-    resolve_peer_verification, socket_disconnect_evidence,
+use crate::creation::{
+    ListenerWorkerSocketPolicy, listener_worker_socket_policy, raw_icmp_creation_path,
+};
+use crate::disconnect::{
+    DisconnectBindShape, DisconnectRealityKey, InterfaceBindingKind, ResolvedDisconnectContract,
+    socket_disconnect_evidence,
+};
+use crate::listener_lifecycle;
+use crate::platform::{
+    IcmpSocketRealityKeyV1, IcmpSocketRealityRecordV1, SocketPlatform,
+    icmp_socket_reality_record_v1,
+};
+use crate::resolution_api;
+use crate::types::{
+    IcmpChecksumMode, IcmpKernelIdPolicy, IcmpSocketIdCapability, IcmpWildcardIdPolicy,
+    IpHeaderMode, Ipv6DestinationScopeEvidence, ListenerLockLifecycle, PeerSourceRequirement,
+    ProtocolIdRequirement, ReceiveCaptureScope, ReceiveEvidencePolicy, ReceiveOversizeMechanismV1,
+    ReceiveOversizePolicyV1, ReceiveSyscall, ResolvedIcmpSocketPolicy, ResolvedReceiveEvidence,
+    ResolvedReceiveSyscall, ResolvedSocketPolicy, SocketCreationPath, SocketReresolveMode,
+    SocketRole, SocketSendPolicy, StartupPeerMode, TimeoutAction, resolve_peer_verification,
 };
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::ReceiveHeaderMode;
@@ -144,7 +153,21 @@ pub(crate) fn resolve_socket_policy(request: SocketPolicyRequest) -> ResolvedSoc
         listener_worker_policy,
     } = request;
     let proto = protocol_intent.protocol();
-    let receive_header = resolve_receive_header_mode(proto, sock_type, family);
+    let semantic_platform = if creation_path == SocketCreationPath::WindowsProtocolZeroCapture {
+        SocketPlatform::Windows
+    } else {
+        SocketPlatform::current()
+    };
+    let icmp_reality = protocol_intent.icmp().and_then(|_| {
+        icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+            platform: semantic_platform,
+            family,
+            socket_type: sock_type,
+            creation_path,
+        })
+    });
+    let receive_header =
+        resolve_receive_header_mode_with_reality(proto, sock_type, family, icmp_reality);
     let peer_verification = resolve_peer_verification(proto, sock_type);
     let disconnect_key = DisconnectRealityKey {
         platform: SocketPlatform::current(),
@@ -172,7 +195,6 @@ pub(crate) fn resolve_socket_policy(request: SocketPolicyRequest) -> ResolvedSoc
             sock_type,
             timeout_act,
             debug_unconnected,
-            family,
             listener_worker_policy.unwrap_or_else(|| listener_worker_socket_policy(1, false)),
             disconnect,
         )),
@@ -184,12 +206,13 @@ pub(crate) fn resolve_socket_policy(request: SocketPolicyRequest) -> ResolvedSoc
             resolution_api::upstream_reuse_capability_from_contract(debug_unconnected, disconnect)
         }
     };
-    let icmp = protocol_intent
-        .icmp()
-        .map(|intent| resolve_icmp_socket_policy_with_intent(role, sock_type, intent));
-    let send_policy = resolve_socket_send_policy(proto, sock_type, family, creation_path);
+    let icmp = protocol_intent.icmp().map(|intent| {
+        resolve_icmp_socket_policy_with_reality(role, sock_type, intent, icmp_reality)
+    });
+    let send_policy = resolve_socket_send_policy(proto, family, creation_path, icmp_reality);
     let receive_evidence = resolve_receive_evidence_policy(role, proto, sock_type, receive_header);
     let receive_syscall = resolve_receive_syscall(role, proto);
+    let receive_oversize = resolve_receive_oversize_policy(family, receive_header);
     ResolvedSocketPolicy {
         creation_path,
         receive_capture_scope: if creation_path == SocketCreationPath::WindowsProtocolZeroCapture {
@@ -204,14 +227,35 @@ pub(crate) fn resolve_socket_policy(request: SocketPolicyRequest) -> ResolvedSoc
         icmp,
         send_policy,
         receive_header,
-        ipv4_receive_length: current_icmp_platform_capabilities().ipv4_receive_length,
+        ipv4_receive_length: icmp_reality.map_or(
+            pkthere_wire::packet_headers::Ipv4PacketLengthEncoding::NetworkTotal,
+            |evidence| evidence.ipv4_receive_length,
+        ),
         receive_evidence,
         receive_syscall,
+        receive_oversize,
         ipv6_destination_scope: if family == Domain::IPV6 {
             Ipv6DestinationScopeEvidence::ExactBoundEndpoint
         } else {
             Ipv6DestinationScopeEvidence::NotApplicable
         },
+    }
+}
+
+fn resolve_receive_oversize_policy(
+    family: Domain,
+    receive_header: ReceiveHeaderMode,
+) -> ReceiveOversizePolicyV1 {
+    let required_capture_bytes =
+        if family == Domain::IPV6 && receive_header == ReceiveHeaderMode::IpHeaderIncluded {
+            40usize + pkthere_wire::MAX_WIRE_PAYLOAD
+        } else {
+            pkthere_wire::MAX_WIRE_PAYLOAD
+        };
+    ReceiveOversizePolicyV1 {
+        mechanism: ReceiveOversizeMechanismV1::FullCaptureRequired,
+        maximum_datagram_bytes: required_capture_bytes,
+        required_capture_bytes,
     }
 }
 
@@ -296,11 +340,31 @@ pub(crate) fn resolve_receive_header_mode_for_platform(
     sock_type: Type,
     family: Domain,
 ) -> ReceiveHeaderMode {
+    let creation_path = inferred_socket_creation_path(proto, sock_type, family);
+    let reality =
+        (proto == SupportedProtocol::ICMP && sock_type == Type::DGRAM && family == Domain::IPV4)
+            .then_some(IcmpSocketRealityKeyV1 {
+                platform,
+                family,
+                socket_type: sock_type,
+                creation_path,
+            })
+            .and_then(icmp_socket_reality_record_v1);
+    resolve_receive_header_mode_with_reality(proto, sock_type, family, reality)
+}
+
+fn resolve_receive_header_mode_with_reality(
+    proto: SupportedProtocol,
+    sock_type: Type,
+    family: Domain,
+    reality: Option<IcmpSocketRealityRecordV1>,
+) -> ReceiveHeaderMode {
     match (proto, sock_type, family) {
         (SupportedProtocol::UDP, Type::DGRAM, _) => ReceiveHeaderMode::PayloadOnly,
-        (SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV4) => {
-            icmp_platform_capabilities(platform).icmp_v4_dgram_receive_header
-        }
+        (SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV4) => reality
+            .map_or(ReceiveHeaderMode::TransportHeaderOnly, |evidence| {
+                evidence.icmp_v4_dgram_receive_header
+            }),
         (SupportedProtocol::ICMP, Type::DGRAM, _) => ReceiveHeaderMode::TransportHeaderOnly,
         (SupportedProtocol::ICMP, Type::RAW, Domain::IPV4) => ReceiveHeaderMode::IpHeaderIncluded,
         (SupportedProtocol::ICMP, Type::RAW, Domain::IPV6) => {
@@ -312,17 +376,15 @@ pub(crate) fn resolve_receive_header_mode_for_platform(
 
 fn resolve_socket_send_policy(
     proto: SupportedProtocol,
-    sock_type: Type,
     family: Domain,
     creation_path: SocketCreationPath,
+    icmp_reality: Option<IcmpSocketRealityRecordV1>,
 ) -> SocketSendPolicy {
-    let platform = current_icmp_platform_capabilities();
     let icmp_checksum = if proto == SupportedProtocol::ICMP
         && (family == Domain::IPV6
-            || (sock_type == Type::DGRAM
-                && family == Domain::IPV4
-                && platform.kernel_computed_dgram_checksum))
-    {
+            || icmp_reality.is_some_and(|evidence| {
+                family == Domain::IPV4 && evidence.kernel_computed_dgram_checksum
+            })) {
         IcmpChecksumMode::KernelComputed
     } else {
         IcmpChecksumMode::ApplicationComputed
@@ -347,13 +409,33 @@ pub fn resolve_icmp_socket_policy_with_intent(
     socket_type: Type,
     intent: IcmpPolicyIntent,
 ) -> ResolvedIcmpSocketPolicy {
+    let creation_path = if socket_type == Type::DGRAM {
+        SocketCreationPath::Datagram
+    } else {
+        raw_icmp_creation_path(Domain::IPV4)
+    };
+    let reality = icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+        platform: SocketPlatform::current(),
+        family: Domain::IPV4,
+        socket_type,
+        creation_path,
+    });
+    resolve_icmp_socket_policy_with_reality(role, socket_type, intent, reality)
+}
+
+fn resolve_icmp_socket_policy_with_reality(
+    role: SocketRole,
+    socket_type: Type,
+    intent: IcmpPolicyIntent,
+    reality: Option<IcmpSocketRealityRecordV1>,
+) -> ResolvedIcmpSocketPolicy {
     let is_raw = socket_type == Type::RAW;
     let id_capability =
         if intent.disable_disjoint_ids || intent.allow_debug_kernel_echo_self_handshake {
             IcmpSocketIdCapability::FixedCollapsedId
         } else if is_raw {
             IcmpSocketIdCapability::DisjointIds
-        } else if current_icmp_platform_capabilities().kernel_assigned_dgram_ids {
+        } else if reality.is_some_and(|evidence| evidence.kernel_assigned_dgram_ids) {
             IcmpSocketIdCapability::KernelAssignedCollapsedId
         } else {
             IcmpSocketIdCapability::FixedCollapsedId
@@ -376,12 +458,14 @@ pub fn resolve_icmp_socket_policy_with_intent(
         IcmpSocketIdCapability::FixedCollapsedId => IcmpWildcardIdPolicy::GenerateFixedCollapsedId,
     };
     ResolvedIcmpSocketPolicy {
+        reality_evidence: reality.map(|evidence| evidence.evidence_id),
         role,
         socket_type,
         id_capability,
         kernel_id_policy,
         wildcard_id_policy,
-        fixed_ids_honored: is_raw || current_icmp_platform_capabilities().fixed_dgram_ids_honored,
+        fixed_ids_honored: is_raw
+            || reality.is_some_and(|evidence| evidence.fixed_dgram_ids_honored),
         raw_packet_admission: is_raw,
         allow_debug_kernel_echo_self_handshake: intent.allow_debug_kernel_echo_self_handshake,
     }

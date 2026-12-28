@@ -2,8 +2,8 @@ use crate::SupportedProtocol;
 use crate::packet_headers::{
     IpMalformedReason, IpUnsupportedReason, IpVersion, Ipv4PacketLengthEncoding,
     NetworkParseOutcome, ParsedNetworkHeader, ParsedNetworkLayer, ParsedPacketHeaders,
-    ParsedTransport, ReceiveHeaderMode, parse_icmp_v4_transport, parse_icmp_v6_transport,
-    parse_ipv4_icmp_packet, parse_ipv6_icmp_packet, select_receive_parser,
+    ParsedTransport, ReceiveHeaderMode, ReceiveParserKernel, parse_icmp_v4_transport,
+    parse_icmp_v6_transport, parse_ipv4_icmp_packet, parse_ipv6_icmp_packet, select_receive_parser,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -97,9 +97,7 @@ pub(super) fn ipv6_packet_with_extension(extension: u8, next: u8, extension_len:
     packet
 }
 
-pub(super) fn production_ip_parser(
-    version: IpVersion,
-) -> crate::packet_headers::ReceiveParserKernel {
+pub(super) fn production_ip_parser(version: IpVersion) -> ReceiveParserKernel {
     select_receive_parser(
         SupportedProtocol::ICMP,
         version,
@@ -514,6 +512,7 @@ fn production_ipv6_parser_accepts_one_supported_extension_with_exact_identity_an
 }
 
 #[test]
+#[doc = "pkthere-miri|Production IPv6 extension parser boundaries|pkthere-wire|--lib|-|packet_headers::kernels::kernels_tests::production_ipv6_parser_rejects_extension_chains_fragments_and_truncations"]
 fn production_ipv6_parser_rejects_extension_chains_fragments_and_truncations() {
     let kernel = production_ip_parser(IpVersion::V6);
     for extension in [0, 43, 60] {
@@ -684,7 +683,7 @@ fn network_stage_returns_authority_before_transport_parsing() {
     let mut packet = ip_packet(4, 8, 0x1234, 1, &[0xff]);
     packet[12..16].copy_from_slice(&[203, 0, 113, 99]);
     let network = kernel.parse_network(&packet);
-    let crate::packet_headers::NetworkParseOutcome::Valid(validated) = network else {
+    let NetworkParseOutcome::Valid(validated) = network else {
         panic!("valid IPv4 header must produce a validated network token");
     };
     assert_eq!(

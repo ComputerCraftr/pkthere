@@ -1,573 +1,464 @@
-use pkthere_test_support::test_paths as path_policy;
-use std::collections::BTreeMap;
+use crate::common::canonical_rust_index;
+use crate::common::canonical_rust_index::CanonicalRustIndex;
+use crate::common::policy::repository_root;
+use crate::common::rust_semantics::call_sites_with_owner;
+use crate::common::rust_semantics::enum_variant_names;
+use crate::common::rust_semantics::nested_items;
+use crate::common::rust_semantics::type_name;
+use pkthere_test_support::test_paths;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::common::rust_semantics::attrs_are_test_context;
+fn canonical_syntax<'index>(index: &'index CanonicalRustIndex, path: &Path) -> &'index syn::File {
+    index
+        .semantic()
+        .sources()
+        .iter()
+        .find(|source| source.absolute() == path)
+        .unwrap_or_else(|| panic!("{} is absent from the canonical Rust index", path.display()))
+        .syntax()
+}
 
-macro_rules! visit_non_test_containers {
-    () => {
-        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-            if !attrs_are_test_context(&item.attrs) {
-                syn::visit::visit_item_mod(self, item);
-            }
-        }
-
-        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-            if !attrs_are_test_context(&item.attrs) {
-                syn::visit::visit_item_impl(self, item);
-            }
-        }
+mod allocation_policy_support;
+mod authority_function_graph;
+mod authority_graph;
+mod authority_policy_support;
+mod boundary_policy_support;
+mod lifecycle_abandonment_policy;
+mod lifecycle_supervision_policy;
+pub(in crate::common::atomic_policy) mod lifecycle_surface {
+    pub(super) use crate::common::atomic_policy::lifecycle_surface_abandonment_classification::{
+        structurally_abandonment_sensitive_types, unclassified_sensitive_drop_owners,
+    };
+    pub(super) use crate::common::atomic_policy::lifecycle_surface_runtime_assertions::lazy_initialization_violations;
+    pub(super) use crate::common::atomic_policy::lifecycle_surface_supervised_threads::collect_supervised_thread_boundaries;
+    pub(super) use pkthere_repository_policy::lifecycle_policy::{
+        cross_thread_lane_packet_violations_in_sources, fixed_abandonment_drop_violations,
+        hot_path_cross_module_allocation_violations, hot_path_direct_allocation_violations,
+        packet_finality_surface_violation, production_drop_allocation_violations,
+        structurally_packet_finality_owners, transitive_implicit_drop_cascade_violations,
     };
 }
-
-mod authority_graph;
-mod authority_ownership;
-mod loom_contract_types;
-mod loom_ownership;
 #[cfg(test)]
-mod loom_ownership_tests;
-mod loom_syntax;
-mod operation_boundaries;
-mod ownership_typestate;
+mod lifecycle_surface_tests;
+mod loom_policy_support;
+pub(crate) mod semantic_ownership_index {
+    use crate::common::canonical_rust_index::index;
 
-use crate::common::source_layout_policy::production_rust_source_paths_under;
-pub use authority_graph::{
-    assert_shared_worker_flow_authorities_are_unique,
-    assert_stable_forwarding_requires_directional_permits,
-    assert_transaction_recovery_authorities_are_unique,
-};
+    pub(super) fn attrs_require_test(attrs: &[syn::Attribute]) -> bool {
+        pkthere_repository_policy::attributes_require_test(attrs)
+    }
 
-fn production_rust_sources(root: &Path) -> Vec<std::path::PathBuf> {
-    production_rust_source_paths_under(&[root.join("src")])
+    pub(super) fn semantic_classifications(item: &syn::Item) -> std::collections::BTreeSet<String> {
+        let attrs = match item {
+            syn::Item::Struct(item) => &item.attrs,
+            syn::Item::Enum(item) => &item.attrs,
+            syn::Item::Type(item) => &item.attrs,
+            _ => return std::collections::BTreeSet::new(),
+        };
+        pkthere_repository_policy::rust_semantics::semantic_classifications(attrs)
+    }
+
+    pub(super) fn assert_complete() {
+        let index = index();
+        let repository = index.repository();
+        pkthere_repository_policy::semantic_ownership::check_semantic_ownership(repository.rust())
+            .unwrap_or_else(|violations| {
+                panic!(
+                    "LIFECYCLE-API-SURFACE-001: semantic ownership violations:\n{}",
+                    violations.join("\n")
+                )
+            });
+    }
 }
-use operation_boundaries::assert_no_unaudited_operation_boundaries;
+use allocation_policy_support::assertions;
+use authority_policy_support::authority_identity;
+pub(crate) use boundary_policy_support::unsafe_surface;
+use boundary_policy_support::{
+    api_v1, output_sink, policy_sources, raw_reference_escape, retired_runtime_mechanisms,
+};
+use lifecycle_abandonment_policy::{
+    lifecycle_surface_abandonment_classification, lifecycle_surface_runtime_assertions,
+};
+use lifecycle_supervision_policy::lifecycle_surface_supervised_threads;
 
+pub use assertions::{
+    assert_abandonment_drops_publish_only_fixed_evidence,
+    assert_allocation_evidence_registry_is_exact,
+    assert_lifecycle_apis_are_consuming_and_causally_sealed,
+    assert_serving_hot_paths_do_not_allocate,
+};
+pub use authority_graph::assert_stable_forwarding_requires_directional_permits;
+
+use policy_sources::production_rust_sources;
 pub fn assert_synchronization_authority_catalog_is_complete() {
-    let root_path = crate::common::policy::repository_root();
+    let root_path = repository_root();
     let root = root_path.as_path();
-    for source in production_rust_sources(root) {
-        let syntax = crate::common::rust_semantics::parse_file(&source);
-        let mut fragmented =
-            crate::common::rust_semantics::function_names_with_prefix(&syntax, "refresh");
-        fragmented.extend(crate::common::rust_semantics::function_names_with_prefix(
-            &syntax,
-            "current_version",
-        ));
-        assert!(
-            fragmented.is_empty(),
-            "{}: detached refresh/version phase APIs are forbidden; use one resource-owning transaction: {fragmented:?}",
-            path_policy::render_repo_relative_path(root, &source),
-        );
-    }
-    let authority = [
-        "src/authority.rs",
-        "src/authority/catalog.rs",
-        "src/authority/catalog/atomics.rs",
-        "src/authority/catalog/blocking.rs",
-        "src/authority/catalog/lifecycles.rs",
-        "src/authority/catalog/operations.rs",
-        "src/authority/catalog/refcounts.rs",
-        "src/authority/catalog_validation.rs",
-        "src/authority/error.rs",
-        "src/authority/scopes.rs",
-        "src/authority/synchronization.rs",
-        "src/authority/tags.rs",
-        "src/authority/thread_owned.rs",
-        "src/authority/validation.rs",
-        "src/authority/worker_audit.rs",
-    ]
-    .into_iter()
-    .map(|path| crate::common::rust_semantics::parse_file(&root.join(path)))
-    .collect::<Vec<_>>();
-    for required in [
-        "AUTHORITY_RECORDS",
-        "BLOCKING_EDGES",
-        "COHOLD_RULES",
-        "WAIT_RECORDS",
-        "WAIT_PROTOCOL_RECORDS",
-        "PUBLICATION_RECORDS",
-        "OPERATION_RECORDS",
-        "SHARED_RMW_RECORDS",
-        "ATOMIC_PROTOCOL_RECORDS",
-        "LIFECYCLE_OWNERSHIP_RECORDS",
-        "BLOCKING_CONTRACTS",
-        "REFERENCE_COUNT_OWNERSHIP_RECORDS",
-        "validate_catalog",
-        "AuthorityInstance",
-        "AuthorityMutex",
-        "AuthorityCondvar",
-        "AuthorityAtomic",
-        "AuthorityOnceLock",
-        "AuthorityQueue",
-        "AuthorityChannelSender",
-        "AuthorityChannelReceiver",
-        "AuthorityScope",
-        "AuditedOperationScope",
-        "ThreadOwned",
-        "WorkerAuditRegistry",
-        "LifecycleOwnershipRecord",
-        "AtomicProtocolRecord",
-        "BlockingContract",
-        "WaitProtocolRecord",
-        "ReferenceCountOwnershipRecord",
-        "RECORDS",
-        "release_for_wait",
-        "reacquire_after_wait",
-    ] {
-        assert!(
-            authority
-                .iter()
-                .any(|syntax| crate::common::rust_semantics::defines(syntax, required)),
-            "synchronization catalog is missing {required}"
-        );
-    }
-    assert!(
-        authority.iter().all(|syntax| {
-            !crate::common::rust_semantics::references_ident(syntax, "RuntimeAuthorityLock")
-        }),
-        "legacy RuntimeAuthorityLock synchronization authority returned"
-    );
-    let main = crate::common::rust_semantics::parse_file(&root.join("src/main.rs"));
-    assert!(
-        crate::common::rust_semantics::calls(&main, &["authority", "validate_catalog"]),
-        "production startup must fail closed when the authority graph is incomplete"
+    let index = canonical_rust_index::index();
+    let repository = index.repository();
+    let operation_index = repository.rust();
+    api_v1::assert_v1_api_boundary_is_frozen(operation_index);
+    let startup_catalog_callers = production_rust_sources()
+        .into_iter()
+        .flat_map(|source| {
+            let syntax = canonical_syntax(&index, &source);
+            call_sites_with_owner(syntax, &BTreeSet::from(["validate_catalog"]))
+        })
+        .map(|(owner, _target, function)| (owner, function))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        startup_catalog_callers,
+        vec![("<free>".to_owned(), "main".to_owned())],
+        "production startup must be the unique authority-catalog validation owner"
     );
     assert_no_hidden_synchronization_generators(root);
-    assert_unsafe_runtime_surface_is_scoped(root);
-    assert_no_unaudited_operation_boundaries(root);
-    loom_ownership::assert_loom_cores_have_production_callers(root);
-    assert_no_authority_callback_escape_hatches(root);
-    assert_replacement_retirement_is_consuming(root);
-    assert_seq_cst_is_confined_to_the_exact_negative_control(root);
-}
-
-fn assert_seq_cst_is_confined_to_the_exact_negative_control(root: &Path) {
-    let allowed_path = root.join("src/authority/tests.rs");
-    let mut violations = Vec::new();
-    for path in crate::common::source_layout_policy::rust_source_paths_under(&[root.to_path_buf()])
-    {
-        let syntax = crate::common::rust_semantics::parse_file(&path);
-        for call in crate::common::rust_semantics::seq_cst_atomic_calls(&syntax) {
-            if path != allowed_path
-                || call.function != "non_main_worker_rejects_uncataloged_atomic_ordering"
-            {
-                violations.push(format!(
-                    "{}::{} uses {} with Ordering::SeqCst",
-                    path.display(),
-                    call.function,
-                    call.method
-                ));
-            }
-        }
-    }
+    retired_runtime_mechanisms::assert_absent(repository);
+    assert_unsafe_runtime_surface_is_scoped();
+    raw_reference_escape::assert_no_raw_reference_ownership_escape(operation_index);
+    let operation_violations =
+        pkthere_repository_policy::operation_boundary_violations(operation_index);
     assert!(
-        violations.is_empty(),
-        "SEQCST-DEPENDENCY-001: positive production/Loom protocols may not rely on cross-atomic sequential consistency:\n{}",
-        violations.join("\n")
+        operation_violations.is_empty(),
+        "production operations bypass audited boundaries:\n{}",
+        operation_violations.join("\n")
+    );
+    let sink_violations = output_sink::audit_output_sink_ownership(operation_index);
+    assert!(
+        sink_violations.is_empty(),
+        "post-startup output bypasses DiagnosticPrinterV1:\n{}",
+        sink_violations.join("\n")
     );
 }
 
-fn assert_unsafe_runtime_surface_is_scoped(root: &Path) {
-    use syn::visit::Visit;
+pub fn assert_production_unsafe_surface_inventory_is_exact() {
+    unsafe_surface::assert_inventory_is_complete();
+}
 
-    #[derive(Default)]
-    struct UnsafeSurface {
-        blocks: usize,
-        functions: usize,
-        implementations: usize,
-        unsafe_cells: usize,
-        non_null: usize,
-    }
+pub fn assert_generated_semantic_ownership_index_is_complete() {
+    semantic_ownership_index::assert_complete();
+}
 
-    fn attrs_are_exclusively_test_context(attrs: &[syn::Attribute]) -> bool {
-        attrs.iter().any(|attr| {
-            if !attr.path().is_ident("cfg") {
-                return attr.path().is_ident("test");
-            }
-            let tokens = quote::quote!(#attr).to_string();
-            tokens
-                .split(|character: char| !character.is_ascii_alphanumeric())
-                .any(|fragment| fragment == "test")
-                && !tokens.contains("feature")
+fn assert_unsafe_runtime_surface_is_scoped() {
+    let definitions = canonical_rust_index::index()
+        .semantic()
+        .sources()
+        .iter()
+        .filter(|source| source.is_production())
+        .filter_map(|source| {
+            let variants = enum_variant_names(source.syntax(), "TypeIdentity");
+            (!variants.is_empty()).then_some(variants)
         })
-    }
-
-    impl<'ast> Visit<'ast> for UnsafeSurface {
-        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-            if !attrs_are_exclusively_test_context(&module.attrs) {
-                syn::visit::visit_item_mod(self, module);
-            }
-        }
-
-        fn visit_expr_unsafe(&mut self, expression: &'ast syn::ExprUnsafe) {
-            self.blocks += 1;
-            syn::visit::visit_expr_unsafe(self, expression);
-        }
-
-        fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
-            if attrs_are_exclusively_test_context(&implementation.attrs) {
-                return;
-            }
-            self.implementations += usize::from(implementation.unsafety.is_some());
-            syn::visit::visit_item_impl(self, implementation);
-        }
-
-        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-            if attrs_are_exclusively_test_context(&function.attrs) {
-                return;
-            }
-            self.functions += usize::from(matches!(function.sig.safety, syn::Safety::Unsafe(_)));
-            syn::visit::visit_item_fn(self, function);
-        }
-
-        fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
-            if attrs_are_exclusively_test_context(&function.attrs) {
-                return;
-            }
-            self.functions += usize::from(matches!(function.sig.safety, syn::Safety::Unsafe(_)));
-            syn::visit::visit_impl_item_fn(self, function);
-        }
-
-        fn visit_path(&mut self, path: &'ast syn::Path) {
-            self.unsafe_cells += usize::from(
-                path.segments
-                    .iter()
-                    .any(|segment| segment.ident == "UnsafeCell"),
-            );
-            self.non_null += usize::from(
-                path.segments
-                    .iter()
-                    .any(|segment| segment.ident == "NonNull"),
-            );
-            syn::visit::visit_path(self, path);
-        }
-    }
-
-    let expected = BTreeMap::from([
-        ("src/allocation_test_support.rs".to_string(), (4, 4, 1, 0)),
-        ("src/runtime_support.rs".to_string(), (2, 0, 0, 0)),
-        ("src/net/socket/platform.rs".to_string(), (2, 0, 0, 0)),
-        (
-            "src/net/managed_socket/platform.rs".to_string(),
-            (4, 0, 0, 0),
-        ),
-        (
-            "src/net/managed_socket/receive.rs".to_string(),
-            (1, 0, 0, 0),
-        ),
-    ]);
-    let mut observed = BTreeMap::new();
-    for source in production_rust_sources(root) {
-        let relative = path_policy::render_repo_relative_path(root, &source);
-        let syntax = crate::common::rust_semantics::parse_file(&source);
-        let mut surface = UnsafeSurface::default();
-        surface.visit_file(&syntax);
-        assert_eq!(
-            surface.non_null, 0,
-            "{relative}: raw NonNull ownership is forbidden in production"
-        );
-        if surface.blocks != 0
-            || surface.functions != 0
-            || surface.implementations != 0
-            || surface.unsafe_cells != 0
-        {
-            observed.insert(
-                relative,
-                (
-                    surface.blocks,
-                    surface.functions,
-                    surface.implementations,
-                    surface.unsafe_cells,
-                ),
-            );
-        }
-    }
-    assert_eq!(
-        observed, expected,
-        "production unsafe code or UnsafeCell use changed without updating the reviewed safety inventory"
+        .collect::<Vec<_>>();
+    let [registered_types] = definitions.as_slice() else {
+        panic!("TypeIdentity must have exactly one compiler-visible production definition");
+    };
+    assert!(
+        !registered_types.is_empty(),
+        "TypeIdentity must not be empty"
     );
-}
 
-fn assert_replacement_retirement_is_consuming(root: &Path) {
-    for source in [
-        "src/net/sock_mgr/manager.rs",
-        "src/net/sock_mgr/manager_reresolve.rs",
-    ] {
-        let contents = crate::common::rust_semantics::parse_file(&root.join(source));
-        assert!(
-            crate::common::rust_semantics::references_ident(
-                &contents,
-                "RetiredTopologyReservation",
-            ) && crate::common::rust_semantics::calls(&contents, &["into_retired_for_replacement"],),
-            "{source}: manager replacement must separate irreversible retired ownership"
-        );
-    }
-}
+    let enum_owner_fixture = syn::parse_file(
+        "struct CoreV1 { value: std::cell::UnsafeCell<u8> }\n\
+         enum HandleV1 { Retained(std::ptr::NonNull<CoreV1>) }",
+    )
+    .expect("parse enum-held NonNull negative control");
+    assert_eq!(
+        pkthere_repository_policy::non_null_surface_facts(&enum_owner_fixture)
+            .owners
+            .into_iter()
+            .map(|fact| (fact.owner, fact.target))
+            .collect::<Vec<_>>(),
+        [("HandleV1".to_owned(), "CoreV1".to_owned())],
+        "NonNull ownership traversal must include enum variant fields"
+    );
+    let atomic_owner_fixture = syn::parse_file(
+        "struct AtomicOwnerV1 { state: std::sync::atomic::AtomicU8 }\n\
+         struct AtomicHandleV1 { retained: std::ptr::NonNull<AtomicOwnerV1> }\n\
+         impl crate::authority::ReviewedSynchronizationOwnerV1 for AtomicOwnerV1 {}",
+    )
+    .expect("parse atomic synchronization-owner negative control");
+    assert!(
+        pkthere_repository_policy::non_null_surface_facts(&atomic_owner_fixture)
+            .owners
+            .iter()
+            .any(|fact| fact.target == "AtomicOwnerV1" && fact.target_has_reviewed_storage),
+        "atomic-only retained owners require an exact reviewed-owner implementation"
+    );
 
-fn assert_no_authority_callback_escape_hatches(root: &Path) {
-    const FORBIDDEN_FUNCTIONS: &[&str] = &["wait_with_io_lease", "reserve_until_with_wake"];
-    const FORBIDDEN_CALLBACKS: &[&str] = &[
-        "capture_current",
-        "authority_is_current",
-        "make_payload",
-        "take_authenticated_work",
-    ];
-    for source in production_rust_sources(root) {
-        let relative = path_policy::render_repo_relative_path(root, &source);
-        let contents = crate::common::rust_semantics::parse_file(&source);
-        for forbidden in FORBIDDEN_FUNCTIONS {
+    for source in canonical_rust_index::index()
+        .semantic()
+        .sources()
+        .iter()
+        .filter(|source| source.is_production())
+    {
+        let relative = source.relative().to_string_lossy();
+        let syntax = source.syntax();
+        let facts = pkthere_repository_policy::non_null_surface_facts(syntax);
+        if facts.occurrences != 0 {
             assert!(
-                !crate::common::rust_semantics::defines(&contents, forbidden),
-                "{relative}: authority-bearing runtime work escaped through callback API {forbidden}"
+                !facts.owners.is_empty(),
+                "{relative}: NonNull is not attached to a compiler-visible resource owner"
             );
+            for fact in facts.owners {
+                let owner = fact.owner;
+                let target = fact.target;
+                assert!(
+                    registered_types.contains(&owner),
+                    "{relative}: NonNull owner {owner} is absent from TypeIdentity"
+                );
+                assert!(
+                    registered_types.contains(&target),
+                    "{relative}: NonNull target {target} is absent from TypeIdentity"
+                );
+                assert!(
+                    fact.target_defined,
+                    "{relative}: NonNull target {target} must be defined in the same sealed core"
+                );
+                assert!(
+                    fact.target_has_reviewed_storage,
+                    "{relative}: NonNull target {target} must own reviewed UnsafeCell or registered synchronization storage"
+                );
+            }
         }
-        assert!(
-            !crate::common::rust_semantics::callback_parameter_named(
-                &contents,
-                FORBIDDEN_CALLBACKS,
-            ),
-            "{relative}: authority-bearing runtime work escaped through a callback parameter"
-        );
     }
 }
 
 fn assert_no_hidden_synchronization_generators(root: &Path) {
-    use syn::visit::Visit;
+    assert_hidden_synchronization_sites(root);
+}
 
-    const RAW_SYNC_TYPES: &[&str] = &[
-        "Mutex",
-        "RwLock",
-        "Condvar",
-        "OnceLock",
-        "AtomicBool",
-        "AtomicI8",
-        "AtomicI16",
-        "AtomicI32",
-        "AtomicI64",
-        "AtomicIsize",
-        "AtomicPtr",
-        "AtomicU8",
-        "AtomicU16",
-        "AtomicU32",
-        "AtomicU64",
-        "AtomicUsize",
-        "ArrayQueue",
-        "SegQueue",
-        "Sender",
-        "Receiver",
-    ];
+fn is_blocking_synchronization_type(name: &str) -> bool {
+    matches!(
+        name,
+        "Mutex" | "RwLock" | "Condvar" | "WaitAuthorityWake" | "ArcSwap"
+    )
+}
 
-    #[derive(Default)]
-    struct GeneratorAudit {
-        aliases: Vec<String>,
-        macros: Vec<String>,
-        raw_sites: Vec<String>,
-        raw_imports: std::collections::BTreeSet<String>,
-    }
+#[test]
+fn synchronization_storage_scanner_distinguishes_borrowed_from_physical_fields() {
+    let borrowed = syn::parse_file(
+        "struct Borrowed<'a> { value: &'a crate::authority::AuthorityAtomic<Tag, AtomicU64> }",
+    )
+    .expect("parse borrowed synchronization fixture");
+    let borrowed_audit = pkthere_repository_policy::synchronization_generator_facts(
+        &borrowed,
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    assert!(
+        borrowed_audit.catalog_sites.is_empty(),
+        "a borrowed atomic is not a second physical synchronization owner"
+    );
 
-    fn synchronization_path(
-        path: &syn::Path,
-        imports: &std::collections::BTreeSet<String>,
-    ) -> bool {
-        let Some(last) = path.segments.last() else {
-            return false;
-        };
-        let name = last.ident.to_string();
-        if !RAW_SYNC_TYPES.contains(&name.as_str()) {
-            return false;
-        }
-        if path.segments.len() == 1 {
-            return imports.contains(&name);
-        }
-        matches!(
-            path.segments
-                .first()
-                .map(|segment| segment.ident.to_string())
-                .as_deref(),
-            Some("std" | "core" | "loom" | "crossbeam_channel" | "crossbeam_queue")
-        )
-    }
+    let borrowed_wrapper = syn::parse_file(
+        "struct Guard { lease: Lease<crate::authority::AuthorityAtomic<Tag, AtomicU64>> }",
+    )
+    .expect("parse borrowed synchronization wrapper fixture");
+    let borrowed_wrapper_audit = pkthere_repository_policy::synchronization_generator_facts(
+        &borrowed_wrapper,
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        ["Lease".to_owned()].into_iter().collect(),
+    );
+    assert!(
+        borrowed_wrapper_audit.catalog_sites.is_empty(),
+        "a reviewed borrowed wrapper must not transfer physical ownership from its backend argument"
+    );
 
-    fn collect_raw_imports(syntax: &syn::File) -> std::collections::BTreeSet<String> {
-        struct ImportCollector {
-            imports: std::collections::BTreeSet<String>,
-        }
+    let physical = syn::parse_file(
+        "struct Physical { value: crate::authority::AuthorityAtomic<Tag, AtomicU64> }",
+    )
+    .expect("parse physical synchronization fixture");
+    let physical_audit = pkthere_repository_policy::synchronization_generator_facts(
+        &physical,
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    assert_eq!(
+        physical_audit.catalog_sites.len(),
+        1,
+        "physical atomic storage must remain visible to the catalog scanner"
+    );
+}
 
-        fn collect_use_tree(tree: &syn::UseTree, imports: &mut std::collections::BTreeSet<String>) {
-            let mut pending = vec![(tree, Vec::<String>::new())];
-            while let Some((tree, mut prefix)) = pending.pop() {
-                match tree {
-                    syn::UseTree::Path(path) => {
-                        prefix.push(path.ident.to_string());
-                        pending.push((&path.tree, prefix));
+fn assert_hidden_synchronization_sites(root: &Path) {
+    let index = canonical_rust_index::index();
+    let sources = production_rust_sources();
+    let project_traits = sources
+        .iter()
+        .flat_map(|source| {
+            let syntax = canonical_syntax(&index, source);
+            nested_items(syntax)
+                .into_iter()
+                .filter_map(|item| match item {
+                    syn::Item::Trait(item) => Some(item.ident.to_string()),
+                    _ => None,
+                })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        project_traits.contains("ReviewedSynchronizationOwnerV1"),
+        "reviewed synchronization owners require the sealed marker trait"
+    );
+    assert!(
+        project_traits.contains("ReviewedSynchronizationBorrowV1"),
+        "borrowed synchronization views require the sealed marker trait"
+    );
+    let reviewed_owners = sources
+        .iter()
+        .flat_map(|source| {
+            let syntax = canonical_syntax(&index, source);
+            nested_items(syntax)
+                .into_iter()
+                .filter_map(|item| match item {
+                    syn::Item::Impl(item)
+                        if item
+                            .trait_
+                            .as_ref()
+                            .and_then(|(path, _)| path.segments.last())
+                            .is_some_and(|segment| {
+                                segment.ident == "ReviewedSynchronizationOwnerV1"
+                            }) =>
+                    {
+                        type_name(item.self_ty.as_ref())
                     }
-                    syn::UseTree::Name(name) => {
-                        prefix.push(name.ident.to_string());
-                        if prefix.len() > 1
-                            && matches!(
-                                prefix.first().map(String::as_str),
-                                Some(
-                                    "std"
-                                        | "core"
-                                        | "loom"
-                                        | "crossbeam_channel"
-                                        | "crossbeam_queue"
-                                )
-                            )
-                            && RAW_SYNC_TYPES.contains(&name.ident.to_string().as_str())
-                        {
-                            imports.insert(name.ident.to_string());
-                        }
+                    _ => None,
+                })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let borrowed_sync_views = sources
+        .iter()
+        .flat_map(|source| {
+            let syntax = canonical_syntax(&index, source);
+            nested_items(syntax)
+                .into_iter()
+                .filter_map(|item| match item {
+                    syn::Item::Impl(item)
+                        if item
+                            .trait_
+                            .as_ref()
+                            .and_then(|(path, _)| path.segments.last())
+                            .is_some_and(|segment| {
+                                segment.ident == "ReviewedSynchronizationBorrowV1"
+                            }) =>
+                    {
+                        type_name(item.self_ty.as_ref())
                     }
-                    syn::UseTree::Rename(rename) => {
-                        prefix.push(rename.ident.to_string());
-                        if prefix.len() > 1
-                            && matches!(
-                                prefix.first().map(String::as_str),
-                                Some(
-                                    "std"
-                                        | "core"
-                                        | "loom"
-                                        | "crossbeam_channel"
-                                        | "crossbeam_queue"
-                                )
-                            )
-                            && RAW_SYNC_TYPES.contains(&rename.ident.to_string().as_str())
-                        {
-                            imports.insert(rename.rename.to_string());
-                        }
-                    }
-                    syn::UseTree::Group(group) => {
-                        for item in &group.items {
-                            pending.push((item, prefix.clone()));
-                        }
-                    }
-                    syn::UseTree::Glob(_) => {}
-                }
-            }
-        }
-
-        impl<'ast> Visit<'ast> for ImportCollector {
-            fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-                collect_use_tree(&item.tree, &mut self.imports);
-            }
-        }
-
-        let mut collector = ImportCollector {
-            imports: std::collections::BTreeSet::new(),
-        };
-        collector.visit_file(syntax);
-        collector.imports
-    }
-
-    impl<'ast> Visit<'ast> for GeneratorAudit {
-        visit_non_test_containers!();
-
-        fn visit_item_type(&mut self, item: &syn::ItemType) {
-            let direct_raw_alias = match item.ty.as_ref() {
-                syn::Type::Path(path) => synchronization_path(&path.path, &self.raw_imports),
-                _ => false,
-            };
-            if direct_raw_alias {
-                self.aliases.push(item.ident.to_string());
-            }
-            syn::visit::visit_item_type(self, item);
-        }
-
-        fn visit_item_macro(&mut self, item: &syn::ItemMacro) {
-            if let Some(name) = item.ident.as_ref() {
-                let identifiers =
-                    crate::common::rust_semantics::token_identifiers(item.mac.tokens.clone());
-                let qualified = [
-                    "std",
-                    "core",
-                    "loom",
-                    "crossbeam_channel",
-                    "crossbeam_queue",
-                ]
-                .iter()
-                .any(|namespace| identifiers.contains(*namespace));
-                let imported = self.raw_imports.iter().any(|raw| identifiers.contains(raw));
-                if RAW_SYNC_TYPES.iter().any(|raw| identifiers.contains(*raw))
-                    && (qualified || imported)
+                    _ => None,
+                })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let atomic_catalog_owners = production_rust_sources()
+        .into_iter()
+        .flat_map(|source| {
+            pkthere_repository_policy::atomic_protocol_owner_names(canonical_syntax(
+                &index, &source,
+            ))
+        })
+        .collect::<BTreeSet<_>>();
+    assert!(
+        !atomic_catalog_owners.is_empty(),
+        "AtomicProtocolRecord owners must be compiler-visible protocol! declarations"
+    );
+    for source in sources {
+        let relative = test_paths::render_repo_relative_path(root, &source);
+        let syntax = canonical_syntax(&index, &source);
+        let mut atomic_aliases = nested_items(syntax)
+            .into_iter()
+            .filter_map(|item| {
+                let syn::Item::Type(alias) = item else {
+                    return None;
+                };
+                matches!(
+                    crate::common::rust_semantics::type_name(alias.ty.as_ref()).as_deref(),
+                    Some("AuthorityAtomic" | "CounterAtomic")
+                )
+                .then(|| alias.ident.to_string())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut catalog_bound_atomic_aliases = nested_items(syntax)
+            .into_iter()
+            .filter_map(|item| {
+                let syn::Item::Type(alias) = item else {
+                    return None;
+                };
+                let contains_catalog_owner = type_name(alias.ty.as_ref())
+                    .is_some_and(|name| atomic_catalog_owners.contains(&name));
+                contains_catalog_owner.then(|| alias.ident.to_string())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        loop {
+            let mut changed = false;
+            for item in nested_items(syntax) {
+                let syn::Item::Type(alias) = item else {
+                    continue;
+                };
+                let name = alias.ident.to_string();
+                let top_level = type_name(alias.ty.as_ref());
+                if !atomic_aliases.contains(&name)
+                    && top_level
+                        .as_ref()
+                        .is_some_and(|dependency| atomic_aliases.contains(dependency))
                 {
-                    self.macros.push(name.to_string());
+                    changed |= atomic_aliases.insert(name.clone());
+                }
+                if !catalog_bound_atomic_aliases.contains(&name)
+                    && top_level
+                        .as_ref()
+                        .is_some_and(|dependency| catalog_bound_atomic_aliases.contains(dependency))
+                {
+                    changed |= catalog_bound_atomic_aliases.insert(name);
                 }
             }
-            syn::visit::visit_item_macro(self, item);
-        }
-
-        fn visit_item_fn(&mut self, item: &syn::ItemFn) {
-            if attrs_are_test_context(&item.attrs) {
-                return;
+            if !changed {
+                break;
             }
-            syn::visit::visit_item_fn(self, item);
         }
-
-        fn visit_impl_item_fn(&mut self, item: &syn::ImplItemFn) {
-            if attrs_are_test_context(&item.attrs) {
-                return;
-            }
-            syn::visit::visit_impl_item_fn(self, item);
-        }
-
-        fn visit_field(&mut self, field: &syn::Field) {
-            if attrs_are_test_context(&field.attrs) {
-                return;
-            }
-            syn::visit::visit_field(self, field);
-        }
-
-        fn visit_type_path(&mut self, item: &syn::TypePath) {
-            let Some(last) = item.path.segments.last() else {
-                return;
-            };
-            let name = last.ident.to_string();
-            if matches!(
-                name.as_str(),
-                "AuthorityMutex"
-                    | "AuthorityCondvar"
-                    | "AuthorityAtomic"
-                    | "AuthorityOnceLock"
-                    | "CounterAtomic"
-                    | "AuthorityQueue"
-                    | "AuthorityChannelSender"
-                    | "AuthorityChannelReceiver"
-                    | "ThreadOwned"
-            ) {
-                return;
-            }
-            if synchronization_path(&item.path, &self.raw_imports) {
-                self.raw_sites.push(quote::quote!(#item).to_string());
-            }
-            syn::visit::visit_type_path(self, item);
-        }
-
-        fn visit_expr_call(&mut self, item: &syn::ExprCall) {
-            if let syn::Expr::Path(path) = item.func.as_ref()
-                && synchronization_path(&path.path, &self.raw_imports)
-            {
-                self.raw_sites.push(quote::quote!(#item.func).to_string());
-            }
-            syn::visit::visit_expr_call(self, item);
-        }
-    }
-
-    for source in production_rust_sources(root) {
-        let relative = path_policy::render_repo_relative_path(root, &source);
-        if relative == "src/authority.rs"
-            || relative == "src/atomic_core.rs"
-            || relative.starts_with("src/authority/")
-            || relative.starts_with("src/atomic_core/")
-        {
-            continue;
-        }
-        let syntax = crate::common::rust_semantics::parse_file(&source);
-        let mut audit = GeneratorAudit {
-            raw_imports: collect_raw_imports(&syntax),
-            ..GeneratorAudit::default()
-        };
-        audit.visit_file(&syntax);
+        let mut audit = pkthere_repository_policy::synchronization_generator_facts(
+            syntax,
+            project_traits.clone(),
+            atomic_catalog_owners.clone(),
+            atomic_aliases,
+            catalog_bound_atomic_aliases,
+            borrowed_sync_views.clone(),
+        );
+        let uncataloged_raw_atomics = audit
+            .raw_sites
+            .iter()
+            .filter(|(_, site)| site.contains("Atomic"))
+            .filter(|(owner, _)| {
+                !owner.as_ref().is_some_and(|owner| {
+                    atomic_catalog_owners.contains(owner)
+                        || owner.starts_with("@reviewed-backend:")
+                        || owner == "AuthorityAtomic"
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            uncataloged_raw_atomics.is_empty(),
+            "{relative}: raw atomic storage is absent from the generated AtomicProtocolRecord owner inventory: {uncataloged_raw_atomics:?}"
+        );
+        audit.raw_sites.retain(|(owner, _)| {
+            !owner.as_ref().is_some_and(|owner| {
+                reviewed_owners.contains(owner) || owner.starts_with("@reviewed-backend:")
+            })
+        });
+        audit.catalog_sites.retain(|(owner, _)| {
+            !owner.as_ref().is_some_and(|owner| {
+                atomic_catalog_owners.contains(owner)
+                    || owner.starts_with("@reviewed-backend:")
+                    || reviewed_owners.contains(owner)
+            })
+        });
         assert!(
             audit.aliases.is_empty(),
             "{relative}: raw synchronization is hidden behind type aliases {:?}",
@@ -580,8 +471,13 @@ fn assert_no_hidden_synchronization_generators(root: &Path) {
         );
         assert!(
             audit.raw_sites.is_empty(),
-            "{relative}: direct production synchronization bypasses the sealed authority wrappers: {:?}",
+            "{relative}: direct production synchronization is not owned by a compiler-visible ReviewedSynchronizationOwnerV1 implementation: {:?}",
             audit.raw_sites
+        );
+        assert!(
+            audit.catalog_sites.is_empty(),
+            "{relative}: AuthorityAtomic/CounterAtomic storage is absent from the generated AtomicProtocolRecord owner inventory: {:?}",
+            audit.catalog_sites
         );
     }
 }

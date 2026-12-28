@@ -23,10 +23,10 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
     match kind {
         IcmpTunnelFrameKind::Cadence => {
             if source_id == 0 {
-                return Err(invalid_input("ICMP cadence shim requires source ID"));
+                return Err(invalid_input());
             }
             if reply_id.is_some() || payload_len != 0 {
-                return Err(invalid_input("ICMP cadence frame cannot carry shim data"));
+                return Err(invalid_input());
             }
             if source_id == echo_header_id {
                 scratch[0] = SHIM_IS_CADENCE | SHIM_SOURCE_ID_EQUALS_HEADER;
@@ -41,12 +41,10 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
         }
         IcmpTunnelFrameKind::UserPayload => {
             if source_id == 0 {
-                return Err(invalid_input("ICMP user-data shim requires source ID"));
+                return Err(invalid_input());
             }
             if reply_id.is_some() {
-                return Err(invalid_input(
-                    "ICMP user-data shim cannot carry reply-ID negotiation",
-                ));
+                return Err(invalid_input());
             }
             if source_id == echo_header_id {
                 scratch[0] = SHIM_IS_DATA | SHIM_SOURCE_ID_EQUALS_HEADER;
@@ -62,19 +60,13 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
         #[cfg(test)]
         IcmpTunnelFrameKind::SessionControl => {
             if payload_len != 0 {
-                return Err(invalid_input(
-                    "ICMP session-control shim cannot carry payload",
-                ));
+                return Err(invalid_input());
             }
             let Some(negotiation) = reply_id else {
-                return Err(invalid_input(
-                    "ICMP session-control shim requires reply endpoint ID",
-                ));
+                return Err(invalid_input());
             };
             if negotiation.instance() != session_id {
-                return Err(invalid_input(
-                    "ICMP control session ID does not match negotiation",
-                ));
+                return Err(invalid_input());
             }
             let control = if negotiation.is_negotiate() {
                 IcmpTunnelControl::Negotiate(negotiation)
@@ -86,14 +78,10 @@ pub(crate) fn encode_icmp_tunnel_prefix_with_source(
         #[cfg(test)]
         IcmpTunnelFrameKind::ResetRequired(reset) => {
             if payload_len != 0 || reply_id.is_some() {
-                return Err(invalid_input(
-                    "ICMP reset-required control requires source identity and no payload",
-                ));
+                return Err(invalid_input());
             }
             if reset.rejected_session() != session_id {
-                return Err(invalid_input(
-                    "ICMP reset-required session does not match rejected session",
-                ));
+                return Err(invalid_input());
             }
             encode_icmp_control_prefix_with_source(
                 IcmpTunnelControl::ResetRequired(reset),
@@ -112,12 +100,12 @@ pub(crate) fn encode_icmp_control_prefix_with_source(
     scratch: &mut [u8; ICMP_TUNNEL_SHIM_MAX_LEN],
 ) -> io::Result<&[u8]> {
     if source_id == 0 {
-        return Err(invalid_input("ICMP control requires a nonzero source ID"));
+        return Err(invalid_input());
     }
     let opcode = control_opcode(control);
     let body_len = icmp_control_body_len(opcode);
     if body_len == 0 {
-        return Err(invalid_input("ICMP control opcode has no encoded body"));
+        return Err(invalid_input());
     }
     let source_len = if source_id == echo_header_id {
         scratch[0] = SHIM_SOURCE_ID_EQUALS_HEADER;
@@ -144,14 +132,14 @@ pub(super) const fn control_opcode(control: IcmpTunnelControl) -> u8 {
     }
 }
 
-pub(super) fn invalid_input(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+pub(super) fn invalid_input() -> io::Error {
+    io::ErrorKind::InvalidInput.into()
 }
 
 pub(super) fn write_control_body(control: IcmpTunnelControl, body: &mut [u8]) -> io::Result<()> {
     let opcode = control_opcode(control);
     if body.len() != icmp_control_body_len(opcode) {
-        return Err(invalid_input("ICMP control body length mismatch"));
+        return Err(invalid_input());
     }
     body[0] = ICMP_TUNNEL_CONTROL_VERSION;
     body[1] = opcode;
@@ -181,7 +169,7 @@ pub(super) fn write_control_body(control: IcmpTunnelControl, body: &mut [u8]) ->
 
 fn write_session_key(session_key: SessionKey, body: &mut [u8]) -> io::Result<()> {
     if body.len() != ICMP_TUNNEL_SESSION_KEY_LEN {
-        return Err(invalid_input("ICMP session-key body length mismatch"));
+        return Err(invalid_input());
     }
     body[..ICMP_TUNNEL_POOL_GENERATION_LEN]
         .copy_from_slice(&session_key.pool_generation().to_be_bytes());
@@ -195,7 +183,7 @@ fn write_session_key(session_key: SessionKey, body: &mut [u8]) -> io::Result<()>
 
 fn write_reset_required_body(reset: ResetRequired, body: &mut [u8]) -> io::Result<()> {
     if body.len() != ICMP_TUNNEL_RESET_REQUIRED_BODY_LEN {
-        return Err(invalid_input("ICMP reset-required body length mismatch"));
+        return Err(invalid_input());
     }
     body[2] = reset.rejected_kind() as u8;
     body[3..11].copy_from_slice(&reset.rejected_session().get().to_be_bytes());
@@ -212,7 +200,7 @@ fn write_reset_required_body(reset: ResetRequired, body: &mut [u8]) -> io::Resul
 
 fn write_challenge_body(challenge: ChallengeControl, body: &mut [u8]) -> io::Result<()> {
     if body.len() != ICMP_TUNNEL_CHALLENGE_BODY_LEN {
-        return Err(invalid_input("ICMP challenge body length mismatch"));
+        return Err(invalid_input());
     }
     body[2..4].copy_from_slice(&challenge.reply_id().to_be_bytes());
     body[4..12].copy_from_slice(&challenge.challenge().get().to_be_bytes());
@@ -231,7 +219,7 @@ fn write_challenge_body(challenge: ChallengeControl, body: &mut [u8]) -> io::Res
 
 fn write_rejected_key(rejected: RejectedFrameEvidence, body: &mut [u8]) -> io::Result<()> {
     if body.len() != ICMP_TUNNEL_SESSION_KEY_LEN {
-        return Err(invalid_input("ICMP rejected-key body length mismatch"));
+        return Err(invalid_input());
     }
     match rejected {
         RejectedFrameEvidence::Data { session, .. } => {

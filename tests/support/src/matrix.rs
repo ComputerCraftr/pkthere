@@ -4,7 +4,9 @@ use crate::network::{
 };
 use pkthere_wire::SupportedProtocol;
 use socket2::Domain;
+use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::time::Instant;
 
 pub const PRODUCTION_CONNECTION_SCENARIOS: [MatrixConnectionScenario; 1] =
     [MatrixConnectionScenario::ProductionPolicy];
@@ -73,29 +75,61 @@ pub fn run_matrix_cases(
     }
 }
 
-pub fn bind_client_or_skip(family: Domain) -> Option<UdpSocket> {
-    match bind_udp_client(family) {
-        Ok(sock) => Some(sock),
-        Err(e) => panic!("{family:?} loopback is required by the test matrix: {e}"),
+pub fn bind_required_client(family: Domain) -> UdpSocket {
+    bind_udp_client(family).unwrap_or_else(|error| {
+        panic!("{family:?} loopback is required by the test matrix: {error}")
+    })
+}
+
+pub fn spawn_required_echo(family: Domain) -> (SocketAddr, UdpEchoServer) {
+    let server = spawn_udp_echo_server(family).unwrap_or_else(|error| {
+        panic!("{family:?} echo server is required by the test matrix: {error}")
+    });
+    (server.address(), server)
+}
+
+#[must_use = "the echo owner must remain alive while its endpoint is in use"]
+pub struct UpstreamEchoV1 {
+    pub argument: String,
+    pub address: SocketAddr,
+    server: Option<UdpEchoServer>,
+}
+
+impl UpstreamEchoV1 {
+    pub fn udp(argument: String, address: SocketAddr, server: UdpEchoServer) -> Self {
+        Self {
+            argument,
+            address,
+            server: Some(server),
+        }
+    }
+
+    fn icmp(argument: String, address: SocketAddr) -> Self {
+        Self {
+            argument,
+            address,
+            server: None,
+        }
+    }
+
+    pub fn is_kernel_echo(&self) -> bool {
+        self.server.is_none()
+    }
+
+    pub fn shutdown(self, deadline: Instant) -> io::Result<()> {
+        match self.server {
+            Some(server) => server.shutdown(deadline),
+            None => Ok(()),
+        }
     }
 }
 
-pub fn spawn_echo_or_skip(family: Domain) -> Option<(SocketAddr, UdpEchoServer)> {
-    match spawn_udp_echo_server(family) {
-        Ok(server) => Some((server.address(), server)),
-        Err(e) => panic!("{family:?} echo server is required by the test matrix: {e}"),
-    }
-}
-
-pub fn spawn_upstream_echo_or_skip(
-    family: Domain,
-    proto: &str,
-) -> Option<(String, SocketAddr, Option<UdpEchoServer>)> {
+pub fn spawn_required_upstream_echo(family: Domain, proto: &str) -> UpstreamEchoV1 {
     if proto.eq_ignore_ascii_case("icmp") {
         let addr = localhost_addr(family, 0);
-        Some((default_test_icmp_upstream_arg(addr.ip()), addr, None))
+        UpstreamEchoV1::icmp(default_test_icmp_upstream_arg(addr.ip()), addr)
     } else {
-        spawn_echo_or_skip(family)
-            .map(|(addr, server)| (format!("{proto}:{addr}"), addr, Some(server)))
+        let (addr, server) = spawn_required_echo(family);
+        UpstreamEchoV1::udp(format!("{proto}:{addr}"), addr, server)
     }
 }

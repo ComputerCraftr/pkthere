@@ -1,0 +1,972 @@
+use super::{AllocationBindings, AllocationMeasurement, MeasuredScope};
+use crate::function_logic::{
+    CallReference, FunctionRecord, MAX_RESOLVED_CALL_DEPTH, qualified_function_name,
+};
+use crate::rust_semantics::collect_pattern_identifiers;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod control;
+
+#[derive(Clone, Default)]
+enum Value {
+    #[default]
+    Unknown,
+    Owner(String),
+    EnumVariant {
+        owner: String,
+        variant: String,
+    },
+    Borrowed {
+        owner: String,
+        mutable: bool,
+    },
+    Tuple(Vec<Value>),
+    Array(Vec<Value>),
+    CheckedPayload(Box<Value>),
+    Spawned(Box<Closure>),
+    Boolean(bool),
+    Integer(u128),
+    Count(usize),
+    Closure(Box<Closure>),
+}
+
+#[derive(Clone)]
+struct Closure {
+    function: String,
+    body: syn::Expr,
+    environment: Environment,
+}
+
+#[derive(Clone, Default)]
+struct Environment {
+    values: BTreeMap<String, Value>,
+    stopped: bool,
+}
+
+impl Environment {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn get(&self, name: &str) -> Option<&Value> {
+        self.values.get(name)
+    }
+    fn insert(&mut self, name: String, value: Value) {
+        self.values.insert(name, value);
+    }
+}
+
+pub(super) struct Execution<'a, 'index> {
+    bindings: &'a AllocationBindings<'index>,
+    measurement: AllocationMeasurement,
+    active: BTreeSet<String>,
+    measured_scopes: Vec<usize>,
+    halted: bool,
+}
+
+impl<'a, 'index> Execution<'a, 'index> {
+    pub(super) fn new(bindings: &'a AllocationBindings<'index>) -> Self {
+        Self {
+            bindings,
+            measurement: AllocationMeasurement::default(),
+            active: BTreeSet::new(),
+            measured_scopes: Vec::new(),
+            halted: false,
+        }
+    }
+
+    pub(super) fn measure(mut self, function: &FunctionRecord) -> AllocationMeasurement {
+        self.invoke(function, Vec::new(), false);
+        self.measurement
+    }
+
+    fn invoke(
+        &mut self,
+        function: &FunctionRecord,
+        arguments: Vec<Value>,
+        measured: bool,
+    ) -> Value {
+        let identity = qualified_function_name(function);
+        if self.active.len() >= MAX_RESOLVED_CALL_DEPTH || !self.active.insert(identity.clone()) {
+            return Value::Unknown;
+        }
+        if measured {
+            for scope in &self.measured_scopes {
+                self.measurement.scopes[*scope]
+                    .invoked
+                    .insert(identity.clone());
+            }
+        }
+        let mut environment = Environment::new();
+        for (position, input) in function.signature.inputs.iter().enumerate() {
+            match input {
+                syn::FnArg::Receiver(_) => {
+                    environment.insert(
+                        "self".into(),
+                        arguments.get(position).cloned().unwrap_or_default(),
+                    );
+                }
+                syn::FnArg::Typed(argument) => {
+                    if let syn::Pat::Ident(name) = argument.pat.as_ref() {
+                        let value = arguments
+                            .get(position)
+                            .cloned()
+                            .unwrap_or_else(|| self.type_value(function, &argument.ty));
+                        environment.insert(name.ident.to_string(), value);
+                    }
+                }
+            }
+        }
+        let result = self.block(function, &function.syntax, &mut environment, measured);
+        self.active.remove(&identity);
+        match &function.signature.output {
+            syn::ReturnType::Type(_, output) => {
+                merge_result(self.type_value(function, output), result)
+            }
+            syn::ReturnType::Default => Value::Unknown,
+        }
+    }
+
+    fn type_value(&self, function: &FunctionRecord, ty: &syn::Type) -> Value {
+        match ty {
+            syn::Type::Tuple(tuple) => Value::Tuple(
+                tuple
+                    .elems
+                    .iter()
+                    .map(|ty| self.type_value(function, ty))
+                    .collect(),
+            ),
+            syn::Type::Reference(reference) => match self.type_value(function, &reference.elem) {
+                Value::Owner(owner) => Value::Borrowed {
+                    owner,
+                    mutable: reference.mutability.is_some(),
+                },
+                _ => Value::Unknown,
+            },
+            syn::Type::Path(path) if path.qself.is_none() => self.path_type(function, &path.path),
+            syn::Type::Paren(ty) => self.type_value(function, &ty.elem),
+            syn::Type::Group(ty) => self.type_value(function, &ty.elem),
+            _ => Value::Unknown,
+        }
+    }
+
+    fn nominal_value(&self, function: &FunctionRecord, path: &syn::Path) -> Value {
+        let parts = path_parts(path);
+        if parts
+            .first()
+            .is_some_and(|first| function.qualifier_bindings.contains(first))
+        {
+            return Value::Unknown;
+        }
+        self.bindings
+            .nominal(function, &parts)
+            .map_or(Value::Unknown, Value::Owner)
+    }
+
+    fn path_type(&self, function: &FunctionRecord, path: &syn::Path) -> Value {
+        if let Some(standard) = self.bindings.standard_path(function, path) {
+            let standard = standard.iter().map(String::as_str).collect::<Vec<_>>();
+            if matches!(
+                standard.as_slice(),
+                ["std" | "core", "result", "Result"] | ["std" | "core", "option", "Option"]
+            ) && let Some(segment) = path.segments.last()
+                && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
+                && let Some(syn::GenericArgument::Type(payload)) = arguments.args.first()
+            {
+                return Value::CheckedPayload(Box::new(self.type_value(function, payload)));
+            }
+        }
+        self.nominal_value(function, path)
+    }
+
+    fn lexical_nominal(
+        &self,
+        function: &FunctionRecord,
+        path: &syn::Path,
+        environment: &Environment,
+    ) -> Value {
+        if path
+            .segments
+            .first()
+            .is_some_and(|segment| environment.get(&segment.ident.to_string()).is_some())
+        {
+            return Value::Unknown;
+        }
+        self.path_type(function, path)
+    }
+
+    fn enum_variant_value(&self, function: &FunctionRecord, path: &syn::Path) -> Option<Value> {
+        if path.segments.len() < 2 {
+            return None;
+        }
+        let parts = path_parts(path);
+        let variant = parts.last()?.clone();
+        let owner = self.bindings.nominal(function, &parts[..parts.len() - 1])?;
+        self.bindings
+            .input
+            .enum_variants
+            .get(&owner)
+            .is_some_and(|variants| variants.contains(&variant))
+            .then_some(Value::EnumVariant { owner, variant })
+    }
+
+    fn local_type(
+        &self,
+        function: &FunctionRecord,
+        ty: &syn::Type,
+        environment: &Environment,
+    ) -> Value {
+        match ty {
+            syn::Type::Tuple(tuple) => Value::Tuple(
+                tuple
+                    .elems
+                    .iter()
+                    .map(|ty| self.local_type(function, ty, environment))
+                    .collect(),
+            ),
+            syn::Type::Reference(reference) => {
+                match self.local_type(function, &reference.elem, environment) {
+                    Value::Owner(owner) => Value::Borrowed {
+                        owner,
+                        mutable: reference.mutability.is_some(),
+                    },
+                    _ => Value::Unknown,
+                }
+            }
+            syn::Type::Path(path) if path.qself.is_none() => {
+                self.lexical_nominal(function, &path.path, environment)
+            }
+            syn::Type::Paren(ty) => self.local_type(function, &ty.elem, environment),
+            syn::Type::Group(ty) => self.local_type(function, &ty.elem, environment),
+            _ => Value::Unknown,
+        }
+    }
+
+    fn block(
+        &mut self,
+        function: &FunctionRecord,
+        block: &syn::Block,
+        environment: &mut Environment,
+        measured: bool,
+    ) -> Value {
+        let mut result = Value::Unknown;
+        // Local imports change lexical resolution. Until they are resolved by
+        // the shared index, no operation in this scope can receive credit.
+        if block
+            .stmts
+            .iter()
+            .any(|statement| matches!(statement, syn::Stmt::Item(syn::Item::Use(_))))
+        {
+            return result;
+        }
+        for statement in &block.stmts {
+            if let syn::Stmt::Item(item) = statement {
+                let name = match item {
+                    syn::Item::Fn(item) => Some(&item.sig.ident),
+                    syn::Item::Const(item) => Some(&item.ident),
+                    syn::Item::Static(item) => Some(&item.ident),
+                    syn::Item::Struct(item) => Some(&item.ident),
+                    syn::Item::Enum(item) => Some(&item.ident),
+                    syn::Item::Type(item) => Some(&item.ident),
+                    syn::Item::Mod(item) => Some(&item.ident),
+                    syn::Item::Macro(item) => item.ident.as_ref(),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    environment.insert(name.to_string(), Value::Unknown);
+                }
+            }
+        }
+        for statement in &block.stmts {
+            if environment.stopped || self.halted {
+                break;
+            }
+            match statement {
+                syn::Stmt::Local(local) => {
+                    let mut value = local
+                        .init
+                        .as_ref()
+                        .map(|init| self.expression(function, &init.expr, environment, measured))
+                        .unwrap_or_default();
+                    if matches!(value, Value::Unknown)
+                        && let syn::Pat::Type(typed) = &local.pat
+                    {
+                        value = self.local_type(function, &typed.ty, environment);
+                    }
+                    bind_pattern(&local.pat, value, environment);
+                    result = Value::Unknown;
+                }
+                syn::Stmt::Expr(expression, semicolon) => {
+                    result = self.expression(function, expression, environment, measured);
+                    if semicolon.is_some() && !environment.stopped {
+                        result = Value::Unknown;
+                    }
+                    if matches!(
+                        expression,
+                        syn::Expr::Return(_) | syn::Expr::Break(_) | syn::Expr::Continue(_)
+                    ) {
+                        break;
+                    }
+                }
+                // Declaring nested functions or arbitrary macros does not
+                // prove invocation. Unsupported expansion remains no-credit.
+                syn::Stmt::Macro(statement) => {
+                    self.macro_expression(function, &statement.mac, environment, measured);
+                    result = Value::Unknown;
+                }
+                syn::Stmt::Item(_) => {
+                    result = Value::Unknown;
+                }
+            }
+        }
+        result
+    }
+
+    fn scoped_block(
+        &mut self,
+        function: &FunctionRecord,
+        block: &syn::Block,
+        environment: &mut Environment,
+        measured: bool,
+    ) -> Value {
+        let mut nested = environment.clone();
+        let result = self.block(function, block, &mut nested, measured);
+        environment.stopped |= nested.stopped;
+        // Assignment in an executed nested block invalidates outer provenance;
+        // a same-spelled shadow must never substitute a new count for it.
+        for (name, value) in &mut environment.values {
+            if nested
+                .get(name)
+                .is_some_and(|nested| matches!(nested, Value::Unknown))
+            {
+                *value = Value::Unknown;
+            }
+        }
+        result
+    }
+
+    fn expression(
+        &mut self,
+        function: &FunctionRecord,
+        expression: &syn::Expr,
+        environment: &mut Environment,
+        measured: bool,
+    ) -> Value {
+        match expression {
+            syn::Expr::Array(array) => Value::Array(
+                array
+                    .elems
+                    .iter()
+                    .map(|value| self.expression(function, value, environment, measured))
+                    .collect(),
+            ),
+            syn::Expr::ForLoop(repetition) => {
+                if let Value::Array(values) =
+                    self.expression(function, &repetition.expr, environment, measured)
+                {
+                    for value in values {
+                        let mut iteration = environment.clone();
+                        bind_pattern(&repetition.pat, value, &mut iteration);
+                        self.block(function, &repetition.body, &mut iteration, measured);
+                        if iteration.stopped {
+                            environment.stopped = true;
+                            break;
+                        }
+                    }
+                    for value in environment.values.values_mut() {
+                        if !matches!(value, Value::Owner(_) | Value::Borrowed { .. }) {
+                            *value = Value::Unknown;
+                        }
+                    }
+                }
+                Value::Unknown
+            }
+            syn::Expr::Tuple(tuple) => Value::Tuple(
+                tuple
+                    .elems
+                    .iter()
+                    .map(|value| self.expression(function, value, environment, measured))
+                    .collect(),
+            ),
+            syn::Expr::Try(value) => {
+                match self.expression(function, &value.expr, environment, measured) {
+                    Value::CheckedPayload(payload) => *payload,
+                    _ => Value::Unknown,
+                }
+            }
+            syn::Expr::Field(field) => {
+                let value = self.expression(function, &field.base, environment, measured);
+                match (value, &field.member) {
+                    (Value::Tuple(values), syn::Member::Unnamed(index)) => values
+                        .get(index.index as usize)
+                        .cloned()
+                        .unwrap_or_default(),
+                    _ => Value::Unknown,
+                }
+            }
+            syn::Expr::Path(path) if path.qself.is_none() => {
+                if let Some(ident) = path.path.get_ident()
+                    && let Some(value) = environment.get(&ident.to_string())
+                {
+                    return value.clone();
+                }
+                self.enum_variant_value(function, &path.path)
+                    .unwrap_or_else(|| self.lexical_nominal(function, &path.path, environment))
+            }
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Bool(value),
+                ..
+            }) => Value::Boolean(value.value),
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(value),
+                ..
+            }) => value.base10_parse().map_or(Value::Unknown, Value::Integer),
+            syn::Expr::Macro(expression) => {
+                self.macro_expression(function, &expression.mac, environment, measured)
+            }
+            syn::Expr::Paren(paren) => {
+                self.expression(function, &paren.expr, environment, measured)
+            }
+            syn::Expr::Group(group) => {
+                self.expression(function, &group.expr, environment, measured)
+            }
+            syn::Expr::Block(block) => {
+                self.scoped_block(function, &block.block, environment, measured)
+            }
+            syn::Expr::Unsafe(block) => {
+                self.scoped_block(function, &block.block, environment, measured)
+            }
+            syn::Expr::Closure(closure) if closure.inputs.is_empty() => {
+                Value::Closure(Box::new(Closure {
+                    function: qualified_function_name(function),
+                    body: (*closure.body).clone(),
+                    environment: environment.clone(),
+                }))
+            }
+            syn::Expr::Call(call) => self.call(function, call, environment, measured),
+            syn::Expr::MethodCall(call) => self.method(function, call, environment, measured),
+            syn::Expr::Struct(value) => {
+                for field in &value.fields {
+                    self.expression(function, &field.expr, environment, measured);
+                }
+                self.lexical_nominal(function, &value.path, environment)
+            }
+            syn::Expr::Reference(reference) => {
+                match self.expression(function, &reference.expr, environment, measured) {
+                    Value::Owner(owner) => Value::Borrowed {
+                        owner,
+                        mutable: reference.mutability.is_some(),
+                    },
+                    _ => Value::Unknown,
+                }
+            }
+            syn::Expr::Binary(binary)
+                if matches!(binary.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) =>
+            {
+                let left = self.expression(function, &binary.left, environment, measured);
+                let right = self.expression(function, &binary.right, environment, measured);
+                let equal = match (left, right) {
+                    (Value::Boolean(left), Value::Boolean(right)) => Some(left == right),
+                    (Value::Integer(left), Value::Integer(right)) => Some(left == right),
+                    (
+                        Value::EnumVariant {
+                            owner: left_owner,
+                            variant: left_variant,
+                        },
+                        Value::EnumVariant {
+                            owner: right_owner,
+                            variant: right_variant,
+                        },
+                    ) => Some(left_owner == right_owner && left_variant == right_variant),
+                    _ => None,
+                };
+                equal
+                    .map(|equal| Value::Boolean(equal == matches!(binary.op, syn::BinOp::Eq(_))))
+                    .unwrap_or_default()
+            }
+            syn::Expr::If(branch) => {
+                match self.expression(function, &branch.cond, environment, measured) {
+                    Value::Boolean(true) => {
+                        self.scoped_block(function, &branch.then_branch, environment, measured)
+                    }
+                    Value::Boolean(false) => branch
+                        .else_branch
+                        .as_ref()
+                        .map(|(_, body)| self.expression(function, body, environment, measured))
+                        .unwrap_or_default(),
+                    _ => {
+                        // No later statement in this function is proved, but a
+                        // normal return from a called helper resumes its caller.
+                        environment.stopped = true;
+                        Value::Unknown
+                    }
+                }
+            }
+            syn::Expr::Return(value) => {
+                let result = value
+                    .expr
+                    .as_ref()
+                    .map(|value| self.expression(function, value, environment, measured))
+                    .unwrap_or_default();
+                environment.stopped = true;
+                result
+            }
+            syn::Expr::Break(_) | syn::Expr::Continue(_) => {
+                environment.stopped = true;
+                Value::Unknown
+            }
+            syn::Expr::Loop(repetition) => {
+                // An empty unconditional loop cannot return to any caller.
+                // Other unsupported loops stop only this function's proof;
+                // they cannot donate assertions or calls from their body.
+                self.halted |= repetition.body.stmts.is_empty();
+                environment.stopped = true;
+                Value::Unknown
+            }
+            syn::Expr::While(repetition) => {
+                self.halted |= repetition.body.stmts.is_empty()
+                    && matches!(repetition.cond.as_ref(), syn::Expr::Lit(literal)
+                        if matches!(&literal.lit, syn::Lit::Bool(value) if value.value));
+                environment.stopped = true;
+                Value::Unknown
+            }
+            syn::Expr::Match(branch) => {
+                let scrutinee = self.expression(function, &branch.expr, environment, measured);
+                if let Value::EnumVariant { owner, variant } = &scrutinee {
+                    let selected = branch
+                        .arms
+                        .iter()
+                        .filter(|arm| {
+                            !control::has_guard(&arm.pat)
+                                && self.pattern_selects_variant(function, &arm.pat, owner, variant)
+                        })
+                        .collect::<Vec<_>>();
+                    return match selected.as_slice() {
+                        [arm] => self.expression(function, &arm.body, environment, measured),
+                        _ => {
+                            environment.stopped = true;
+                            Value::Unknown
+                        }
+                    };
+                }
+                if !matches!(scrutinee, Value::Unknown) {
+                    // Exact arm selection is not implemented here. A known
+                    // value must not borrow another arm's normal continuation.
+                    environment.stopped = true;
+                    return Value::Unknown;
+                }
+                // Do not execute or borrow evidence from any unproved arm.
+                // Typed callers may use the value after a normal completion,
+                // but only when no arm can return/break out of this function.
+                let outcomes = branch
+                    .arms
+                    .iter()
+                    .map(|arm| {
+                        (!control::has_guard(&arm.pat))
+                            .then(|| self.arm_continuation(function, &arm.body, environment))
+                            .flatten()
+                    })
+                    .collect::<Option<Vec<_>>>();
+                match outcomes {
+                    Some(outcomes) if outcomes.iter().any(|normal| *normal) => {}
+                    Some(_) => self.halted = true,
+                    None => environment.stopped = true,
+                }
+                Value::Unknown
+            }
+            syn::Expr::Assign(assign) => {
+                self.expression(function, &assign.right, environment, measured);
+                if let syn::Expr::Path(path) = assign.left.as_ref()
+                    && let Some(name) = path.path.get_ident()
+                {
+                    environment.insert(name.to_string(), Value::Unknown);
+                }
+                Value::Unknown
+            }
+            _ => Value::Unknown,
+        }
+    }
+
+    fn pattern_selects_variant(
+        &self,
+        function: &FunctionRecord,
+        pattern: &syn::Pat,
+        expected_owner: &str,
+        expected_variant: &str,
+    ) -> bool {
+        let path = match pattern {
+            syn::Pat::Path(path) => &path.path,
+            syn::Pat::TupleStruct(tuple) => &tuple.path,
+            syn::Pat::Struct(value) => &value.path,
+            _ => return false,
+        };
+        let parts = path_parts(path);
+        let Some((variant, owner)) = parts.split_last() else {
+            return false;
+        };
+        variant == expected_variant
+            && self.bindings.nominal(function, owner).as_deref() == Some(expected_owner)
+    }
+
+    fn invoke_closure(&mut self, value: Value, measured: bool) -> Value {
+        let Value::Closure(mut closure) = value else {
+            return Value::Unknown;
+        };
+        let bindings = self.bindings;
+        let Some(function) = bindings.resolver.function(&closure.function) else {
+            return Value::Unknown;
+        };
+        self.expression(function, &closure.body, &mut closure.environment, measured)
+    }
+
+    fn assertion(
+        &mut self,
+        function: &FunctionRecord,
+        assertion: &syn::Macro,
+        environment: &mut Environment,
+        measured: bool,
+    ) {
+        use syn::parse::Parser;
+        let Some(path) = self.macro_path(function, assertion, environment) else {
+            environment.stopped = true;
+            return;
+        };
+        if matches!(
+            path.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [
+                "std" | "core",
+                "panic" | "todo" | "unimplemented" | "unreachable"
+            ]
+        ) {
+            self.halted = true;
+            return;
+        }
+        let Ok(arguments) =
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                .parse2(assertion.tokens.clone())
+        else {
+            environment.stopped = true;
+            return;
+        };
+        let names = path.iter().map(String::as_str).collect::<Vec<_>>();
+        let pair = match names.as_slice() {
+            ["std" | "core", "assert_eq" | "assert_ne"] if arguments.len() >= 2 => {
+                Some((&arguments[0], &arguments[1]))
+            }
+            ["std" | "core", "assert"] if !arguments.is_empty() => match &arguments[0] {
+                syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::Eq(_)) => {
+                    Some((binary.left.as_ref(), binary.right.as_ref()))
+                }
+                _ => None,
+            },
+            _ => {
+                environment.stopped = true;
+                return;
+            }
+        };
+        if let Some((left, right)) = pair {
+            let left = self.expression(function, left, environment, measured);
+            let right = self.expression(function, right, environment, measured);
+            if !self.halted && !environment.stopped {
+                let equals = names.last() != Some(&"assert_ne");
+                match (left, right) {
+                    (Value::Count(scope), Value::Integer(0))
+                    | (Value::Integer(0), Value::Count(scope))
+                        if equals =>
+                    {
+                        self.measurement.scopes[scope].asserted_zero = true
+                    }
+                    (Value::Integer(left), Value::Integer(right)) if (left == right) != equals => {
+                        self.halted = true
+                    }
+                    (Value::Boolean(left), Value::Boolean(right)) if (left == right) != equals => {
+                        self.halted = true
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(argument) = arguments.first() {
+            // Non-equality assertions are not zero-count evidence, but their
+            // condition executes. Formatting arguments execute only on failure.
+            if matches!(
+                self.expression(function, argument, environment, measured),
+                Value::Boolean(false)
+            ) {
+                self.halted = true;
+            }
+        }
+    }
+
+    fn call(
+        &mut self,
+        function: &FunctionRecord,
+        call: &syn::ExprCall,
+        environment: &mut Environment,
+        measured: bool,
+    ) -> Value {
+        let arguments = call
+            .args
+            .iter()
+            .map(|argument| self.expression(function, argument, environment, measured))
+            .collect::<Vec<_>>();
+        if self.halted || environment.stopped {
+            return Value::Unknown;
+        }
+        let syn::Expr::Path(path) = call.func.as_ref() else {
+            let callable = self.expression(function, &call.func, environment, measured);
+            return self.invoke_closure(callable, measured);
+        };
+        if path.qself.is_some() {
+            return Value::Unknown;
+        }
+        if let Some(name) = path.path.get_ident()
+            && let Some(value) = environment.get(&name.to_string())
+        {
+            return if arguments.is_empty() {
+                self.invoke_closure(value.clone(), measured)
+            } else {
+                Value::Unknown
+            };
+        }
+        let parts = path_parts(&path.path);
+        if parts.first().is_some_and(|first| {
+            function.qualifier_bindings.contains(first) || environment.get(first).is_some()
+        }) {
+            return Value::Unknown;
+        }
+        let reference = CallReference::free(
+            parts.clone(),
+            arguments.len(),
+            path.path.leading_colon.is_some(),
+        );
+        let bindings = self.bindings;
+        if let Some(identity) = bindings.resolver.resolve(function, &reference)
+            && let Some(target) = bindings.resolver.function(&identity)
+        {
+            if bindings.is_counter(target) {
+                self.measurement
+                    .counters
+                    .insert(qualified_function_name(function));
+                let scope = self.measurement.scopes.len();
+                self.measurement.scopes.push(MeasuredScope::default());
+                self.measured_scopes.push(scope);
+                let result =
+                    self.invoke_closure(arguments.into_iter().next().unwrap_or_default(), true);
+                self.measured_scopes.pop();
+                return Value::Tuple(vec![result, Value::Count(scope)]);
+            }
+            return self.invoke(target, arguments, measured);
+        }
+        if arguments.len() == 1
+            && bindings
+                .standard_path(function, &path.path)
+                .is_some_and(|path| path == ["std", "thread", "spawn"])
+            && let Some(Value::Closure(closure)) = arguments.first().cloned()
+        {
+            // Reviewed std contract: retain the actual callback until the exact
+            // returned JoinHandle is joined. Spawn alone proves no completion.
+            return Value::Spawned(closure);
+        }
+        if measured && arguments.len() == 1 && self.is_drop(function, &path.path) {
+            self.record_drop(&arguments[0]);
+        }
+        Value::Unknown
+    }
+
+    fn record_drop(&mut self, value: &Value) {
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Owner(owner) => {
+                    for scope in &self.measured_scopes {
+                        self.measurement.scopes[*scope]
+                            .dropped
+                            .insert(owner.clone());
+                    }
+                }
+                Value::Tuple(values) | Value::Array(values) => pending.extend(values),
+                // References do not own their referents; an unchecked Option
+                // or Result may contain no successful payload at all.
+                _ => {}
+            }
+        }
+    }
+
+    fn is_drop(&self, function: &FunctionRecord, path: &syn::Path) -> bool {
+        self.bindings
+            .standard_path(function, path)
+            .is_some_and(|path| {
+                let names = path.iter().map(String::as_str).collect::<Vec<_>>();
+                matches!(names.as_slice(), ["std" | "core", "mem", "drop"])
+            })
+    }
+
+    fn method(
+        &mut self,
+        function: &FunctionRecord,
+        call: &syn::ExprMethodCall,
+        environment: &mut Environment,
+        measured: bool,
+    ) -> Value {
+        let receiver = self.expression(function, &call.receiver, environment, measured);
+        let mut arguments = vec![receiver.clone()];
+        arguments.extend(
+            call.args
+                .iter()
+                .map(|argument| self.expression(function, argument, environment, measured)),
+        );
+        let (owner, allow_consuming, allow_mutable) = match receiver {
+            Value::Spawned(closure) if call.method == "join" && call.args.is_empty() => {
+                // Joining establishes callback execution, but thread-local
+                // allocator measurement does not propagate from the parent.
+                // Contract: https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join
+                let parent = std::mem::take(&mut self.measured_scopes);
+                let result = self.invoke_closure(Value::Closure(closure), false);
+                self.measured_scopes = parent;
+                return Value::CheckedPayload(Box::new(result));
+            }
+            Value::CheckedPayload(payload)
+                if call.method == "unwrap" && call.args.is_empty()
+                    || call.method == "expect" && call.args.len() == 1 =>
+            {
+                return *payload;
+            }
+            Value::Owner(owner) => (owner, true, true),
+            Value::Borrowed { owner, mutable } => (owner, false, mutable),
+            _ => return Value::Unknown,
+        };
+        // Generic parameter dispatch is not concrete inherent lookup, even
+        // when a caller supplied a concrete runtime value.
+        if let syn::Expr::Path(path) = call.receiver.as_ref() && let Some(name) = path.path.get_ident()
+            && function.signature.inputs.iter().any(|input| matches!(input, syn::FnArg::Typed(argument)
+                if matches!(argument.pat.as_ref(), syn::Pat::Ident(binding) if binding.ident == *name)
+                && matches!(argument.ty.as_ref(), syn::Type::Path(ty) if ty.path.get_ident().is_some_and(|ident|
+                    function.signature.generics.type_params().any(|parameter| parameter.ident == *ident))))) {
+            return Value::Unknown;
+        }
+        let parts = std::iter::once("crate".to_owned())
+            .chain(owner.split("::").skip(1).map(str::to_owned))
+            .chain(std::iter::once(call.method.to_string()))
+            .collect();
+        let reference = CallReference::method(parts, call.args.len());
+        let bindings = self.bindings;
+        let Some(identity) = bindings.resolver.resolve_nominal_method(
+            function,
+            &reference,
+            allow_consuming,
+            allow_mutable,
+        ) else {
+            return Value::Unknown;
+        };
+        let Some(target) = bindings.resolver.function(&identity) else {
+            return Value::Unknown;
+        };
+        self.invoke(target, arguments, measured)
+    }
+}
+
+fn path_parts(path: &syn::Path) -> Vec<String> {
+    path.segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect()
+}
+
+fn merge_result(declared: Value, actual: Value) -> Value {
+    enum Frame {
+        Merge(Value, Value),
+        Tuple(usize),
+        Checked,
+    }
+    let mut pending = vec![Frame::Merge(declared, actual)];
+    let mut values = Vec::new();
+    while let Some(frame) = pending.pop() {
+        match frame {
+            Frame::Merge(Value::Unknown, actual) => values.push(actual),
+            Frame::Merge(Value::Tuple(declared), Value::Tuple(actual))
+                if declared.len() == actual.len() =>
+            {
+                pending.push(Frame::Tuple(declared.len()));
+                pending.extend(
+                    declared
+                        .into_iter()
+                        .zip(actual)
+                        .rev()
+                        .map(|(declared, actual)| Frame::Merge(declared, actual)),
+                );
+            }
+            Frame::Merge(Value::CheckedPayload(declared), Value::CheckedPayload(actual)) => {
+                pending.push(Frame::Checked);
+                pending.push(Frame::Merge(*declared, *actual));
+            }
+            Frame::Merge(declared, _) => values.push(declared),
+            Frame::Tuple(count) => {
+                let fields = values.split_off(values.len() - count);
+                values.push(Value::Tuple(fields));
+            }
+            Frame::Checked => {
+                let payload = values.pop().expect("evaluated result payload");
+                values.push(Value::CheckedPayload(Box::new(payload)));
+            }
+        }
+    }
+    values.pop().expect("evaluated declared result")
+}
+
+fn bind_pattern(pattern: &syn::Pat, value: Value, environment: &mut Environment) {
+    // An unsupported destructuring pattern still shadows every name it binds.
+    // Leaving an older same-spelled owner/count here would invent execution or
+    // zero-allocation credit from an unrelated value.
+    let mut names = BTreeSet::new();
+    collect_pattern_identifiers(pattern, &mut names);
+    for name in names {
+        environment.insert(name, Value::Unknown);
+    }
+    let mut pending = vec![(pattern, value)];
+    while let Some((pattern, value)) = pending.pop() {
+        match pattern {
+            syn::Pat::Ident(name) => {
+                let value = if name.subpat.is_some() {
+                    // Until the nested pattern is proven, an @ binding cannot
+                    // turn an unsupported match into exact owner evidence.
+                    Value::Unknown
+                } else if name.by_ref.is_some() {
+                    match value {
+                        Value::Owner(owner) => Value::Borrowed {
+                            owner,
+                            mutable: name.mutability.is_some(),
+                        },
+                        _ => Value::Unknown,
+                    }
+                } else {
+                    value
+                };
+                environment.insert(
+                    name.ident.to_string(),
+                    if name.mutability.is_some()
+                        && !matches!(value, Value::Owner(_) | Value::Borrowed { .. })
+                    {
+                        Value::Unknown
+                    } else {
+                        value
+                    },
+                );
+            }
+            syn::Pat::Type(typed) => pending.push((&typed.pat, value)),
+            syn::Pat::Tuple(pattern) => {
+                if let Value::Tuple(values) = value
+                    && pattern.elems.len() == values.len()
+                    && !pattern
+                        .elems
+                        .iter()
+                        .any(|element| matches!(element, syn::Pat::Rest(_)))
+                {
+                    pending.extend(pattern.elems.iter().zip(values).rev());
+                }
+            }
+            _ => {}
+        }
+    }
+}

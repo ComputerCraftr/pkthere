@@ -2,12 +2,13 @@ name: Rust
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "codex/validate-v1"]
   pull_request:
     branches: ["main"]
 
 env:
   CARGO_TERM_COLOR: always
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   quality:
@@ -17,6 +18,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@v1
@@ -26,11 +30,11 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
 
       - name: Install pinned quality tools
         run: >-
@@ -38,6 +42,9 @@ jobs:
           --log quality-bootstrap.log
 
       - name: Run canonical quality command plan
+        env:
+          PKTHERE_COMMIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PKTHERE_COMMIT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: >-
           python -m ci.pkthere_ci quality
           --log quality.log
@@ -48,15 +55,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/setup_rust
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -64,30 +71,64 @@ jobs:
 
       - uses: ./.github/actions/enable_icmp_ping
 
-      - name: Run allowlisted negative controls and positive authority suite
+      - name: Run complete negative controls and positive authority suite
         run: >-
-          python -m ci.pkthere_ci authority-audit
+          python -m ci.pkthere_ci authority-audit-deep
           --log authority-audit.log
 
+  allocation-audit:
+    name: Source-bound Allocation Evidence (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup_rust
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: allocation-audit-${{ matrix.os }}
+
+      - name: Run exact source-bound allocation evidence
+        run: >-
+          python -m ci.pkthere_ci allocation-audit
+          --log allocation-audit.log
+
   msrv:
-    name: Rust 1.97.1 MSRV
+    name: Rust 1.98.0 MSRV
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-      - name: Set up Rust 1.97.1
+      - name: Set up Rust 1.98.0
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.97.1
+          toolchain: 1.98.0
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: msrv-1.97.1
+          shared-key: msrv-1.98.0
 
       - uses: ./.github/actions/enable_icmp_ping
 
@@ -102,15 +143,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/setup_rust
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -141,10 +182,12 @@ jobs:
       MIRIFLAGS: -Zmiri-disable-isolation
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Resolve pinned CI tool versions
         id: ci-tools
@@ -184,15 +227,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/setup_rust
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
 
@@ -221,8 +264,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: Linux
           - os: macos-latest
             label: macOS
           - os: windows-latest
@@ -231,15 +272,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/setup_rust
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
@@ -257,15 +298,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/setup_rust
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -291,6 +332,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@v1
@@ -300,7 +343,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -315,6 +358,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
+      - name: Resolve immutable Alpine candidate image identity
+        id: alpine-candidate
+        run: >-
+          python -m ci.pkthere_ci alpine-candidate-output
+          --log docker-artifacts/alpine-candidate-output.log
+
       - name: Build Alpine reality image
         uses: docker/build-push-action@v7
         with:
@@ -322,7 +371,12 @@ jobs:
           file: docker/alpine/Dockerfile
           load: true
           network: host
-          tags: pkthere-alpine-reality
+          tags: pkthere-alpine-reality:${{ steps.alpine-candidate.outputs.manifest_sha256 }}
+          build-args: |
+            PKTHERE_CANDIDATE_MANIFEST_SHA256=${{ steps.alpine-candidate.outputs.manifest_sha256 }}
+            PKTHERE_CANDIDATE_TREE=${{ steps.alpine-candidate.outputs.candidate_tree }}
+            PKTHERE_GIT_OBJECT_FORMAT=${{ steps.alpine-candidate.outputs.object_format }}
+            PKTHERE_RUNTIME_TREE=${{ steps.alpine-candidate.outputs.runtime_tree }}
           cache-from: type=gha,scope=alpine-reality
           cache-to: type=gha,mode=max,scope=alpine-reality
 
@@ -352,10 +406,12 @@ jobs:
         release: ["14.4", "15.1"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Restore FreeBSD Cargo cache
         id: freebsd-cargo-cache
@@ -369,16 +425,16 @@ jobs:
             freebsd-${{ matrix.release }}-rust-v1-
 
       - name: Run canonical FreeBSD platform lifecycle
-        uses: vmactions/freebsd-vm@v1.5.2
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: ${{ matrix.release }}
           sync: rsync
           copyback: true
           cache-after-prepare: true
           envs: CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR
-          prepare: /bin/sh .github/scripts/prepare_freebsd_ci.sh v1
+          prepare: /bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1
           run: >-
-            python3.13 -m ci.pkthere_ci platform-ci-vm
+            python3.14 -m ci.pkthere_ci platform-ci-vm
             --log freebsd-${{ matrix.release }}.log
             --result freebsd-${{ matrix.release }}.result.json
 

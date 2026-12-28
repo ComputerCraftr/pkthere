@@ -1,27 +1,208 @@
-use crate::diagnostics::PacketTraceId;
-use crate::net::managed_socket::ManagedSendResult;
-use crate::net::payload::PayloadEvent;
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::stats_emergency_failure_code;
+use crate::net::managed_socket::realtime_send::ManagedRealtimeDeferredV1;
+use crate::net::payload::BoundPacketStatsObligationV1;
+use crate::net::payload::PacketSendOwnerV1;
+use crate::net::payload::PacketSendTransactionV1;
+use crate::net::payload::StatsCompletedPacketOwnerV1;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::stats::ForwardedPacketStatsEvidenceV1;
+use crate::worker_support::PacketBackendStatsEvidenceV1;
 use crate::worker_support::PacketContext;
-use crate::worker_support::{PacketDisposition, log_packet_send_disposition};
-use socket2::SockAddr;
-
-use std::io;
+#[cfg(test)]
 use std::time::Instant;
-
-pub(crate) struct SendOutcome<'a> {
-    pub(crate) result: &'a io::Result<ManagedSendResult>,
-    pub(crate) attempted_at: Instant,
-    pub(crate) completed_at: Instant,
-    pub(crate) account_success: bool,
-    pub(crate) destination: &'a SockAddr,
-    pub(crate) trace: Option<PacketTraceId>,
-    pub(crate) trace_kind: SendTraceKind,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SendTraceKind {
     Forward,
     ReplySessionControl,
+}
+
+#[must_use = "actual send evidence must consume the packet-bound stats permit"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct PacketSendFinalityV1 {
+    disposition: PacketSendStatsDispositionV1,
+}
+
+enum PacketSendStatsDispositionV1 {
+    Forwarded(ForwardedPacketStatsEvidenceV1),
+    NotForwarded,
+}
+
+impl PacketSendFinalityV1 {
+    pub(crate) fn from_backend_evidence(evidence: PacketBackendStatsEvidenceV1) -> Self {
+        let disposition = evidence.into_forwarded_stats().map_or(
+            PacketSendStatsDispositionV1::NotForwarded,
+            PacketSendStatsDispositionV1::Forwarded,
+        );
+        Self { disposition }
+    }
+
+    pub(crate) const fn is_forwarded(&self) -> bool {
+        matches!(self.disposition, PacketSendStatsDispositionV1::Forwarded(_))
+    }
+
+    pub(crate) fn from_deferred_backend_evidence(evidence: ManagedRealtimeDeferredV1) -> Self {
+        evidence.terminalize();
+        Self {
+            disposition: PacketSendStatsDispositionV1::NotForwarded,
+        }
+    }
+
+    pub(crate) fn into_stats_evidence(self) -> Option<ForwardedPacketStatsEvidenceV1> {
+        match self.disposition {
+            PacketSendStatsDispositionV1::Forwarded(evidence) => Some(evidence),
+            PacketSendStatsDispositionV1::NotForwarded => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn modeled_forwarded(
+        c2u: bool,
+        payload_len: u64,
+        attempted_at: Instant,
+        completed_at: Instant,
+    ) -> Self {
+        Self {
+            disposition: PacketSendStatsDispositionV1::Forwarded(
+                ForwardedPacketStatsEvidenceV1::modeled(
+                    c2u,
+                    payload_len,
+                    attempted_at,
+                    completed_at,
+                ),
+            ),
+        }
+    }
+}
+
+#[must_use = "bound packet transaction must be terminalized"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+pub(crate) struct BoundPacketSendTransactionV1<'state, 'stats, Owner>
+where
+    Owner: PacketSendOwnerV1,
+{
+    pub(crate) packet: std::mem::ManuallyDrop<Option<PacketSendTransactionV1<Owner>>>,
+    pub(crate) context: std::mem::ManuallyDrop<Option<PacketContext<'state, 'stats>>>,
+}
+
+impl<'state, 'stats, Owner> BoundPacketSendTransactionV1<'state, 'stats, Owner>
+where
+    Owner: PacketSendOwnerV1,
+{
+    pub(crate) fn complete_without_send(self) -> CompletedPacketWithoutSendV1<Owner> {
+        CompletedPacketWithoutSendV1 {
+            completed: self.complete_with_finality(PacketSendFinalityV1 {
+                disposition: PacketSendStatsDispositionV1::NotForwarded,
+            }),
+        }
+    }
+
+    fn complete_with_finality(
+        mut self,
+        finality: PacketSendFinalityV1,
+    ) -> CompletedPacketSendV1<Owner> {
+        let packet = self.packet.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("bound packet send transaction lost its exact owner")
+        });
+        let _context = self.context.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "bound packet send transaction lost its stats context",
+            )
+        });
+        let owner = BoundPacketStatsObligationV1::bind(packet.into_stats_obligation(), finality)
+            .terminalize();
+        CompletedPacketSendV1::from_stats_completion(owner)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::net::payload::PacketSendOwnerV1;
+    use crate::net::payload::StatsCompletedPacketOwnerV1;
+
+    pub(crate) fn complete_modeled<'state, 'stats, Owner>(
+        bound: super::BoundPacketSendTransactionV1<'state, 'stats, Owner>,
+        finality: super::PacketSendFinalityV1,
+    ) -> super::CompletedPacketSendV1<Owner>
+    where
+        Owner: PacketSendOwnerV1,
+    {
+        bound.complete_with_finality(finality)
+    }
+
+    pub(crate) fn completed_without_send<Owner>(
+        owner: Owner,
+    ) -> super::CompletedPacketWithoutSendV1<Owner> {
+        super::CompletedPacketWithoutSendV1 {
+            completed: super::CompletedPacketSendV1::from_stats_completion(
+                StatsCompletedPacketOwnerV1::completed_initial_state_for_test(owner),
+            ),
+        }
+    }
+}
+
+#[must_use = "completed packet owner and outcome must be consumed together"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+pub(crate) struct CompletedPacketSendV1<Owner> {
+    owner: std::mem::ManuallyDrop<Option<StatsCompletedPacketOwnerV1<Owner>>>,
+}
+
+#[must_use = "the exact no-send packet completion must enter its causal continuation"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct CompletedPacketWithoutSendV1<Owner> {
+    completed: CompletedPacketSendV1<Owner>,
+}
+
+impl<Owner> CompletedPacketWithoutSendV1<Owner> {
+    pub(crate) fn into_owner(self) -> Owner {
+        self.completed.into_owner()
+    }
+
+    pub(crate) fn into_completed(self) -> CompletedPacketSendV1<Owner> {
+        self.completed
+    }
+}
+
+impl<Owner> CompletedPacketSendV1<Owner> {
+    pub(crate) fn from_stats_completion(owner: StatsCompletedPacketOwnerV1<Owner>) -> Self {
+        Self {
+            owner: std::mem::ManuallyDrop::new(Some(owner)),
+        }
+    }
+
+    pub(crate) fn into_owner(mut self) -> Owner {
+        self.owner
+            .take()
+            .unwrap_or_else(|| {
+                fatal_invariant_or_shutdown_static(
+                    "completed packet send lost its stats-completed owner",
+                )
+            })
+            .into_owner()
+    }
+}
+
+impl<Owner: PacketSendOwnerV1> Drop for BoundPacketSendTransactionV1<'_, '_, Owner> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-net-session-boundpacketsendtransaction-drop|drop"]
+    fn drop(&mut self) {
+        if self.packet.is_some() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(43));
+        }
+    }
+}
+
+impl<Owner> Drop for CompletedPacketSendV1<Owner> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-net-session-completedpacketsend-drop|drop"]
+    fn drop(&mut self) {
+        if self.owner.is_some() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(44));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,106 +213,6 @@ pub(crate) enum HandledSendOutcome {
     },
     Deferred,
     Failed,
-}
-
-pub(crate) fn handle_send_result(
-    context: &mut PacketContext<'_, '_>,
-    c2u: bool,
-    event: &PayloadEvent<'_>,
-    outcome: SendOutcome<'_>,
-) -> HandledSendOutcome {
-    let PacketContext {
-        worker_id,
-        t_event: t_recv,
-        cfg,
-        stats,
-        ..
-    } = context;
-    let SendOutcome {
-        result: send_res,
-        attempted_at,
-        completed_at,
-        account_success,
-        destination: dest_sa,
-        trace,
-        trace_kind,
-    } = outcome;
-    log_debug!(
-        cfg.debug_logs.packets,
-        "[handle_send_result] worker {} c2u={} is_user_payload={} payload_len={}",
-        worker_id,
-        c2u,
-        event.is_user_payload(),
-        event.payload_len()
-    );
-
-    match send_res {
-        Ok(res) => {
-            log_debug!(
-                cfg.debug_logs.packets,
-                "[handle_send_result] worker {} c2u={} sent_len={} destination={:?} path={:?}",
-                worker_id,
-                c2u,
-                res.length,
-                dest_sa.as_socket(),
-                res.path
-            );
-            if account_success && cfg.stats_interval_mins != 0 && event.is_user_payload() {
-                stats.send_add(
-                    c2u,
-                    event.payload_len() as u64,
-                    *t_recv,
-                    attempted_at,
-                    completed_at,
-                );
-            }
-
-            if account_success && let Some(trace) = trace {
-                log_packet_send_disposition(
-                    cfg,
-                    trace,
-                    match trace_kind {
-                        SendTraceKind::Forward => PacketDisposition::Forwarded,
-                        SendTraceKind::ReplySessionControl => {
-                            PacketDisposition::ReplySessionControl
-                        }
-                    },
-                    res.used_unconnected_send(),
-                );
-            }
-            HandledSendOutcome::Sent {
-                retried_unconnected: false,
-                used_unconnected: res.used_unconnected_send(),
-            }
-        }
-        Err(e) => {
-            log_debug_dir!(
-                cfg.debug_logs.drops,
-                worker_id,
-                c2u,
-                "managed socket send error (dest_sa '{:?}'): {}",
-                dest_sa.as_socket(),
-                e
-            );
-            if event.is_user_payload() {
-                stats.user_send_error(c2u);
-            } else {
-                stats.control_send_error(c2u);
-            }
-            if let Some(trace) = trace {
-                log_packet_send_disposition(
-                    cfg,
-                    trace,
-                    match trace_kind {
-                        SendTraceKind::Forward => PacketDisposition::SendFailed,
-                        SendTraceKind::ReplySessionControl => PacketDisposition::ReplyFailed,
-                    },
-                    false,
-                );
-            }
-            HandledSendOutcome::Failed
-        }
-    }
 }
 
 #[cfg(test)]

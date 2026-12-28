@@ -1,9 +1,11 @@
-use super::implementation::{error, parse_evidence_key};
-use super::model::{DerivedFacts, VerificationError};
+use super::parse_evidence_key;
 use crate::packet_diagnostics::DiagnosticLogIndex;
 use crate::socket_reality::case::{RealityCase, RealityOperation};
 use crate::socket_reality::evidence::ForwarderLifecycleEvidence;
-use pkthere_socket_policy::{
+use crate::socket_reality::verify::implementation::error;
+use crate::socket_reality::verify::model::{DerivedFacts, VerificationError};
+use crate::socket_reality::witness::payload_digest;
+use pkthere_socket_policy::v1::{
     ListenerClearStrategy, ListenerLockLifecycle, ResolvedSocketPolicy, SocketEvidenceKey,
 };
 use serde_json::Value;
@@ -51,19 +53,21 @@ pub(super) fn verify_lifecycle(
             .filter(|receive| receive.probe_id == probe_id)
             .find_map(|receive| receive.payload.as_ok())
             .ok_or_else(|| error(format!("probe {probe_id} received no echo")))?;
-        if crate::socket_reality::witness::payload_digest(bytes) != send.payload_digest {
+        if payload_digest(bytes) != send.payload_digest {
             return Err(error(format!(
                 "probe {probe_id} reply digest differs from the sent payload"
             )));
         }
     }
 
-    let (old_key, new_key, update_kind) = if requested.operation == RealityOperation::ListenerRelock
-    {
+    let SocketTransitionEvidenceV1 {
+        old_key,
+        new_key,
+        update_kind,
+    } = if requested.operation == RealityOperation::ListenerRelock {
         listener_relock_transition_keys(&diagnostics, policy.listener_lifecycle, expected.2)?
     } else {
-        let (old, new, update) = resolver_transition_keys(&diagnostics, requested.operation)?;
-        (old, new, Some(update))
+        resolver_transition_keys(&diagnostics, requested.operation)?
     };
     require_key_has_getsockname(&diagnostics, old_key)?;
     require_key_has_getsockname(&diagnostics, new_key)?;
@@ -114,7 +118,7 @@ pub(super) fn verify_lifecycle(
             } else {
                 if !matches!(
                     policy.reuse.reresolve_mode,
-                    pkthere_socket_policy::SocketReresolveMode::MetadataOnlyWhenUnconnected
+                    pkthere_socket_policy::v1::SocketReresolveMode::MetadataOnlyWhenUnconnected
                 ) {
                     return Err(error(
                         "production policy does not select metadata-only refresh for an unconnected upstream",
@@ -237,9 +241,9 @@ pub(super) fn verify_lifecycle(
                 .filter(|flow| flow["listener_connected"].as_bool() == Some(true))
                 .count();
             let expected_connected = !requested.connection_scenario.debug_force_unconnected()
-                && policy
-                    .listener_lifecycle
-                    .is_some_and(pkthere_socket_policy::ListenerLockLifecycle::connects_after_lock);
+                && policy.listener_lifecycle.is_some_and(
+                    pkthere_socket_policy::v1::ListenerLockLifecycle::connects_after_lock,
+                );
             let expected_connected_owner_count = usize::from(expected_connected);
             if connected_owner_count != expected_connected_owner_count {
                 return Err(error(format!(
@@ -264,11 +268,60 @@ pub(super) fn verify_lifecycle(
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{SocketTransitionEvidenceV1, listener_relock_transition_keys};
+    use crate::packet_diagnostics::DiagnosticLogIndex;
+    use pkthere_socket_policy::v1::{ListenerClearStrategy, ListenerLockLifecycle};
+    use socket2::Domain;
+
+    fn replacement_diagnostics() -> DiagnosticLogIndex {
+        DiagnosticLogIndex::parse(
+            "",
+            r#"[DEBUG] socket-evidence {"diagnostic_schema":3,"diagnostic_sequence":1,"event":"socket_evidence","action":"replace-listener-on-clear","key":{"process_id":9,"role":"listener","domain":"ipv6","socket_slot":1,"generation":2},"getsockname":"[::1]:40000"}"#,
+        )
+        .expect("valid replacement diagnostics")
+    }
+
+    #[test]
+    fn every_replacement_lifecycle_uses_the_explicit_same_slot_generation_evidence() {
+        let diagnostics = replacement_diagnostics();
+        for lifecycle in [
+            ListenerLockLifecycle::StayUnconnectedReplaceOnClear,
+            ListenerLockLifecycle::Connected {
+                clear: ListenerClearStrategy::ReplaceOwnerSameBind,
+            },
+        ] {
+            let SocketTransitionEvidenceV1 {
+                old_key: old,
+                new_key: new,
+                update_kind: update,
+            } = listener_relock_transition_keys(&diagnostics, Some(lifecycle), "listener")
+                .expect("replacement evidence");
+            assert_eq!(old.socket_slot, 1);
+            assert_eq!(new.socket_slot, 1);
+            assert_eq!(old.domain, Domain::IPV6);
+            assert_eq!(new.domain, Domain::IPV6);
+            assert_eq!(old.generation, 1);
+            assert_eq!(new.generation, 2);
+            assert_eq!(update.as_deref(), Some("replaced"));
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+#[must_use = "both socket identities and their physical update must be verified together"]
+pub(super) struct SocketTransitionEvidenceV1 {
+    pub(super) old_key: SocketEvidenceKey,
+    pub(super) new_key: SocketEvidenceKey,
+    pub(super) update_kind: Option<String>,
+}
+
 pub(super) fn listener_relock_transition_keys(
     diagnostics: &DiagnosticLogIndex,
     lifecycle: Option<ListenerLockLifecycle>,
     role: &str,
-) -> Result<(SocketEvidenceKey, SocketEvidenceKey, Option<String>), VerificationError> {
+) -> Result<SocketTransitionEvidenceV1, VerificationError> {
     if matches!(
         lifecycle,
         Some(ListenerLockLifecycle::StayUnconnectedReplaceOnClear)
@@ -277,7 +330,11 @@ pub(super) fn listener_relock_transition_keys(
             })
     ) {
         let (old, new) = listener_replacement_keys(diagnostics)?;
-        return Ok((old, new, Some("replaced".to_string())));
+        return Ok(SocketTransitionEvidenceV1 {
+            old_key: old,
+            new_key: new,
+            update_kind: Some("replaced".to_string()),
+        });
     }
     let keys = packet_socket_keys(diagnostics, role)?;
     let first = *keys
@@ -286,7 +343,11 @@ pub(super) fn listener_relock_transition_keys(
     let last = *keys
         .last()
         .ok_or_else(|| error("listener relock packet dumps contained no final key"))?;
-    Ok((first, last, None))
+    Ok(SocketTransitionEvidenceV1 {
+        old_key: first,
+        new_key: last,
+        update_kind: None,
+    })
 }
 
 fn listener_replacement_keys(
@@ -339,7 +400,7 @@ fn require_witnessed_probe(
 fn resolver_transition_keys(
     diagnostics: &DiagnosticLogIndex,
     operation: RealityOperation,
-) -> Result<(SocketEvidenceKey, SocketEvidenceKey, String), VerificationError> {
+) -> Result<SocketTransitionEvidenceV1, VerificationError> {
     let record = diagnostics
         .resolver_events()
         .find(|record| {
@@ -373,11 +434,11 @@ fn resolver_transition_keys(
         .pointer(&format!("/resolver/{prefix}_update"))
         .and_then(Value::as_str)
         .ok_or_else(|| error("resolver evidence omitted update kind"))?;
-    Ok((
-        parse_evidence_key(old)?,
-        parse_evidence_key(new)?,
-        update.to_owned(),
-    ))
+    Ok(SocketTransitionEvidenceV1 {
+        old_key: parse_evidence_key(old)?,
+        new_key: parse_evidence_key(new)?,
+        update_kind: Some(update.to_owned()),
+    })
 }
 
 fn require_cross_family_replacement(

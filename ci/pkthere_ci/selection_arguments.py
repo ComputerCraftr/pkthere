@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+from typing import cast
 
-from .evidence_types import (
-    PRIVILEGED_RAW_SOCKET_PLATFORMS,
-    EvidenceBindingMixin,
-)
+from ci.pkthere_ci.evidence.types import EvidenceBindingMixin, EvidenceContract
 
 
 class CargoArgumentMixin:
@@ -65,7 +65,16 @@ class CargoArgumentMixin:
 
 class ExecutionIsolation(Enum):
     NATIVE_BASE = "native-base"
+    NATIVE_RAW = "native-raw"
     WINDOWS_RESTRICTED = "windows-restricted"
+    ALPINE_MUSL = "alpine-musl"
+
+
+class TestScheduler(Enum):
+    __test__ = False
+
+    NATIVE = "native"
+    LOOM = "loom"
 
 
 @dataclass(frozen=True)
@@ -76,16 +85,20 @@ class CargoTestSelection(CargoArgumentMixin, EvidenceBindingMixin):
     target_name: str | None
     test_name: str
     staged_executable: str
-    platforms: frozenset[str]
+    required_platforms: frozenset[str]
     ignored: bool
     evidence_class: str
+    ci_phase: str
+    capabilities: frozenset[str] = frozenset()
     execution_isolation: ExecutionIsolation = ExecutionIsolation.NATIVE_BASE
+    scheduler: TestScheduler = TestScheduler.NATIVE
+    expected_failure: str | None = None
 
     @property
     def invariant_id(self) -> str:
-        from .test_manifest import EVIDENCE_CONTRACTS
-
-        contract = EVIDENCE_CONTRACTS.get(self.evidence_id)
+        manifest = importlib.import_module("ci.pkthere_ci.test_manifest")
+        contracts = cast(Mapping[str, EvidenceContract], manifest.evidence_contracts())
+        contract = contracts.get(self.evidence_id)
         if contract is None:
             raise RuntimeError(f"unknown release evidence ID: {self.evidence_id}")
         if contract.evidence_class != self.evidence_class:
@@ -94,63 +107,3 @@ class CargoTestSelection(CargoArgumentMixin, EvidenceBindingMixin):
                 f"manifest={self.evidence_class}, contract={contract.evidence_class}"
             )
         return contract.invariant_id
-
-
-def production_core_test(evidence_id: str, test_name: str) -> CargoTestSelection:
-    return _authority_test(
-        evidence_id, test_name, "production-core", "--bin", "pkthere"
-    )
-
-
-def negative_control_test(evidence_id: str, test_name: str) -> CargoTestSelection:
-    return _authority_test(
-        evidence_id, test_name, "negative-control", "--bin", "pkthere"
-    )
-
-
-def structural_policy_test(evidence_id: str, test_name: str) -> CargoTestSelection:
-    return _authority_test(
-        evidence_id, test_name, "structural-policy", "--test", "policy"
-    )
-
-
-def platform_reality_test(
-    evidence_id: str,
-    test_name: str,
-    *,
-    isolation: ExecutionIsolation = ExecutionIsolation.NATIVE_BASE,
-) -> CargoTestSelection:
-    return CargoTestSelection(
-        evidence_id=evidence_id,
-        package="pkthere",
-        target_flag="--test",
-        target_name="socket_reality",
-        test_name=test_name,
-        staged_executable="socket-reality-test",
-        platforms=PRIVILEGED_RAW_SOCKET_PLATFORMS,
-        ignored=True,
-        evidence_class="platform-reality",
-        execution_isolation=isolation,
-    )
-
-
-def _authority_test(
-    evidence_id: str,
-    test_name: str,
-    evidence_class: str,
-    target_flag: str,
-    target_name: str,
-) -> CargoTestSelection:
-    return CargoTestSelection(
-        evidence_id=evidence_id,
-        package="pkthere",
-        target_flag=target_flag,
-        target_name=target_name,
-        test_name=test_name,
-        staged_executable=(
-            "pkthere-authority-audit-test" if target_flag == "--bin" else "policy-test"
-        ),
-        platforms=PRIVILEGED_RAW_SOCKET_PLATFORMS,
-        ignored=False,
-        evidence_class=evidence_class,
-    )

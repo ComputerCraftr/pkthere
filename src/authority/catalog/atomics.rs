@@ -1,6 +1,17 @@
-use super::super::{
-    AtomicProtocolId, AtomicProtocolRecord, AtomicRole, AtomicTransition, AuthorityId,
-    FunctionIdentity, InvariantId, MemoryOrdering, TypeIdentity,
+use crate::authority::catalog::atomic_relay_transitions::{
+    RELAY_REPLY_TRANSITIONS, SESSION_BINDING_TRANSITIONS,
+};
+use crate::authority::catalog::atomic_transitions::{
+    ACTIVITY_TRANSITIONS, CONTROL_PLANE_STATE_TRANSITIONS, CONTROL_WAKE_TRANSITIONS,
+    DIAGNOSTIC_FINALITY_TRANSITIONS, DIAGNOSTIC_PUBLICATION_TRANSITIONS,
+    DIAGNOSTIC_SINK_TRANSITIONS, FLOW_CLAIM_TRANSITIONS, FLOW_TRANSITIONS, ICMP_TIMING_TRANSITIONS,
+    MAINTENANCE_REPAIR_TRANSITIONS, PROCESS_DEADLINE_TRANSITIONS, RESERVATION_TRANSITIONS,
+    RUNTIME_READINESS_TRANSITIONS, SOCKET_TRANSITIONS, STATS_RECEIVE_FRONTIER_TRANSITIONS,
+    STATS_TRANSITIONS, STATS_WAKE_TRANSITIONS, WORKER_SOCKET_IO_TRANSITIONS,
+};
+use crate::authority::{
+    AtomicProtocolRecord, AtomicRole, AtomicTransition, AuthorityId, FunctionIdentity, InvariantId,
+    MemoryOrdering, TypeIdentity,
 };
 
 const LOAD_STORE_ORDERINGS: &[MemoryOrdering] = &[
@@ -14,101 +25,6 @@ const CAS_ORDERINGS: &[MemoryOrdering] = &[
     MemoryOrdering::Release,
     MemoryOrdering::AcqRel,
 ];
-const DIAGNOSTIC_ORDERINGS: &[MemoryOrdering] = CAS_ORDERINGS;
-
-const FLOW_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "open(epoch)",
-        to: "closed(epoch)",
-        linearization: FunctionIdentity::FlowCloseAndDrain,
-    },
-    AtomicTransition {
-        from: "active(epoch)",
-        to: "inactive",
-        linearization: FunctionIdentity::FlowReaderRelease,
-    },
-];
-
-const SOCKET_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "open(epoch)",
-        to: "closed(epoch)",
-        linearization: FunctionIdentity::SocketCloseAndDrain,
-    },
-    AtomicTransition {
-        from: "active(epoch)",
-        to: "inactive",
-        linearization: FunctionIdentity::SocketIoRelease,
-    },
-];
-
-const DESCRIPTOR_CACHE_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "unregistered",
-        to: "registered",
-        linearization: FunctionIdentity::DescriptorCacheRegister,
-    },
-    AtomicTransition {
-        from: "registered",
-        to: "unregistered after cached descriptor drop",
-        linearization: FunctionIdentity::DescriptorCacheUnregister,
-    },
-];
-
-const MAINTENANCE_REPAIR_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "unowned",
-        to: "repair-owned",
-        linearization: FunctionIdentity::MaintenancePublish,
-    },
-    AtomicTransition {
-        from: "repair-owned",
-        to: "unowned after epoch/deadline publication",
-        linearization: FunctionIdentity::MaintenancePublish,
-    },
-];
-
-const RESERVATION_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "queued(ticket)",
-        to: "owned(ticket)",
-        linearization: FunctionIdentity::ReservationAllocate,
-    },
-    AtomicTransition {
-        from: "owned(ticket)",
-        to: "released(ticket)",
-        linearization: FunctionIdentity::ReservationRelease,
-    },
-    AtomicTransition {
-        from: "queued(ticket)",
-        to: "cancelled(ticket)",
-        linearization: FunctionIdentity::ReservationCancel,
-    },
-];
-
-const FLOW_CLAIM_TRANSITIONS: &[AtomicTransition] = &[
-    AtomicTransition {
-        from: "vacant",
-        to: "reserved(generation)",
-        linearization: FunctionIdentity::FlowClaimReserve,
-    },
-    AtomicTransition {
-        from: "reserved(generation)",
-        to: "committed(generation)",
-        linearization: FunctionIdentity::FlowClaimCommit,
-    },
-    AtomicTransition {
-        from: "committed(generation)",
-        to: "taken(generation)",
-        linearization: FunctionIdentity::FlowClaimTake,
-    },
-    AtomicTransition {
-        from: "owned(generation)",
-        to: "vacant",
-        linearization: FunctionIdentity::FlowClaimRelease,
-    },
-];
-
 const AUDIT_SLOT_TRANSITIONS: &[AtomicTransition] = &[
     AtomicTransition {
         from: "unclaimed",
@@ -155,35 +71,29 @@ const SEND_TRANSITIONS: &[AtomicTransition] = &[
     },
 ];
 
-const GROUP_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
-    from: "gates_closed",
-    to: "CAS-owned publishing then published_or_poisoned",
-    linearization: FunctionIdentity::GroupPublishCommitted,
-}];
-
 const RECEIVER_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
     from: "generation(n)",
     to: "generation(n+1)",
     linearization: FunctionIdentity::ReceiverPublishReplacement,
 }];
 
-const OBSERVATION_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
-    from: "polling(generation)",
-    to: "observed_or_empty",
-    linearization: FunctionIdentity::ObservationFinishReceive,
-}];
-
-const STATS_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
-    from: "running",
-    to: "sealing_or_abandoned",
-    linearization: FunctionIdentity::StatsBeginSealing,
-}];
-
-const PACING_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
-    from: "never-paced or interval-due tick",
-    to: "uniquely claimed current tick",
-    linearization: FunctionIdentity::PacingPublish,
-}];
+const OBSERVATION_TRANSITIONS: &[AtomicTransition] = &[
+    AtomicTransition {
+        from: "empty",
+        to: "polling(generation)",
+        linearization: FunctionIdentity::ObservationBegin,
+    },
+    AtomicTransition {
+        from: "polling(generation)",
+        to: "observed(generation, exact binding, receive tick)",
+        linearization: FunctionIdentity::ObservationPublishExact,
+    },
+    AtomicTransition {
+        from: "polling_or_observed(generation)",
+        to: "empty",
+        linearization: FunctionIdentity::ObservationClearUnrelated,
+    },
+];
 
 const SHUTDOWN_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
     from: "running_or_graceful",
@@ -191,7 +101,53 @@ const SHUTDOWN_TRANSITIONS: &[AtomicTransition] = &[AtomicTransition {
     linearization: FunctionIdentity::ShutdownPublishFatal,
 }];
 
+const READY_PUBLICATION_FINALITY_TRANSITIONS: &[AtomicTransition] = &[
+    AtomicTransition {
+        from: "available",
+        to: "claimed until consumer-visible ready evidence is complete",
+        linearization: FunctionIdentity::ReadyPublicationFinalityClaim,
+    },
+    AtomicTransition {
+        from: "claimed",
+        to: "available after exact ready observation publication",
+        linearization: FunctionIdentity::ReadyPublicationFinalityPublish,
+    },
+    AtomicTransition {
+        from: "available",
+        to: "claimed while one candidate start resolves its reserve permit",
+        linearization: FunctionIdentity::ReadyCandidateStartClaim,
+    },
+    AtomicTransition {
+        from: "candidate-start claimed",
+        to: "available after the candidate-start mutation terminalizes",
+        linearization: FunctionIdentity::ReadyCandidateStartRelease,
+    },
+];
+
 macro_rules! protocol {
+    ($id:ident, exact($owner:path), $authorities:expr, $role:ident, $encoding:literal, $writers:expr, $readers:expr, $transitions:expr, $orderings:expr, $linearization:expr, $invariants:expr) => {
+        AtomicProtocolRecord {
+            id: AtomicProtocolId::$id,
+            owner: {
+                const {
+                    assert!(
+                        <$owner as crate::authority::ExactAtomicProtocolOwnerV1>::PROTOCOL_ID as u8
+                            == AtomicProtocolId::$id as u8
+                    );
+                }
+                <$owner as crate::authority::ExactAtomicProtocolOwnerV1>::TYPE_IDENTITY
+            },
+            allowed_authorities: $authorities,
+            role: AtomicRole::$role,
+            state_encoding: $encoding,
+            allowed_writers: $writers,
+            allowed_readers: $readers,
+            allowed_transitions: $transitions,
+            allowed_orderings: $orderings,
+            linearization_points: $linearization,
+            loom_invariants: $invariants,
+        }
+    };
     ($id:ident, $owner:ident, $authorities:expr, $role:ident, $encoding:literal, $writers:expr, $readers:expr, $transitions:expr, $orderings:expr, $linearization:expr, $invariants:expr) => {
         AtomicProtocolRecord {
             id: AtomicProtocolId::$id,
@@ -209,29 +165,79 @@ macro_rules! protocol {
     };
 }
 
-pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
+macro_rules! define_atomic_protocols {
+    ($(protocol!($id:ident, $($contract:tt)*)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[repr(u8)]
+        pub(crate) enum AtomicProtocolId {
+            $($id),+
+        }
+
+        impl AtomicProtocolId {
+            pub(crate) const COUNT: usize = [$(stringify!($id)),+].len();
+        }
+
+        pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
+            $(protocol!($id, $($contract)*)),+
+        ];
+    };
+}
+
+define_atomic_protocols! {
+    protocol!(
+        ControlPlaneStateOwnership,
+        ControlPlaneCellV1,
+        &[
+            AuthorityId::ResetBudget,
+            AuthorityId::SessionControl,
+            AuthorityId::SessionPoolTxV1,
+            AuthorityId::SessionPoolRxV1
+        ],
+        OwnershipClaim,
+        "vacant or exclusively claimed; one CAS and no waiting or retry loop",
+        &[
+            FunctionIdentity::ControlPlaneStateClaim,
+            FunctionIdentity::ControlPlaneStateRelease
+        ],
+        &[FunctionIdentity::ControlPlaneStateClaim],
+        CONTROL_PLANE_STATE_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::ControlPlaneStateClaim,
+            FunctionIdentity::ControlPlaneStateRelease
+        ],
+        &[
+            InvariantId::SessionPoolTxLifecycle,
+            InvariantId::SessionPoolRxLifecycle
+        ]
+    ),
     protocol!(
         FlowGateSnapshot,
-        FlowTopologyCoordinator,
+        FlowGateAtomicV1,
         &[AuthorityId::FlowRead, AuthorityId::FlowWrite],
         Publication,
-        "open/closed epoch plus lane epochs",
+        "CAS-owned open/closing/closed generation plus per-lane active/idle generation acknowledgement",
         &[
             FunctionIdentity::FlowCloseAndDrain,
+            FunctionIdentity::FlowReaderAcquire,
             FunctionIdentity::FlowReaderRelease
         ],
-        &[FunctionIdentity::FlowCloseAndDrain],
+        &[
+            FunctionIdentity::FlowCloseAndDrain,
+            FunctionIdentity::FlowReaderAcquire
+        ],
         FLOW_TRANSITIONS,
         CAS_ORDERINGS,
         &[
             FunctionIdentity::FlowCloseAndDrain,
+            FunctionIdentity::FlowReaderAcquire,
             FunctionIdentity::FlowReaderRelease
         ],
         &[InvariantId::FlowReaderDrain]
     ),
     protocol!(
         ReservationOwnership,
-        FifoReservationCore,
+        FifoReservationV1,
         &[
             AuthorityId::FlowReservation,
             AuthorityId::FlowWrite,
@@ -254,122 +260,141 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[
             FunctionIdentity::ReservationAllocate,
             FunctionIdentity::ReservationCancel,
-            FunctionIdentity::ReservationRelease
+            FunctionIdentity::ReservationRelease,
+            FunctionIdentity::ReservationDrop
         ],
         &[InvariantId::FifoReservation]
     ),
     protocol!(
-        FlowClaimOwnership,
-        FlowClaimOwnershipCore,
-        &[AuthorityId::FlowClaim],
+        ReadyPublicationFinality,
+        exact(crate::flow_state::ReadyPublicationFinalityCoreV1),
+        &[AuthorityId::ReadyPublicationFinality],
         OwnershipClaim,
-        "vacant or generation-bound reserved/committed/taken ownership",
+        "false=available; true=one exact ready publication remains unfinished",
+        &[
+            FunctionIdentity::ReadyPublicationFinalityClaim,
+            FunctionIdentity::ReadyPublicationFinalityPublish,
+            FunctionIdentity::ReadyCandidateStartClaim,
+            FunctionIdentity::ReadyCandidateStartRelease
+        ],
+        &[FunctionIdentity::ReadyPublicationFinalityRead],
+        READY_PUBLICATION_FINALITY_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::ReadyPublicationFinalityClaim,
+            FunctionIdentity::ReadyPublicationFinalityPublish,
+            FunctionIdentity::ReadyPublicationFinalityRead,
+            FunctionIdentity::ReadyCandidateStartClaim,
+            FunctionIdentity::ReadyCandidateStartRelease
+        ],
+        &[InvariantId::ReadyPublicationFinality]
+    ),
+    protocol!(
+        FlowClaimOwnership,
+        FlowClaimOwnershipV1,
+        &[AuthorityId::FlowClaimV1],
+        OwnershipClaim,
+        "vacant or continuously owned generation-bound reserved/pre-manager/manager-active/post-manager/active/abandoned ownership",
         &[
             FunctionIdentity::FlowClaimReserve,
-            FunctionIdentity::FlowClaimCommit,
-            FunctionIdentity::FlowClaimTake,
-            FunctionIdentity::FlowClaimRelease
+            FunctionIdentity::FlowClaimPrepareManager,
+            FunctionIdentity::FlowClaimEnterManager,
+            FunctionIdentity::FlowClaimFinishManagerSuccess,
+            FunctionIdentity::FlowClaimFinishManagerFailure,
+            FunctionIdentity::FlowClaimCancelBeforeManager,
+            FunctionIdentity::FlowClaimReleaseAfterManager,
+            FunctionIdentity::FlowClaimReleaseActive,
+            FunctionIdentity::FlowClaimAbandon
         ],
         &[
-            FunctionIdentity::FlowClaimTake,
-            FunctionIdentity::FlowClaimRelease
+            FunctionIdentity::FlowClaimReleaseAfterManager,
+            FunctionIdentity::FlowClaimReleaseActive,
+            FunctionIdentity::FlowClaimAbandon
         ],
         FLOW_CLAIM_TRANSITIONS,
         CAS_ORDERINGS,
         &[
             FunctionIdentity::FlowClaimReserve,
-            FunctionIdentity::FlowClaimCommit,
-            FunctionIdentity::FlowClaimTake,
-            FunctionIdentity::FlowClaimRelease
+            FunctionIdentity::FlowClaimPrepareManager,
+            FunctionIdentity::FlowClaimEnterManager,
+            FunctionIdentity::FlowClaimFinishManagerSuccess,
+            FunctionIdentity::FlowClaimFinishManagerFailure,
+            FunctionIdentity::FlowClaimCancelBeforeManager,
+            FunctionIdentity::FlowClaimReleaseAfterManager,
+            FunctionIdentity::FlowClaimReleaseActive,
+            FunctionIdentity::FlowClaimAbandon
         ],
         &[InvariantId::FlowClaimOwnership]
     ),
     protocol!(
         ManagerPublication,
-        GroupPublicationCore,
+        VersionClock,
         &[AuthorityId::ManagerState],
-        LifecycleState,
-        "phase, component completion, manager count",
+        GenerationOrVersion,
+        "checked monotonic manager topology version",
         &[
-            FunctionIdentity::GroupSocketTransitionsApplied,
             FunctionIdentity::GroupManagerStatePrepared,
-            FunctionIdentity::GroupSessionCommitted,
-            FunctionIdentity::GroupPublishCommitted,
-            FunctionIdentity::GroupPoison
+            FunctionIdentity::GroupPublishCommitted
         ],
         &[FunctionIdentity::GroupPublishCommitted],
-        GROUP_TRANSITIONS,
+        &[],
         CAS_ORDERINGS,
         &[FunctionIdentity::GroupPublishCommitted],
-        &[InvariantId::GroupPublication]
+        &[]
     ),
     protocol!(
         SocketGateAssociation,
-        ManagedSocketInner,
+        ManagedSocketInnerV1,
         &[
             AuthorityId::SocketTopology,
             AuthorityId::SocketAssociation,
             AuthorityId::SocketIo
         ],
         Publication,
-        "open/closed topology epoch and association epoch",
+        "CAS-owned open/closing/closed topology generation plus per-lane active/idle generation acknowledgement",
         &[
             FunctionIdentity::SocketCloseAndDrain,
+            FunctionIdentity::SocketIoAcquire,
             FunctionIdentity::SocketIoRelease
         ],
-        &[FunctionIdentity::SocketCloseAndDrain],
+        &[
+            FunctionIdentity::SocketCloseAndDrain,
+            FunctionIdentity::SocketIoAcquire
+        ],
         SOCKET_TRANSITIONS,
         CAS_ORDERINGS,
         &[
             FunctionIdentity::SocketCloseAndDrain,
+            FunctionIdentity::SocketIoAcquire,
             FunctionIdentity::SocketIoRelease
         ],
         &[InvariantId::SocketIoDrain]
     ),
     protocol!(
-        DescriptorCacheOwnership,
-        DescriptorCacheCore,
-        &[AuthorityId::SocketTopology],
+        WorkerSocketIoOwnership,
+        WorkerSocketIoOwnerV1,
+        &[AuthorityId::SocketDescriptor],
         OwnershipClaim,
-        "one registration claim per worker/socket lane",
+        "one physical socket owner per worker/socket lane",
         &[
-            FunctionIdentity::DescriptorCacheRegister,
-            FunctionIdentity::DescriptorCacheUnregister
+            FunctionIdentity::WorkerSocketIoPrepare,
+            FunctionIdentity::WorkerSocketIoRetire
         ],
-        &[FunctionIdentity::DescriptorRequestRevocation],
-        DESCRIPTOR_CACHE_TRANSITIONS,
+        &[FunctionIdentity::SocketIoAcquire],
+        WORKER_SOCKET_IO_TRANSITIONS,
         CAS_ORDERINGS,
         &[
-            FunctionIdentity::DescriptorCacheRegister,
-            FunctionIdentity::DescriptorCacheUnregister
+            FunctionIdentity::WorkerSocketIoPrepare,
+            FunctionIdentity::WorkerSocketIoRetire
         ],
-        &[InvariantId::DescriptorCacheOwnership]
-    ),
-    protocol!(
-        DescriptorGeneration,
-        ManagedSocketInner,
-        &[AuthorityId::SocketDescriptor, AuthorityId::SocketTopology],
-        GenerationOrVersion,
-        "published generation and per-worker acknowledgement",
-        &[
-            FunctionIdentity::DescriptorRequestRevocation,
-            FunctionIdentity::DescriptorAcknowledgeRevocation
-        ],
-        &[FunctionIdentity::DescriptorAcknowledgeRevocation],
-        &[],
-        LOAD_STORE_ORDERINGS,
-        &[
-            FunctionIdentity::DescriptorRequestRevocation,
-            FunctionIdentity::DescriptorAcknowledgeRevocation
-        ],
-        &[InvariantId::DescriptorRevocation]
+        &[InvariantId::WorkerSocketIoOwnership]
     ),
     protocol!(
         ReceiverGeneration,
-        ReceiverTransferCore,
-        &[AuthorityId::ReceiverClaim],
+        WorkerPublicationControlV1,
+        &[AuthorityId::ReceiverClaimV1],
         GenerationOrVersion,
-        "receiver generation published after resource installation",
+        "SPSC resource publication and consuming physical-resource acknowledgement",
         &[
             FunctionIdentity::ReceiverPublishReplacement,
             FunctionIdentity::ReceiverOwnerExit
@@ -384,9 +409,33 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[InvariantId::ReceiverTransfer]
     ),
     protocol!(
+        TransmitSessionBinding,
+        SessionBindingCoreV1,
+        &[AuthorityId::ProtocolTransmit, AuthorityId::SessionPoolTxV1],
+        OwnershipClaim,
+        "CAS-owned session generation, closed bit, and exact-session control reader count",
+        &[
+            FunctionIdentity::SendBindingAcquire,
+            FunctionIdentity::SendBindingRelease,
+            FunctionIdentity::SendBindingRebind
+        ],
+        &[
+            FunctionIdentity::SendBindingAcquire,
+            FunctionIdentity::SendBindingRebind
+        ],
+        SESSION_BINDING_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::SendBindingAcquire,
+            FunctionIdentity::SendBindingRelease,
+            FunctionIdentity::SendBindingRebind
+        ],
+        &[InvariantId::SendCompletion]
+    ),
+    protocol!(
         TransmitCompletion,
-        SendCompletionCore,
-        &[AuthorityId::ProtocolTransmit],
+        SendCompletionV1,
+        &[AuthorityId::ProtocolTransmit, AuthorityId::SessionPoolTxV1],
         LifecycleState,
         "sequence-indexed completion and retirement state",
         &[
@@ -416,55 +465,118 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[InvariantId::SendCompletion]
     ),
     protocol!(
-        ReceiveReplay,
-        ReceiveSession,
-        &[AuthorityId::ProtocolReceive, AuthorityId::SessionControl],
+        RelayReplyCorrelation,
+        RelayReplyCoreV1,
+        &[AuthorityId::ProtocolTransmit],
         LifecycleState,
-        "direction-local replay state",
-        &[FunctionIdentity::ReplayAdmit, FunctionIdentity::ReplayReset],
+        "bounded keyed or single-flight transport correlation slot with ABA generation and exact sealed origin/downstream identities",
+        &[
+            FunctionIdentity::RelayReplyReserve,
+            FunctionIdentity::RelayReplyPublish,
+            FunctionIdentity::RelayReplyConsume,
+            FunctionIdentity::RelayReplyBackendTerminal,
+            FunctionIdentity::RelayReplyReclaim
+        ],
+        &[
+            FunctionIdentity::RelayReplyReserve,
+            FunctionIdentity::RelayReplyConsume,
+            FunctionIdentity::RelayReplyBackendTerminal,
+            FunctionIdentity::RelayReplyReclaim
+        ],
+        RELAY_REPLY_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::RelayReplyReserve,
+            FunctionIdentity::RelayReplyPublish,
+            FunctionIdentity::RelayReplyConsume,
+            FunctionIdentity::RelayReplyBackendTerminal,
+            FunctionIdentity::RelayReplyReclaim
+        ],
+        &[InvariantId::RelayReplyCorrelation]
+    ),
+    protocol!(
+        ReceiveReplay,
+        ReceiveReplayCoreV1,
+        &[
+            AuthorityId::ProtocolReceive,
+            AuthorityId::SessionControl,
+            AuthorityId::SessionPoolRxV1
+        ],
+        LifecycleState,
+        "physically independent per-receive-session tagged replay ring and monotonic frontier",
+        &[
+            FunctionIdentity::ReplayBind,
+            FunctionIdentity::ReplayAdmit,
+            FunctionIdentity::ReplayRetire
+        ],
         &[FunctionIdentity::ReplayAdmit],
         &[],
         CAS_ORDERINGS,
-        &[FunctionIdentity::ReplayAdmit, FunctionIdentity::ReplayReset],
-        &[InvariantId::SendCompletion]
+        &[
+            FunctionIdentity::ReplayBind,
+            FunctionIdentity::ReplayAdmit,
+            FunctionIdentity::ReplayRetire
+        ],
+        &[InvariantId::ReceiveReplay]
     ),
     protocol!(
         ControlObservation,
-        ObservationLifecycleCore,
+        ControlObservationV1,
         &[AuthorityId::ControlObservation],
         Publication,
         "empty/polling/observed generation and exact binding",
         &[
             FunctionIdentity::ObservationBegin,
-            FunctionIdentity::ObservationFinishReceive,
-            FunctionIdentity::ObservationClear
+            FunctionIdentity::ObservationReceiveSucceeded,
+            FunctionIdentity::ObservationPublishExact,
+            FunctionIdentity::ObservationClearUnrelated
         ],
         &[FunctionIdentity::ObservationBlocksExact],
         OBSERVATION_TRANSITIONS,
         CAS_ORDERINGS,
         &[
             FunctionIdentity::ObservationBegin,
-            FunctionIdentity::ObservationFinishReceive,
-            FunctionIdentity::ObservationClear
+            FunctionIdentity::ObservationReceiveSucceeded,
+            FunctionIdentity::ObservationPublishExact,
+            FunctionIdentity::ObservationClearUnrelated
         ],
         &[InvariantId::ControlObservation]
     ),
     protocol!(
         ActivityPublication,
-        FlowTopologyCoordinator,
+        ActivityLane,
         &[AuthorityId::Activity],
         Publication,
         "single-writer sequence plus flow epoch and tick",
-        &[FunctionIdentity::FlowReaderRelease],
+        &[
+            FunctionIdentity::FlowReaderRelease,
+            FunctionIdentity::ActivityGenerationAdvance
+        ],
         &[FunctionIdentity::FlowCloseAndDrain],
-        &[],
-        LOAD_STORE_ORDERINGS,
-        &[FunctionIdentity::FlowReaderRelease],
+        ACTIVITY_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::FlowReaderRelease,
+            FunctionIdentity::ActivityGenerationAdvance
+        ],
         &[InvariantId::FlowReaderDrain]
     ),
     protocol!(
+        IcmpTimingPublication,
+        WorkerFlowSharedV1,
+        &[AuthorityId::SessionControl],
+        Publication,
+        "one word generation<<11 | wake<<6 | preparation; serialized control writer; strictly newer generation invalidates the previous settings; generation wrap rejected before publication; slot-boundary readers only",
+        &[FunctionIdentity::IcmpTimingPublish],
+        &[FunctionIdentity::IcmpTimingAcquire],
+        ICMP_TIMING_TRANSITIONS,
+        &[MemoryOrdering::Acquire, MemoryOrdering::Release],
+        &[FunctionIdentity::IcmpTimingPublish],
+        &[InvariantId::IcmpTimingPublication]
+    ),
+    protocol!(
         MaintenanceDeadline,
-        FlowRuntimeState,
+        WorkerFlowSharedV1,
         &[AuthorityId::Maintenance],
         Publication,
         "maintenance epoch and absolute deadline",
@@ -476,8 +588,21 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[InvariantId::MaintenancePublication]
     ),
     protocol!(
+        MaintenanceDeadlineIndex,
+        DeadlineUpdateSharedV1,
+        &[AuthorityId::Maintenance],
+        Publication,
+        "generation-tagged dirty-flow deadline index",
+        &[FunctionIdentity::MaintenancePublish],
+        &[FunctionIdentity::MaintenanceRead],
+        &[],
+        CAS_ORDERINGS,
+        &[FunctionIdentity::MaintenancePublish],
+        &[InvariantId::MaintenancePublication]
+    ),
+    protocol!(
         MaintenanceRepairOwnership,
-        FlowRuntimeState,
+        FlowRuntimeStateV1,
         &[AuthorityId::Maintenance],
         OwnershipClaim,
         "unowned or unique repair owner",
@@ -490,11 +615,11 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
     ),
     protocol!(
         WakeCoalescing,
-        FlowTopologyCoordinator,
+        FlowTopologyV1,
         &[
             AuthorityId::WakeGeneration,
             AuthorityId::WaitCoordination,
-            AuthorityId::RuntimeSupervisor,
+            AuthorityId::RuntimeSupervisorV1,
             AuthorityId::FlowWrite,
             AuthorityId::SocketTopology,
             AuthorityId::StatsPublication
@@ -518,22 +643,63 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[InvariantId::FlowReaderDrain, InvariantId::SocketIoDrain]
     ),
     protocol!(
+        ControlWakeCoalescing,
+        PendingWakeCoreV1,
+        &[AuthorityId::WakeGeneration],
+        WakeCoalescing,
+        "idempotent Release-store pending publication with capacity-one OS wake coalescing plus a monotonic Release-close observed with Acquire before and after sleeping",
+        &[
+            FunctionIdentity::ControlWakePublish,
+            FunctionIdentity::ControlWakeBeginDrain,
+            FunctionIdentity::ControlWakeClose
+        ],
+        &[FunctionIdentity::ControlWakeRecheck],
+        CONTROL_WAKE_TRANSITIONS,
+        LOAD_STORE_ORDERINGS,
+        &[
+            FunctionIdentity::ControlWakePublish,
+            FunctionIdentity::ControlWakeBeginDrain,
+            FunctionIdentity::ControlWakeRecheck,
+            FunctionIdentity::ControlWakeClose
+        ],
+        &[InvariantId::ControlWake]
+    ),
+    protocol!(
         ShutdownPublication,
-        ShutdownPublicationCore,
-        &[AuthorityId::RuntimeSupervisor],
+        ShutdownPublicationV1,
+        &[AuthorityId::RuntimeSupervisorV1],
         Publication,
-        "running/graceful/fatal owner and cause readiness",
-        &[FunctionIdentity::ShutdownPublishFatal],
+        "running/graceful/fatal owner with one central first cause and monotonic secondary evidence",
+        &[
+            FunctionIdentity::ShutdownPublishFatal,
+            FunctionIdentity::WorkerTerminationBegin
+        ],
         &[FunctionIdentity::SupervisorEnforceDeadline],
         SHUTDOWN_TRANSITIONS,
         CAS_ORDERINGS,
-        &[FunctionIdentity::ShutdownPublishFatal],
+        &[
+            FunctionIdentity::ShutdownPublishFatal,
+            FunctionIdentity::WorkerTerminationBegin
+        ],
         &[InvariantId::ShutdownPublication]
     ),
     protocol!(
+        ProcessShutdownDeadlineV1,
+        ProcessShutdownDeadlineCoreV1,
+        &[AuthorityId::RuntimeSupervisorV1],
+        LifecycleState,
+        "first publisher CAS fixes process-lifetime deadline; release completion follows explicit retirement; no rearm",
+        &[FunctionIdentity::ProcessDeadlineArm, FunctionIdentity::ProcessDeadlineCompleteAfterRetirement],
+        &[FunctionIdentity::ProcessDeadlineObserve],
+        PROCESS_DEADLINE_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[FunctionIdentity::ProcessDeadlineArm, FunctionIdentity::ProcessDeadlineCompleteAfterRetirement, FunctionIdentity::ProcessDeadlineObserve],
+        &[InvariantId::ProcessShutdownDeadlineV1]
+    ),
+    protocol!(
         ThreadOutcome,
-        ThreadOutcomeCore,
-        &[AuthorityId::RuntimeSupervisor],
+        ThreadOutcomePublicationV1,
+        &[AuthorityId::RuntimeSupervisorV1],
         LifecycleState,
         "empty/cause-ready/terminal-ready",
         &[
@@ -551,8 +717,8 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
     ),
     protocol!(
         AuditSlotPublication,
-        AuditSlotPublicationCore,
-        &[AuthorityId::RuntimeSupervisor],
+        AuditSlotPublicationV1,
+        &[AuthorityId::RuntimeSupervisorV1],
         LifecycleState,
         "unclaimed/registered/running/terminal/abandoned with payload-before-state publication",
         &[
@@ -574,7 +740,7 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
     ),
     protocol!(
         StatsFinality,
-        StatsFinalityCore,
+        StatsFinalityV1,
         &[AuthorityId::StatsPublication],
         LifecycleState,
         "producer lifecycle, FIFO marker and notification generation",
@@ -599,12 +765,120 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[InvariantId::StatsFinality]
     ),
     protocol!(
+        StatsReceiveFrontier,
+        OrderedLatencyCoreV1,
+        &[AuthorityId::StatsPublication],
+        Publication,
+        "packed ABA sequence plus free/reserved/received/complete/excluded state; one successful producer-local reservation CAS with at most one certification-race failure; an idle certification records a pre-RMW monotonic point and may authorize only candidates that strictly predate that point",
+        &[
+            FunctionIdentity::StatsReadFrontier,
+            FunctionIdentity::StatsReserveReceive,
+            FunctionIdentity::StatsPublishReceived,
+            FunctionIdentity::StatsCompleteReceive,
+            FunctionIdentity::StatsExcludeReceive,
+            FunctionIdentity::StatsPopComplete
+        ],
+        &[FunctionIdentity::StatsReadFrontier],
+        STATS_RECEIVE_FRONTIER_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::StatsReadFrontier,
+            FunctionIdentity::StatsReserveReceive,
+            FunctionIdentity::StatsPublishReceived,
+            FunctionIdentity::StatsCompleteReceive,
+            FunctionIdentity::StatsExcludeReceive,
+            FunctionIdentity::StatsPopComplete
+        ],
+        &[InvariantId::StatsReceiveFrontier]
+    ),
+    protocol!(
+        StatsWakeCoalescing,
+        StatsProducerV1,
+        &[AuthorityId::StatsPublication],
+        WakeCoalescing,
+        "single-producer Release pending store plus persistent thread wake token; durable SPSC/frontier state is authoritative",
+        &[
+            FunctionIdentity::StatsQueuePublication,
+            FunctionIdentity::StatsAcceptNext
+        ],
+        &[FunctionIdentity::StatsAcceptNext],
+        STATS_WAKE_TRANSITIONS,
+        LOAD_STORE_ORDERINGS,
+        &[
+            FunctionIdentity::StatsQueuePublication,
+            FunctionIdentity::StatsAcceptNext
+        ],
+        &[InvariantId::StatsWakeCoalescing]
+    ),
+    protocol!(
+        DiagnosticWakeCoalescingV1,
+        SpscWakeCoreV1,
+        &[AuthorityId::Diagnostic],
+        WakeCoalescing,
+        "Release-published persistent wake token; durable diagnostic SPSC and finality state remain authoritative",
+        &[
+            FunctionIdentity::DiagnosticTryPublish,
+            FunctionIdentity::DiagnosticProducerSeal,
+            FunctionIdentity::DiagnosticFinalizationRequest
+        ],
+        &[FunctionIdentity::DiagnosticDrain],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[
+            FunctionIdentity::DiagnosticTryPublish,
+            FunctionIdentity::DiagnosticDrain
+        ],
+        &[
+            InvariantId::DeferredDiagnosticPublication,
+            InvariantId::DiagnosticShutdownFinality
+        ]
+    ),
+    protocol!(
+        PrinterReadinessPublicationV1,
+        PrinterReadinessSharedV1,
+        &[AuthorityId::Diagnostic],
+        Publication,
+        "one-shot Release publication observed with Acquire before supervisor startup continues",
+        &[FunctionIdentity::PrinterReadinessPublish],
+        &[FunctionIdentity::PrinterReadinessAwait],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::PrinterReadinessPublish],
+        &[InvariantId::OutputSinkExclusive]
+    ),
+    protocol!(
+        RuntimeStopPublicationV1,
+        exact(crate::runtime_support::RuntimeStopCoreV1),
+        &[AuthorityId::RuntimeSupervisorV1],
+        Publication,
+        "monotonic Release-published stop request observed by worker-local narrow capabilities",
+        &[FunctionIdentity::RuntimeStopPublish],
+        &[FunctionIdentity::RuntimeStopRead],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::RuntimeStopPublish],
+        &[InvariantId::ShutdownPublication]
+    ),
+    protocol!(
+        FlowSnapshotPublication,
+        FlowSnapshotPublicationV1,
+        &[AuthorityId::FlowRead, AuthorityId::FlowWrite],
+        Publication,
+        "packed (generation, immutable slot) identity",
+        &[FunctionIdentity::FlowSnapshotPublish],
+        &[FunctionIdentity::FlowSnapshotRead],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::FlowSnapshotPublish],
+        &[InvariantId::FlowReaderDrain]
+    ),
+    protocol!(
         IdentityGeneration,
-        RuntimeSupervisor,
+        IdentityGenerationV1,
         &[
             AuthorityId::IdentityAllocation,
             AuthorityId::ResetBudget,
-            AuthorityId::RuntimeSupervisor
+            AuthorityId::RuntimeSupervisorV1
         ],
         MonotonicCounter,
         "checked nonzero identity",
@@ -616,29 +890,164 @@ pub(crate) const ATOMIC_PROTOCOL_RECORDS: &[AtomicProtocolRecord] = &[
         &[]
     ),
     protocol!(
-        PacingDeadline,
-        GlobalSyncPacer,
-        &[AuthorityId::Pacing],
-        Publication,
-        "last-send monotonic deadline tick",
-        &[FunctionIdentity::PacingPublish],
-        &[FunctionIdentity::PacingRead],
-        PACING_TRANSITIONS,
-        &[MemoryOrdering::Relaxed],
-        &[FunctionIdentity::PacingPublish],
-        &[InvariantId::PacingPublication]
-    ),
-    protocol!(
         DiagnosticCounter,
-        RuntimeSupervisor,
+        DiagnosticSequenceV1,
         &[AuthorityId::DiagnosticCounter, AuthorityId::Diagnostic],
         DiagnosticOnly,
-        "saturating diagnostic counter",
+        "monotonic diagnostic sequence counter",
         &[FunctionIdentity::DiagnosticIncrement],
         &[FunctionIdentity::DiagnosticRead],
         &[],
-        DIAGNOSTIC_ORDERINGS,
+        LOAD_STORE_ORDERINGS,
         &[FunctionIdentity::DiagnosticIncrement],
         &[]
     ),
-];
+    protocol!(
+        RuntimeReadinessV1,
+        RuntimeReadinessCoreV1,
+        &[AuthorityId::RuntimeSupervisorV1],
+        LifecycleState,
+        "expected/ready/failed worker slots and constructed/workers-spawned/all-ready/serving runtime phase",
+        &[
+            FunctionIdentity::ReadinessWorkersSpawned,
+            FunctionIdentity::ReadinessActivate,
+            FunctionIdentity::ReadinessPublish,
+            FunctionIdentity::ReadinessFail,
+            FunctionIdentity::ReadinessAwait,
+            FunctionIdentity::ReadinessServe
+        ],
+        &[
+            FunctionIdentity::ReadinessWorkersSpawned,
+            FunctionIdentity::ReadinessAwait,
+            FunctionIdentity::ReadinessServe
+        ],
+        RUNTIME_READINESS_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::ReadinessWorkersSpawned,
+            FunctionIdentity::ReadinessActivate,
+            FunctionIdentity::ReadinessPublish,
+            FunctionIdentity::ReadinessAwait,
+            FunctionIdentity::ReadinessServe,
+            FunctionIdentity::ReadinessFail
+        ],
+        &[InvariantId::RuntimeReadiness]
+    ),
+    protocol!(
+        DiagnosticPublicationV1,
+        DeferredSpscCoreV1,
+        &[AuthorityId::Diagnostic],
+        LifecycleState,
+        "unique SPSC endpoints, Release head/tail publication, immediate full/empty return, and detail lease disposition",
+        &[
+            FunctionIdentity::DiagnosticTryPublish,
+            FunctionIdentity::DiagnosticDrain,
+            FunctionIdentity::DiagnosticDetailClaim,
+            FunctionIdentity::DiagnosticDetailReturn
+        ],
+        &[
+            FunctionIdentity::DiagnosticTryPublish,
+            FunctionIdentity::DiagnosticDrain
+        ],
+        DIAGNOSTIC_PUBLICATION_TRANSITIONS,
+        LOAD_STORE_ORDERINGS,
+        &[
+            FunctionIdentity::DiagnosticTryPublish,
+            FunctionIdentity::DiagnosticDrain,
+            FunctionIdentity::DiagnosticDetailClaim,
+            FunctionIdentity::DiagnosticDetailReturn
+        ],
+        &[InvariantId::DeferredDiagnosticPublication]
+    ),
+    protocol!(
+        DiagnosticFinalityV1,
+        DeferredProducerFinalityCoreV1,
+        &[AuthorityId::Diagnostic],
+        LifecycleState,
+        "registered producer count, one finalization request, and final-drain readiness in one CAS-owned state word",
+        &[
+            FunctionIdentity::DiagnosticProducerSeal,
+            FunctionIdentity::DiagnosticFinalizationRequest
+        ],
+        &[FunctionIdentity::DiagnosticFinalDrain],
+        DIAGNOSTIC_FINALITY_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::DiagnosticProducerSeal,
+            FunctionIdentity::DiagnosticFinalizationRequest,
+            FunctionIdentity::DiagnosticFinalDrain
+        ],
+        &[InvariantId::DiagnosticShutdownFinality]
+    ),
+    protocol!(
+        DiagnosticSinkLifecycleV1,
+        StartupSinkTransactionCoreV1,
+        &[AuthorityId::Diagnostic],
+        LifecycleState,
+        "startup, active, or irreversibly degraded sink ownership",
+        &[
+            FunctionIdentity::DiagnosticSinkHandoff,
+            FunctionIdentity::DiagnosticSinkDegrade
+        ],
+        &[FunctionIdentity::DiagnosticSinkEmit],
+        DIAGNOSTIC_SINK_TRANSITIONS,
+        CAS_ORDERINGS,
+        &[
+            FunctionIdentity::DiagnosticSinkHandoff,
+            FunctionIdentity::DiagnosticSinkDegrade
+        ],
+        &[InvariantId::OutputSinkExclusive]
+    ),
+    protocol!(
+        DiagnosticOutputFailure,
+        StdoutFailureLatchV1,
+        &[AuthorityId::DiagnosticCounter],
+        DiagnosticOnly,
+        "monotonic stdout failure latch",
+        &[FunctionIdentity::DiagnosticSinkDegrade],
+        &[FunctionIdentity::DiagnosticSinkEmit],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::DiagnosticSinkDegrade],
+        &[InvariantId::OutputSinkExclusive]
+    ),
+    protocol!(
+        StartupOutputLifecycle,
+        StartupOutputGateV1,
+        &[AuthorityId::Diagnostic],
+        LifecycleState,
+        "startup direct-output gate closes permanently at sink handoff",
+        &[FunctionIdentity::DiagnosticSinkHandoff],
+        &[FunctionIdentity::DiagnosticSinkEmit],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::DiagnosticSinkHandoff],
+        &[InvariantId::OutputSinkExclusive]
+    ),
+    protocol!(
+        RuntimeWaitAudit,
+        RuntimeWaitAuditAtomicV1,
+        &[AuthorityId::WaitCoordination],
+        DiagnosticOnly,
+        "audit-only runtime wait graph counters and snapshots",
+        &[FunctionIdentity::RuntimeWaitAuditWrite],
+        &[FunctionIdentity::RuntimeWaitAuditRead],
+        &[],
+        LOAD_STORE_ORDERINGS,
+        &[FunctionIdentity::RuntimeWaitAuditWrite],
+        &[]
+    ),
+    protocol!(
+        EmergencyFailureLatch,
+        EmergencyFailureLatch,
+        &[AuthorityId::RuntimeSupervisorV1],
+        Publication,
+        "preallocated monotonic first-failure code and bounded secondary evidence",
+        &[FunctionIdentity::EmergencyFailureLatchPublish],
+        &[FunctionIdentity::EmergencyFailureLatchRead],
+        &[],
+        CAS_ORDERINGS,
+        &[FunctionIdentity::EmergencyFailureLatchPublish],
+        &[InvariantId::ShutdownPublication]
+    ),
+}

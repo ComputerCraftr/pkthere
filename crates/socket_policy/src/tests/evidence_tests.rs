@@ -1,4 +1,4 @@
-use crate::{SocketEvidenceKey, SocketRole};
+use crate::v1::{SocketEvidenceKey, SocketRole};
 use socket2::Domain;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 

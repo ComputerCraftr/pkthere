@@ -1,28 +1,39 @@
-use super::availability::classify_creation_failure;
-use super::availability::{CollectionAvailability, classify_availability};
-use super::contract::require_case_contract;
-use super::implementation::{require_same_packet_ids, require_untrusted_raw_kernel_id};
-use super::raw::verify_forwarder_kernel_evidence;
+use super::RealityCaseTerminalResultV1;
 use super::{VerificationErrorKind, verify};
 use crate::packet_diagnostics::DiagnosticLogIndex;
 use crate::socket_reality::case::{
-    ConnectionScenario, RealityCase, RealityOperation, RealitySocketPath,
+    ConnectionScenario, RealityCase, RealityOperation, SocketCreationPath,
 };
+use crate::socket_reality::collect::collect_udp_connected_filter;
 use crate::socket_reality::collect::collect_udp_datagram;
-use crate::socket_reality::evidence::{CallResult, ForwarderEvidence, ForwarderProcessEvidence};
+use crate::socket_reality::evidence::{
+    CallResult, DirectSocketEvidence, ForwarderEvidence, ForwarderProcessEvidence,
+    RawReceiveEvidence,
+};
 use crate::socket_reality::evidence::{
     IcmpDgramCollectionOutcome, IcmpDgramEvidence, OsErrorEvidence, ProbeSocketEvidence,
-    SocketCreateEvidence,
+    SocketCreateEvidence, SocketDisconnectEvidence,
 };
 use crate::socket_reality::evidence::{ProbeSocketId, RealityEvidence, SocketCall};
 use crate::socket_reality::requirement::{
     CollectionAuthority, RealityPlatform, RealityRequirement,
 };
-use pkthere_socket_policy::SocketCreationFailureClass;
-use pkthere_socket_policy::SocketRole;
+use crate::socket_reality::verify::availability::{CollectionAvailability, classify_availability};
+use crate::socket_reality::verify::availability::{
+    classify_creation_failure, primary_creation_error,
+};
+use crate::socket_reality::verify::contract::require_case_contract;
+use crate::socket_reality::verify::implementation::{
+    require_same_packet_ids, require_untrusted_raw_kernel_id,
+};
+use crate::socket_reality::verify::raw::verify_forwarder_kernel_evidence;
+use pkthere_socket_policy::v1::SocketCreationFailureClass;
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use socket2::Protocol;
 use socket2::{Domain, Type};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{WSAEMFILE, WSAEPROTONOSUPPORT};
 
 fn udp_case() -> RealityCase {
     RealityCase {
@@ -30,7 +41,7 @@ fn udp_case() -> RealityCase {
         target_domain: None,
         protocol: SupportedProtocol::UDP,
         socket_type: Type::DGRAM,
-        socket_path: RealitySocketPath::Datagram,
+        socket_path: SocketCreationPath::Datagram,
         policy_role: SocketRole::Listener,
         connection_scenario: ConnectionScenario::DirectUnconnected,
         operation: RealityOperation::DatagramReceiveEvidence,
@@ -44,7 +55,46 @@ fn udp_evidence(case: RealityCase) -> RealityEvidence {
 #[test]
 fn valid_evidence_verifies_without_collector_conclusions() {
     let case = udp_case();
-    verify(case, &udp_evidence(case)).expect("verify valid evidence");
+    let verified = verify(case, &udp_evidence(case)).expect("verify valid evidence");
+    assert_eq!(verified.execution_fingerprint.os, std::env::consts::OS);
+    assert_eq!(
+        verified.execution_fingerprint.architecture,
+        std::env::consts::ARCH
+    );
+    assert!(!verified.execution_fingerprint.kernel_release.is_empty());
+    assert_eq!(verified.execution_fingerprint.requested_case, case);
+    assert_eq!(
+        verified.execution_fingerprint.requested_socket,
+        case.socket_create_spec()
+    );
+}
+
+#[test]
+fn unavailable_and_failed_terminals_never_count_as_behavioral_passes() {
+    assert!(RealityCaseTerminalResultV1::ExecutedPass.is_behaviorally_executed());
+    assert!(
+        RealityCaseTerminalResultV1::FallbackExecuted {
+            primary_failure: SocketCreationFailureClass::UnsupportedCandidate,
+            primary_os_code: Some(1),
+            fallback_spec: udp_case().socket_create_spec(),
+            fallback_evidence: "exact-test-fallback",
+        }
+        .is_behaviorally_executed()
+    );
+    assert!(
+        !RealityCaseTerminalResultV1::Unavailable {
+            failure_class: SocketCreationFailureClass::UnsupportedCandidate,
+            os_code: Some(1),
+            failed_stage: "socket-create-primary",
+        }
+        .is_behaviorally_executed()
+    );
+    assert!(
+        !RealityCaseTerminalResultV1::ExecutedFail {
+            failed_stage: "receive",
+        }
+        .is_behaviorally_executed()
+    );
 }
 
 #[test]
@@ -55,7 +105,7 @@ fn raw_disconnect_contract_accepts_both_production_roles() {
             target_domain: None,
             protocol: SupportedProtocol::ICMP,
             socket_type: Type::RAW,
-            socket_path: RealitySocketPath::RawIcmp,
+            socket_path: SocketCreationPath::RawIcmp,
             policy_role,
             connection_scenario: ConnectionScenario::DirectConnected,
             operation: RealityOperation::SocketDisconnect,
@@ -87,7 +137,7 @@ fn changing_each_requested_dimension_is_rejected() {
         },
         RealityCase {
             socket_type: Type::RAW,
-            socket_path: RealitySocketPath::RawIcmp,
+            socket_path: SocketCreationPath::RawIcmp,
             ..case
         },
         RealityCase {
@@ -103,7 +153,7 @@ fn changing_each_requested_dimension_is_rejected() {
             ..case
         },
         RealityCase {
-            socket_path: RealitySocketPath::RawIcmp,
+            socket_path: SocketCreationPath::RawIcmp,
             ..case
         },
     ];
@@ -123,8 +173,8 @@ fn independent_requirement_availability_outcomes_are_typed() {
     );
     assert_eq!(
         classify_availability(
-            true,
-            CollectionAvailability::AuthoritativeUnsupported(
+            false,
+            CollectionAvailability::AuthoritativeUnavailable(
                 SocketCreationFailureClass::UnsupportedCandidate
             )
         ),
@@ -133,19 +183,72 @@ fn independent_requirement_availability_outcomes_are_typed() {
     assert_eq!(
         classify_availability(
             false,
-            CollectionAvailability::AuthoritativeUnsupported(
+            CollectionAvailability::AuthoritativeUnavailable(
                 SocketCreationFailureClass::UnsupportedCandidate
             )
         ),
-        Err(VerificationErrorKind::RequiredButUnavailable)
+        Ok(())
     );
     assert_eq!(
         classify_availability(
-            true,
-            CollectionAvailability::Failed(SocketCreationFailureClass::PermissionDenied)
+            false,
+            CollectionAvailability::FallbackExecuted(
+                SocketCreationFailureClass::UnsupportedCandidate
+            )
         ),
-        Err(VerificationErrorKind::EvidenceMismatch)
+        Err(VerificationErrorKind::PolicyCapabilityContradiction)
     );
+    assert_eq!(
+        classify_availability(
+            false,
+            CollectionAvailability::AuthoritativeUnavailable(
+                SocketCreationFailureClass::PermissionDenied
+            )
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn raw_permission_denial_is_typed_unavailable_and_never_a_behavioral_pass() {
+    let case = RealityCase {
+        domain: Domain::IPV4,
+        target_domain: None,
+        protocol: SupportedProtocol::ICMP,
+        socket_type: Type::RAW,
+        socket_path: SocketCreationPath::RawIcmp,
+        policy_role: SocketRole::Listener,
+        connection_scenario: ConnectionScenario::DirectConnected,
+        operation: RealityOperation::SocketDisconnect,
+    };
+    let permission_denied = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "privileged raw socket unavailable",
+    );
+    let evidence = RealityEvidence::SocketDisconnect(SocketDisconnectEvidence {
+        attempt: CallResult::OsError(OsErrorEvidence::from(&permission_denied)),
+    });
+    let verified = super::verify_requirement(
+        RealityRequirement {
+            platform: RealityPlatform::current(),
+            case,
+            collection_authority: CollectionAuthority::DirectSocket,
+            required: true,
+            coverage_owner: "raw_permission_boundary",
+        },
+        &evidence,
+    )
+    .expect("permission denial is exact operation-derived availability evidence");
+
+    assert!(matches!(
+        verified.terminal_result,
+        RealityCaseTerminalResultV1::Unavailable {
+            failure_class: SocketCreationFailureClass::PermissionDenied,
+            os_code: None,
+            failed_stage: "socket-create-primary",
+        }
+    ));
+    assert!(!verified.terminal_result.is_behaviorally_executed());
 }
 
 #[cfg(unix)]
@@ -165,13 +268,67 @@ fn reality_creation_failure_classes_match_the_fallback_contract() {
 
 #[test]
 #[cfg(unix)]
-fn unix_unsupported_primary_is_recorded_when_exact_fallback_accepts_it() {
+fn fallback_primary_failure_is_bound_to_the_recorded_socket_identity() {
+    let case = udp_case();
+    let failed_id = ProbeSocketId(1);
+    let successful_id = ProbeSocketId(2);
+    let unsupported = std::io::Error::from_raw_os_error(libc::EPROTONOSUPPORT);
+    let socket = |socket_id, result| ProbeSocketEvidence {
+        create: SocketCreateEvidence {
+            socket_id,
+            domain: case.domain,
+            socket_type: case.socket_type,
+            protocol: None,
+            result,
+        },
+        calls: Vec::new(),
+    };
+    let primary = DirectSocketEvidence {
+        sockets: vec![
+            socket(
+                failed_id,
+                CallResult::OsError(OsErrorEvidence::from(&unsupported)),
+            ),
+            socket(successful_id, CallResult::Ok(())),
+        ],
+    };
+    let evidence = |primary_socket| {
+        RealityEvidence::RawReceive(RawReceiveEvidence::FallbackExecuted {
+            primary: primary.clone(),
+            primary_socket,
+            fallback_spec: case.socket_create_spec(),
+            fallback: ForwarderEvidence {
+                processes: Vec::new(),
+                client_sent: Vec::new(),
+                client_received: CallResult::Ok(Vec::new()),
+            },
+        })
+    };
+
+    assert!(
+        primary_creation_error(&evidence(successful_id))
+            .expect("selected primary socket exists")
+            .is_none(),
+        "a failure from another modulo/socket owner must not authorize fallback"
+    );
+    assert_eq!(
+        primary_creation_error(&evidence(failed_id))
+            .expect("selected primary socket exists")
+            .and_then(|error| error.raw_os_error),
+        Some(libc::EPROTONOSUPPORT)
+    );
+    assert!(primary_creation_error(&evidence(ProbeSocketId(99))).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn unix_unsupported_primary_is_recorded_as_nonpassing_unavailable() {
     assert_unsupported_production_primary_is_recorded(libc::EPROTONOSUPPORT);
 }
 
 #[cfg(windows)]
 #[test]
-fn windows_unsupported_primary_is_recorded_when_exact_fallback_accepts_it() {
+fn windows_unsupported_primary_is_recorded_as_nonpassing_unavailable() {
     assert_unsupported_production_primary_is_recorded(
         windows_sys::Win32::Networking::WinSock::WSAEPROTONOSUPPORT,
     );
@@ -180,8 +337,6 @@ fn windows_unsupported_primary_is_recorded_when_exact_fallback_accepts_it() {
 #[cfg(windows)]
 #[test]
 fn windows_reality_creation_failure_classes_match_the_fallback_contract() {
-    use windows_sys::Win32::Networking::WinSock::{WSAEMFILE, WSAEPROTONOSUPPORT};
-
     let unsupported = std::io::Error::from_raw_os_error(WSAEPROTONOSUPPORT);
     assert_eq!(
         classify_creation_failure(&OsErrorEvidence::from(&unsupported)),
@@ -200,7 +355,7 @@ fn assert_unsupported_production_primary_is_recorded(error_code: i32) {
         target_domain: None,
         protocol: SupportedProtocol::ICMP,
         socket_type: Type::DGRAM,
-        socket_path: RealitySocketPath::Datagram,
+        socket_path: SocketCreationPath::Datagram,
         policy_role: SocketRole::Upstream,
         connection_scenario: ConnectionScenario::DirectConnected,
         operation: RealityOperation::IcmpDgramReceiveId,
@@ -208,7 +363,7 @@ fn assert_unsupported_production_primary_is_recorded(error_code: i32) {
     let socket_id = ProbeSocketId(1);
     let unsupported = std::io::Error::from_raw_os_error(error_code);
     let evidence = RealityEvidence::IcmpDgram(IcmpDgramEvidence {
-        direct: crate::socket_reality::evidence::DirectSocketEvidence {
+        direct: DirectSocketEvidence {
             sockets: vec![ProbeSocketEvidence {
                 create: SocketCreateEvidence {
                     socket_id,
@@ -235,13 +390,21 @@ fn assert_unsupported_production_primary_is_recorded(error_code: i32) {
         },
         &evidence,
     )
-    .expect("unsupported primary candidate must follow its exact fallback contract");
+    .expect("unsupported primary candidate must remain typed measured evidence");
 
     assert!(matches!(
         verified.facts,
         super::DerivedFacts::SocketUnavailable {
             failure_class: SocketCreationFailureClass::UnsupportedCandidate,
             raw_os_error: Some(code),
+        } if code == error_code
+    ));
+    assert!(matches!(
+        verified.terminal_result,
+        RealityCaseTerminalResultV1::Unavailable {
+            failure_class: SocketCreationFailureClass::UnsupportedCandidate,
+            os_code: Some(code),
+            failed_stage: "socket-create-primary",
         } if code == error_code
     ));
 }
@@ -282,7 +445,7 @@ fn splicing_getsockname_from_another_socket_is_rejected() {
         .expect("receiver evidence");
     for call in &mut receiver.calls {
         if let SocketCall::GetSockName { result } = &mut call.call {
-            *result = crate::socket_reality::evidence::CallResult::Ok(sender_addr);
+            *result = CallResult::Ok(sender_addr);
         }
     }
     assert!(verify(case, &RealityEvidence::DatagramReceive(evidence)).is_err());
@@ -295,8 +458,7 @@ fn removing_connection_lifecycle_is_rejected() {
         operation: RealityOperation::ConnectedPeerFiltering,
         ..udp_case()
     };
-    let mut evidence = crate::socket_reality::collect::collect_udp_connected_filter(&case)
-        .expect("collect connected evidence");
+    let mut evidence = collect_udp_connected_filter(&case).expect("collect connected evidence");
     let receiver = evidence
         .direct
         .sockets

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib
 
-from .config import LOG_DIR, required, required_int
-from .processes import wait_for
+from docker.alpine.pkthere_harness.config import LOG_DIR, required, required_int
+from docker.alpine.pkthere_harness.processes import wait_for
 
 
 def attacker() -> None:
@@ -36,14 +36,14 @@ def attacker() -> None:
         start=50,
     ):
         send(
-            ip(src=attacker_ip, dst=server)
+            ip(src=expected_client, dst=server)
             / icmp(type=8, code=0, id=destination_id, seq=seq)
             / raw(load=payload),
             verbose=False,
         )
 
     send(
-        ip(src=attacker_ip, dst=server)
+        ip(src=expected_client, dst=server)
         / icmp(type=8, code=0, id=destination_id - 1, seq=41)
         / raw(load=bytes([0x90]) + b"wrong-destination-id"),
         verbose=False,

@@ -1,6 +1,11 @@
 use super::ManagedSocketError;
+#[cfg(not(windows))]
+use crate::net::socket::unavailable_platform_io_error;
+use crate::runtime_support::publish_process_fatal_static;
 use std::io;
 use std::net::SocketAddr;
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{WSAEINVAL, WSAENOTCONN};
 
 pub(super) const ASSOCIATION_MODE_BITS: u32 = 3;
 pub(super) const ASSOCIATION_MODE_MASK: u64 = (1 << ASSOCIATION_MODE_BITS) - 1;
@@ -53,9 +58,9 @@ impl PublishedAssociation {
             3 => PublishedAssociationMode::Transitioning,
             4 => PublishedAssociationMode::Retired,
             _ => {
-                crate::runtime_support::publish_process_fatal(format_args!(
-                    "managed socket published an invalid association mode"
-                ));
+                publish_process_fatal_static(
+                    "managed socket published an invalid association mode",
+                );
                 PublishedAssociationMode::Poisoned
             }
         }
@@ -72,15 +77,51 @@ pub(crate) enum ManagedSendPath {
     Unconnected,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ManagedSendResult {
-    pub(crate) length: usize,
-    pub(crate) path: ManagedSendPath,
+    pub(super) length: usize,
+    pub(super) path: ManagedSendPath,
 }
 
 impl ManagedSendResult {
-    pub(crate) const fn used_unconnected_send(self) -> bool {
+    pub(crate) const fn length(&self) -> usize {
+        self.length
+    }
+
+    pub(crate) const fn used_unconnected_send(&self) -> bool {
         !matches!(self.path, ManagedSendPath::Connected)
+    }
+}
+
+#[cfg(test)]
+#[must_use = "modeled backend execution must mint its sealed terminal result"]
+pub(crate) struct ModeledManagedSendBackendV1 {
+    length: usize,
+    path: ManagedSendPath,
+}
+
+#[cfg(test)]
+impl ModeledManagedSendBackendV1 {
+    pub(crate) const fn connected(length: usize) -> Self {
+        Self {
+            length,
+            path: ManagedSendPath::Connected,
+        }
+    }
+
+    #[cfg(all(not(miri), not(loom)))]
+    pub(crate) const fn unconnected(length: usize) -> Self {
+        Self {
+            length,
+            path: ManagedSendPath::Unconnected,
+        }
+    }
+
+    pub(crate) fn execute(self) -> ManagedSendResult {
+        ManagedSendResult {
+            length: self.length,
+            path: self.path,
+        }
     }
 }
 
@@ -102,17 +143,6 @@ pub(crate) enum AssociationState {
     Retired {
         epoch: u64,
     },
-}
-
-impl AssociationState {
-    pub(crate) const fn epoch(self) -> u64 {
-        match self {
-            Self::Unconnected { epoch }
-            | Self::Connected { epoch, .. }
-            | Self::Poisoned { epoch, .. }
-            | Self::Retired { epoch } => epoch,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,20 +196,18 @@ pub(super) fn next_association_epoch(
 }
 
 pub(super) fn peer_absent_error(error: &io::Error) -> bool {
-    if matches!(
+    matches!(
         error.kind(),
         io::ErrorKind::NotConnected | io::ErrorKind::InvalidInput | io::ErrorKind::AddrNotAvailable
-    ) {
-        return true;
-    }
+    ) || platform_peer_absent_error(error)
+}
 
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Networking::WinSock::{WSAEINVAL, WSAENOTCONN};
+#[cfg(windows)]
+fn platform_peer_absent_error(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(WSAEINVAL) | Some(WSAENOTCONN))
+}
 
-        return matches!(error.raw_os_error(), Some(WSAEINVAL) | Some(WSAENOTCONN));
-    }
-
-    #[cfg(not(windows))]
-    false
+#[cfg(not(windows))]
+fn platform_peer_absent_error(error: &io::Error) -> bool {
+    unavailable_platform_io_error(error)
 }

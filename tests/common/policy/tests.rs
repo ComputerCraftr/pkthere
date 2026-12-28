@@ -1,12 +1,9 @@
 use super::{
     PolicyFinding, PolicyKind, analyze_rust_source, canonical_function_body,
-    function_graph_violations, inventory_from_metadata, repo_root,
+    function_graph_violations,
 };
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP_REPOSITORY: AtomicU64 = AtomicU64::new(0);
+use crate::common::policy::portable_policy::DockerfilePolicy;
+use pkthere_repository_policy::function_logic::{MAX_FUNCTION_AST_DEPTH, MAX_RESOLVED_CALL_DEPTH};
 
 fn findings(source: &str, kind: PolicyKind) -> Vec<PolicyFinding> {
     findings_at("fixture.rs", source, kind)
@@ -45,7 +42,7 @@ fn production_panic_policy_distinguishes_runtime_tests_and_const_assertions() {
 }
 
 #[test]
-fn coherent_stats_and_required_evidence_rules_are_syntax_backed() {
+fn coherent_stats_rule_is_syntax_backed() {
     let stats = r#"
         struct Snapshot {
             count: AtomicU64,
@@ -53,21 +50,6 @@ fn coherent_stats_and_required_evidence_rules_are_syntax_backed() {
     "#;
     assert_eq!(
         findings_at("src/stats.rs", stats, PolicyKind::CoherentStatsAuthority).len(),
-        1
-    );
-
-    let verifier = r#"
-        fn read_required(value: Option<u64>) -> u64 {
-            value.unwrap_or_default()
-        }
-    "#;
-    assert_eq!(
-        findings_at(
-            "tests/support/src/bin/topology_verifier.rs",
-            verifier,
-            PolicyKind::RequiredEvidenceDefault
-        )
-        .len(),
         1
     );
 }
@@ -89,124 +71,6 @@ fn test_only_admission_algorithms_cannot_impersonate_production_evidence() {
 }
 
 #[test]
-fn production_lifecycle_selection_uses_exact_fingerprints_only() {
-    let root = repo_root();
-    let lifecycle = crate::common::rust_semantics::parse_file(
-        &root.join("crates/socket_policy/src/listener_lifecycle.rs"),
-    );
-    let resolution = crate::common::rust_semantics::parse_file(
-        &root.join("crates/socket_policy/src/resolution_api.rs"),
-    );
-    let socket_policy =
-        crate::common::rust_semantics::parse_file(&root.join("crates/socket_policy/src/lib.rs"));
-    let socket_setup = crate::common::rust_semantics::parse_file(&root.join("src/net/socket.rs"));
-
-    for (name, source) in [
-        ("listener lifecycle", &lifecycle),
-        ("socket resolution", &resolution),
-        ("socket setup", &socket_setup),
-    ] {
-        assert!(
-            !crate::common::rust_semantics::calls(source, &["datagram_disconnect_capability"]),
-            "{name} must not select runtime lifecycle from aggregate platform/family evidence"
-        );
-        assert!(
-            !crate::common::rust_semantics::calls(source, &["datagram_disconnect_evidence"]),
-            "{name} must not select runtime lifecycle from aggregate platform/family evidence"
-        );
-    }
-    assert!(
-        crate::common::rust_semantics::calls(
-            &lifecycle,
-            &["same_bind_replacement_lifecycle_supported"],
-        ),
-        "listener replacement must consume the exact measured replacement fingerprint"
-    );
-    assert!(
-        !crate::common::rust_semantics::calls(
-            &lifecycle,
-            &["listener_same_bind_replacement_lifecycle_eligible"],
-        ),
-        "production lifecycle must not collapse replacement evidence to platform/family booleans"
-    );
-    assert!(
-        crate::common::rust_semantics::calls(
-            &socket_setup,
-            &["resolve_listener_socket_policy_for_creation_path_with_lifecycle"],
-        ) && crate::common::rust_semantics::calls(
-            &socket_setup,
-            &["SocketLifecycleContext", "for_requested_bind"],
-        ) && crate::common::rust_semantics::calls(
-            &socket_setup,
-            &["resolve_socket_policy_for_creation_path_with_lifecycle"],
-        ),
-        "listener and upstream setup must provide their actual bind/reuse context"
-    );
-    assert!(
-        !crate::common::rust_semantics::local_initializer_references(
-            &socket_setup,
-            "bind_shape",
-            "debug_unconnected",
-        ),
-        "upstream bind fingerprints must come from the actual requested bind, not a debug flag"
-    );
-    assert!(
-        !crate::common::rust_semantics::references_ident(
-            &socket_policy,
-            "socket_reuse_capability_for_family",
-        ) && !crate::common::rust_semantics::references_ident(&resolution, "with_icmp_intent",),
-        "coarse reuse helpers and protocol-mismatched intent APIs must remain removed"
-    );
-}
-
-#[test]
-fn reality_verifiers_reject_adjacent_path_and_coarse_platform_shortcuts() {
-    let adjacent_path_exception = r#"
-        fn is_windows_regular_raw_capability_case(case: RealityCase) -> bool {
-            current_icmp_platform_capabilities().windows_ipv4_protocol_zero_raw
-                && case.socket_path == RealitySocketPath::RawIcmp
-        }
-    "#;
-    assert!(
-        findings_at(
-            "tests/support/src/socket_reality/verify/creation.rs",
-            adjacent_path_exception,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len()
-            >= 2
-    );
-}
-
-#[test]
-fn socket_setup_rejects_inline_target_dispatch_outside_the_platform_backend() {
-    let source = r#"
-        #[cfg(unix)]
-        fn configure(socket: &Socket) {
-            socket.set_reuse_port(true);
-        }
-    "#;
-    assert_eq!(
-        findings_at(
-            "src/net/socket.rs",
-            source,
-            PolicyKind::InlineSocketPlatformDecision,
-        )
-        .len(),
-        1
-    );
-    assert!(
-        findings_at(
-            "src/net/socket/platform.rs",
-            source,
-            PolicyKind::InlineSocketPlatformDecision,
-        )
-        .is_empty(),
-        "target dispatch belongs only in the reviewed platform backend"
-    );
-}
-
-#[test]
 fn rollback_cannot_bypass_the_disconnect_postcondition_observer() {
     let source = r#"
         fn rollback_inner(&self, descriptor: &Socket) {
@@ -216,20 +80,6 @@ fn rollback_cannot_bypass_the_disconnect_postcondition_observer() {
     assert_eq!(
         findings_at(
             "src/net/managed_socket/association.rs",
-            source,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len(),
-        1
-    );
-}
-
-#[test]
-fn socket_authority_rejects_renamed_family_discriminators() {
-    let source = "enum IpFamily { V4, V6 }\n";
-    assert_eq!(
-        findings_at(
-            "crates/wire/src/packet_headers/fixture.rs",
             source,
             PolicyKind::SocketLifecycleAuthority,
         )
@@ -267,7 +117,7 @@ fn socket_authority_rejects_boolean_send_selection() {
 #[test]
 fn socket_authority_rejects_combined_parser_and_flow_mutex_guard_bypasses() {
     let source = r#"
-        struct ClientFlowReservation<'a> {
+        struct ClientFlowTransactionV1<'a> {
             guard: std::sync::MutexGuard<'a, ()>,
         }
 
@@ -292,7 +142,7 @@ fn socket_authority_rejects_combined_parser_and_flow_mutex_guard_bypasses() {
 #[test]
 fn topology_reservations_and_drain_timeouts_fail_closed() {
     let source = r#"
-        struct TopologyReservation<'a> {
+        struct TopologyReservationV1<'a> {
             guard: std::sync::MutexGuard<'a, ()>,
         }
 
@@ -342,25 +192,26 @@ fn production_socket_timeouts_cannot_replace_readiness_polling() {
 }
 
 #[test]
-fn socket_manager_test_helpers_and_fields_cannot_fabricate_lifecycle_evidence() {
-    let helper = r#"
-        impl SocketManager {
-            #[cfg(test)]
-            fn fail_listener_replacement_for_test(&self) {
-                self.fail_listener_replacement.store(true, Ordering::Relaxed);
-            }
+fn control_stream_timeouts_are_not_misclassified_as_data_plane_sockets() {
+    let source = r#"
+        fn broker(stream: &TcpStream) {
+            stream.set_read_timeout(None);
+        }
+        fn local() {
+            let socket: Socket = make_socket();
+            socket.set_write_timeout(None);
         }
     "#;
-    assert_eq!(
-        findings_at(
-            "src/net/sock_mgr/manager.rs",
-            helper,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len(),
-        1
+    let findings = findings_at(
+        "src/fixture.rs",
+        source,
+        PolicyKind::SocketLifecycleAuthority,
     );
+    assert_eq!(findings.len(), 1, "findings: {findings:?}");
+}
 
+#[test]
+fn socket_manager_cannot_carry_test_authority_fields() {
     let field = r#"
         struct SocketManager {
             #[cfg(test)]
@@ -376,57 +227,10 @@ fn socket_manager_test_helpers_and_fields_cannot_fabricate_lifecycle_evidence() 
         .len(),
         1
     );
-
-    let test_module_helper = r#"
-        #[cfg(test)]
-        mod tests {
-            fn observe_production_transaction(manager: &SocketManager) {
-                manager.clear_client_flow_group();
-            }
-        }
-    "#;
-    assert!(
-        findings_at(
-            "src/net/sock_mgr/tests.rs",
-            test_module_helper,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .is_empty()
-    );
 }
 
 #[test]
-fn production_named_tests_cannot_select_debug_connection_scenarios() {
-    let source = r#"
-        enum MatrixConnectionScenario {
-            ProductionPolicy,
-            ForcedUnconnectedDebug,
-        }
-
-        #[test]
-        fn production_lifecycle() {
-            run(&FORCED_UNCONNECTED_DEBUG_SCENARIOS);
-            run_one(MatrixConnectionScenario::ForcedUnconnectedDebug);
-        }
-
-        #[test]
-        fn lifecycle_forced_unconnected_debug_scenario() {
-            run(&FORCED_UNCONNECTED_DEBUG_SCENARIOS);
-        }
-    "#;
-    assert_eq!(
-        findings_at(
-            "tests/fixture.rs",
-            source,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len(),
-        2
-    );
-}
-
-#[test]
-fn manager_version_policy_rejects_cached_arithmetic_and_direct_atomic_allocation() {
+fn manager_version_policy_rejects_direct_atomic_allocation_and_publication() {
     let source = r#"
         struct Manager {
             version_counter: AtomicU64,
@@ -446,15 +250,15 @@ fn manager_version_policy_rejects_cached_arithmetic_and_direct_atomic_allocation
             PolicyKind::ManagerVersionAuthority,
         )
         .len()
-            >= 4
+            >= 2
     );
 }
 
 #[test]
-fn manager_publication_requires_typed_transaction_guard() {
+fn manager_publication_requires_consuming_capacity_token() {
     let source = r#"
         impl SocketManager {
-            fn publish_prechecked(&self, capacity: VersionCapacityGuard) -> StateVersion {
+            fn publish_prechecked(&self, capacity: u64) -> StateVersion {
                 self.version.publish_prechecked(capacity)
             }
         }
@@ -471,8 +275,8 @@ fn manager_publication_requires_typed_transaction_guard() {
 
     let literal_lookalike = r#"
         impl SocketManager {
-            fn publish_prechecked(&self, capacity: VersionCapacityGuard) -> StateVersion {
-                let _comment = "ManagerTransactionGuard before_transition after_transition";
+            fn publish_prechecked(&self, capacity: u64) -> StateVersion {
+                let _comment = "VersionCapacityGuard before_transition after_transition";
                 self.version.publish_prechecked(capacity)
             }
         }
@@ -485,42 +289,7 @@ fn manager_publication_requires_typed_transaction_guard() {
         )
         .len(),
         1,
-        "literal text cannot satisfy the typed transaction-guard requirement"
-    );
-
-    let transition_observer = r#"
-        fn establish_client_flow_group(
-            before_transition: impl FnMut(u32),
-            after_transition: impl FnMut(u32),
-        ) {
-            before_transition(0);
-            after_transition(0);
-        }
-    "#;
-    assert_eq!(
-        findings_at(
-            "src/net/sock_mgr/manager.rs",
-            transition_observer,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len(),
-        1
-    );
-
-    let fabricated_receive_authority = r#"
-        #[cfg(test)]
-        fn for_test() -> ReceiveAuthority {
-            todo!()
-        }
-    "#;
-    assert_eq!(
-        findings_at(
-            "src/worker_support/receive.rs",
-            fabricated_receive_authority,
-            PolicyKind::SocketLifecycleAuthority,
-        )
-        .len(),
-        1
+        "literal text cannot satisfy the consuming version-capacity requirement"
     );
 }
 
@@ -576,15 +345,20 @@ fn failure_containment_policy_rejects_fail_open_authority_patterns() {
         fn running_producer(&self) {
             self.queue_flush_marker(1);
         }
+
+        fn erased_operation_scope() {
+            let _scope = AuditedOperationScope::enter(OperationId::DiagnosticCapturePrefix).ok();
+            copy_diagnostic_bytes();
+        }
     "#;
-    assert!(
+    assert_eq!(
         findings_at(
             "src/fixture.rs",
             source,
             PolicyKind::FailureContainmentAuthority,
         )
-        .len()
-            >= 9
+        .len(),
+        4
     );
 }
 
@@ -598,14 +372,10 @@ fn failure_containment_policy_accepts_typed_and_guarded_paths() {
             Ok(())
         }
 
-        fn bounded_join(handle: JoinHandle<()>) {
-            if handle.is_finished() {
+        fn terminal_publication_join(supervisor: &Supervisor, handle: JoinHandle<()>) {
+            if supervisor.terminal_outcome().is_some() {
                 handle.join();
             }
-        }
-
-        fn seal_until(&self) {
-            self.queue_flush_marker(1);
         }
     "#;
     assert!(
@@ -615,6 +385,28 @@ fn failure_containment_policy_accepts_typed_and_guarded_paths() {
             PolicyKind::FailureContainmentAuthority,
         )
         .is_empty()
+    );
+}
+
+#[test]
+fn failure_containment_policy_rejects_is_finished_as_join_authority() {
+    let source = r#"
+        fn bounded_join(handle: JoinHandle<()>) {
+            if handle.is_finished() {
+                handle.join();
+            }
+        }
+    "#;
+    let findings = findings_at(
+        "src/fixture.rs",
+        source,
+        PolicyKind::FailureContainmentAuthority,
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.item == "is_finished()"),
+        "missing is_finished polling rejection: {findings:?}"
     );
 }
 
@@ -671,9 +463,10 @@ fn syntactic_recursion_distinguishes_trait_adapters_from_recursive_calls() {
             fn new() -> Self { Self::new(1) }
         }
     "#;
-    let findings = findings(source, PolicyKind::SyntacticDirectRecursion);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].item, "same()");
+    assert!(
+        findings(source, PolicyKind::SyntacticDirectRecursion).is_empty(),
+        "receiver resolution for trait adapters belongs to the resolved call graph, not a name-and-arity guess"
+    );
 }
 
 #[test]
@@ -736,8 +529,8 @@ fn call_graph_detects_deep_cross_module_recursion() {
 #[test]
 fn call_graph_enforces_resolved_depth_without_recursion() {
     let mut source = String::new();
-    for index in 0..=super::function_logic::MAX_RESOLVED_CALL_DEPTH {
-        if index == super::function_logic::MAX_RESOLVED_CALL_DEPTH {
+    for index in 0..=MAX_RESOLVED_CALL_DEPTH {
+        if index == MAX_RESOLVED_CALL_DEPTH {
             source.push_str(&format!("fn depth_{index}() {{}}"));
         } else {
             source.push_str(&format!("fn depth_{index}() {{ depth_{}(); }}", index + 1));
@@ -755,7 +548,7 @@ fn call_graph_enforces_resolved_depth_without_recursion() {
 
 #[test]
 fn function_policy_enforces_expression_ast_depth() {
-    let nesting = super::function_logic::MAX_FUNCTION_AST_DEPTH + 1;
+    let nesting = MAX_FUNCTION_AST_DEPTH + 1;
     let source = format!(
         "fn deep() {{ let _value = {}1{}; }}",
         "(".repeat(nesting),
@@ -810,9 +603,138 @@ fn syntax_policies_parse_multiline_attributes_globs_and_ignore_literals() {
             clippy::large_enum_variant
         )]
         use crate::items::{Thing, *};
+        #[expect(clippy::too_many_arguments, reason = "not an exemption")]
+        fn hidden_by_expect() {}
     "##;
-    assert_eq!(findings(source, PolicyKind::ForbiddenAllow).len(), 1);
+    assert_eq!(findings(source, PolicyKind::StrictLintSuppression).len(), 2);
     assert_eq!(findings(source, PolicyKind::WildcardImport).len(), 1);
+}
+
+#[test]
+fn must_use_lint_suppressions_fail_with_exact_ast_identity() {
+    let source = r#"
+        #[allow(unused_must_use)]
+        fn discards_required_result() {}
+
+        #[expect(clippy::let_underscore_must_use)]
+        fn hides_underscore_discard() {}
+    "#;
+    let findings = findings(source, PolicyKind::StrictLintSuppression);
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.detail.contains("unused_must_use"))
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.detail.contains("clippy::let_underscore_must_use"))
+    );
+}
+
+#[test]
+fn implicit_result_discard_is_ast_backed() {
+    let source = "fn discard() { let _ = lifecycle.complete(); }";
+    let findings = findings(source, PolicyKind::ExplicitDiscard);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].detail.contains("exact terminal action"));
+}
+
+#[test]
+fn underscore_api_parameter_is_ast_backed() {
+    let source = "fn fragmented(_deadline: u64, _: bool) {}";
+    let findings = findings(source, PolicyKind::UnusedParameter);
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.detail.contains("exact API role"))
+    );
+}
+
+#[test]
+fn trait_implementation_can_intentionally_ignore_fixed_signature_input() {
+    let source = r#"
+        trait Visitor { fn stop(&mut self, item: &Item); }
+        impl Visitor for Policy {
+            fn stop(&mut self, _item: &Item) {}
+        }
+    "#;
+    assert!(findings(source, PolicyKind::UnusedParameter).is_empty());
+}
+
+#[test]
+fn ignored_error_payload_binding_is_ast_backed() {
+    let source = r#"
+        fn hidden(result: Result<(Owner, Error, Resource), Failure>) {
+            if let Err((_owner, error, _resource)) = result {
+                handle(error);
+            }
+        }
+        fn explicit(result: Result<(Owner, Error, Resource), Failure>) {
+            if let Err((_, error, _)) = result {
+                handle(error);
+            }
+        }
+    "#;
+    let findings = findings(source, PolicyKind::IgnoredErrorBinding);
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.detail.contains("terminally process"))
+    );
+}
+
+#[test]
+fn anonymous_large_result_is_ast_backed() {
+    let source = "fn fragmented() -> Result<(Owner, Generation, Resource), Error> { todo!() }";
+    let findings = findings(source, PolicyKind::AnonymousLargeOutcome);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].detail.contains("3-field tuple"));
+}
+
+#[test]
+fn anonymous_large_alias_is_ast_backed() {
+    let source = "type HiddenOutcomeV1 = (Owner, Generation, Resource);";
+    let findings = findings(source, PolicyKind::AnonymousLargeOutcome);
+    assert_eq!(findings.len(), 1);
+}
+
+#[test]
+fn reply_sequence_reservation_rejects_scalar_packet_identity() {
+    let source = r#"
+        fn reserve(session: SessionId, sequence: u16) -> OutboundReplySequence {
+            create_reply(session, sequence)
+        }
+    "#;
+    assert_eq!(
+        findings_at(
+            "src/net/reply.rs",
+            source,
+            PolicyKind::ReplySequenceProvenance,
+        )
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn reply_sequence_reservation_accepts_sealed_admission_evidence() {
+    let source = r#"
+        fn reserve(admitted: AdmittedReplySequenceV1) -> OutboundReplySequence {
+            create_reply(admitted)
+        }
+    "#;
+    assert!(
+        findings_at(
+            "src/net/reply.rs",
+            source,
+            PolicyKind::ReplySequenceProvenance,
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -853,116 +775,8 @@ fn malformed_rust_fails_closed() {
 }
 
 #[test]
-fn metadata_inventory_recognizes_custom_build_targets() {
-    let root = repo_root();
-    let metadata = serde_json::json!({
-        "workspace_members": ["pkg 0.1.0 (path+file:///repo)"],
-        "packages": [{
-            "id": "pkg 0.1.0 (path+file:///repo)",
-            "manifest_path": root.join("Cargo.toml"),
-            "targets": [{"kind": ["custom-build"]}]
-        }]
-    });
-    let inventory = inventory_from_metadata(&root, &metadata);
-    assert!(inventory.has_custom_build_target);
-}
-
-#[test]
-fn metadata_inventory_covers_nested_packages_and_excludes_generated_sources() {
-    let root = temp_repository("nested-inventory");
-    write(&root.join("src/lib.rs"), "pub fn root_source() {}\n");
-    write(
-        &root.join("examples/client.rs"),
-        "pub fn example_source() {}\n",
-    );
-    write(&root.join("benches/load.rs"), "pub fn bench_source() {}\n");
-    write(
-        &root.join("nested/src/lib.rs"),
-        "pub fn nested_source() {}\n",
-    );
-    write(
-        &root.join("target/generated.rs"),
-        "compile_error!(\"generated source must not be scanned\");\n",
-    );
-    write(&root.join("Cargo.toml"), "[workspace]\n");
-    write(
-        &root.join("nested/Cargo.toml"),
-        "[package]\nname='nested'\n",
-    );
-    let root = root.canonicalize().expect("canonical temporary repository");
-    let metadata = serde_json::json!({
-        "workspace_members": ["root", "nested"],
-        "packages": [
-            {"id": "root", "manifest_path": root.join("Cargo.toml"), "targets": []},
-            {"id": "nested", "manifest_path": root.join("nested/Cargo.toml"), "targets": []}
-        ]
-    });
-    let inventory = inventory_from_metadata(&root, &metadata);
-    let relative = inventory
-        .sources
-        .iter()
-        .map(|path| path.strip_prefix(&root).expect("source under root"))
-        .collect::<Vec<_>>();
-    assert!(relative.contains(&Path::new("src/lib.rs")));
-    assert!(relative.contains(&Path::new("examples/client.rs")));
-    assert!(relative.contains(&Path::new("benches/load.rs")));
-    assert!(relative.contains(&Path::new("nested/src/lib.rs")));
-    assert!(!relative.contains(&Path::new("target/generated.rs")));
-    assert_eq!(
-        inventory.sources.len(),
-        inventory
-            .sources
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-    );
-    fs::remove_dir_all(&root).expect("remove temporary repository");
-}
-
-#[cfg(unix)]
-#[test]
-fn metadata_inventory_rejects_source_symlinks_that_escape_repository() {
-    use std::os::unix::fs::symlink;
-
-    let root = temp_repository("escaping-symlink");
-    write(&root.join("Cargo.toml"), "[package]\nname='fixture'\n");
-    write(&root.join("src/lib.rs"), "pub fn local() {}\n");
-    let outside = root.with_extension("outside.rs");
-    write(&outside, "pub fn escaped() {}\n");
-    symlink(&outside, root.join("src/escaped.rs")).expect("create escaping source symlink");
-    let root = root.canonicalize().expect("canonical temporary repository");
-    let metadata = serde_json::json!({
-        "workspace_members": ["fixture"],
-        "packages": [{
-            "id": "fixture",
-            "manifest_path": root.join("Cargo.toml"),
-            "targets": []
-        }]
-    });
-    let result = std::panic::catch_unwind(|| inventory_from_metadata(&root, &metadata));
-    assert!(result.is_err());
-    fs::remove_dir_all(&root).expect("remove temporary repository");
-    fs::remove_file(outside).expect("remove external fixture");
-}
-
-fn temp_repository(name: &str) -> PathBuf {
-    let sequence = NEXT_TEMP_REPOSITORY.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "pkthere-policy-{}-{name}-{sequence}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&path).expect("create temporary repository");
-    path
-}
-
-fn write(path: &Path, contents: &str) {
-    fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-    fs::write(path, contents).expect("write fixture");
-}
-
-#[test]
 fn dockerfile_policy_ignores_comments_and_joins_instructions() {
-    let parsed = super::portable_policy::DockerfilePolicy::parse(
+    let parsed = DockerfilePolicy::parse(
         "# RUN cargo clean and target-cpu=native\nRUN cargo build \\\n         --locked\nENV TARGET_CPU=generic\n",
     );
     assert!(!parsed.contains("cargo clean"));

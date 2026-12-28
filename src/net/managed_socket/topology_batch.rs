@@ -1,66 +1,96 @@
+use super::{DescriptorRetirementV1, ManagedSocketError, TopologyReservationV1};
+use crate::app_runtime::RuntimeWorkspaceCapacityV1;
 use std::collections::TryReserveError;
-use std::marker::PhantomData;
 
-/// Unforgeable proof that one batch member is being completed by the
-/// reverse-order transaction driver.
-pub(in crate::net) struct TopologyBatchStep<'batch> {
-    _batch: PhantomData<&'batch mut ()>,
+enum AcquiredTopologyReservationV1 {
+    Listener {
+        index: usize,
+        reservation: TopologyReservationV1,
+    },
+    Upstream {
+        index: usize,
+        replace: bool,
+        reservation: TopologyReservationV1,
+    },
 }
 
-pub(in crate::net) struct TopologyBatchOrder;
-
-impl TopologyBatchOrder {
-    pub(in crate::net) fn try_finish_reverse<Item, Source>(
-        items: impl DoubleEndedIterator<Item = Item>,
-        mut finish: impl FnMut(&TopologyBatchStep<'_>, Item) -> Result<(), Source>,
-    ) -> Result<(), Source> {
-        for item in items.rev() {
-            let step = TopologyBatchStep {
-                _batch: PhantomData::<&mut ()>,
-            };
-            finish(&step, item)?;
-        }
-        Ok(())
-    }
-}
-
-/// Owns a topology-reservation acquisition stack until every resource is
-/// consumed in exact reverse order.
+/// Owns the physical topology reservations acquired by one grouped manager
+/// transition until they are parked or irreversibly retired in LIFO order.
 ///
-/// The batch is deliberately consuming: callers cannot fetch an arbitrary
-/// member or perform a forward-order terminal action. If one terminal action
-/// fails, ownership of every not-yet-processed resource is returned for
-/// reverse-order rollback.
-pub(in crate::net) struct TopologyReservationBatch<Resource> {
-    resources: Vec<Resource>,
+/// This is intentionally not generic: callers cannot supply a callback that
+/// chooses a terminal operation for an owned reservation.
+#[must_use]
+pub(in crate::net) struct AcquiredTopologyReservationBatchV1 {
+    resources: Vec<AcquiredTopologyReservationV1>,
 }
 
-pub(in crate::net) struct TopologyBatchFailure<Source, Resource> {
-    pub(in crate::net) source: Source,
-    pub(in crate::net) remaining: TopologyReservationBatch<Resource>,
+pub(in crate::net) struct AcquiredTopologyBatchFailureV1 {
+    pub(in crate::net) source: ManagedSocketError,
+    pub(in crate::net) remaining: AcquiredTopologyReservationBatchV1,
 }
 
-impl<Resource> TopologyReservationBatch<Resource> {
-    pub(in crate::net) fn try_with_capacity(capacity: usize) -> Result<Self, TryReserveError> {
+impl AcquiredTopologyReservationBatchV1 {
+    pub(in crate::net) fn try_with_capacity(
+        capacity: RuntimeWorkspaceCapacityV1,
+    ) -> Result<Self, TryReserveError> {
         let mut resources = Vec::new();
-        resources.try_reserve_exact(capacity)?;
+        resources.try_reserve_exact(capacity.get())?;
         Ok(Self { resources })
     }
 
-    pub(in crate::net) fn push(&mut self, resource: Resource) {
-        self.resources.push(resource);
+    pub(in crate::net) fn push_listener(
+        &mut self,
+        index: usize,
+        reservation: TopologyReservationV1,
+    ) {
+        self.resources
+            .push(AcquiredTopologyReservationV1::Listener { index, reservation });
     }
 
-    pub(in crate::net) fn try_finish_reverse<Source>(
+    pub(in crate::net) fn push_upstream(
+        &mut self,
+        index: usize,
+        replace: bool,
+        reservation: TopologyReservationV1,
+    ) {
+        self.resources
+            .push(AcquiredTopologyReservationV1::Upstream {
+                index,
+                replace,
+                reservation,
+            });
+    }
+
+    pub(in crate::net) fn finish_reverse(
         mut self,
-        mut finish: impl FnMut(&TopologyBatchStep<'_>, Resource) -> Result<(), Source>,
-    ) -> Result<(), TopologyBatchFailure<Source, Resource>> {
+        parked_upstream: &mut [Option<TopologyReservationV1>],
+        retired_listener: &mut [Option<DescriptorRetirementV1>],
+        retired_upstream: &mut [Option<DescriptorRetirementV1>],
+    ) -> Result<(), AcquiredTopologyBatchFailureV1> {
         while let Some(resource) = self.resources.pop() {
-            let step = TopologyBatchStep {
-                _batch: PhantomData::<&mut ()>,
+            let result = match resource {
+                AcquiredTopologyReservationV1::Listener { index, reservation } => reservation
+                    .into_retired_for_replacement()
+                    .map(|reservation| retired_listener[index] = Some(reservation)),
+                AcquiredTopologyReservationV1::Upstream {
+                    index,
+                    replace,
+                    reservation,
+                } => {
+                    if replace {
+                        reservation
+                            .into_retired_for_replacement()
+                            .map(|reservation| retired_upstream[index] = Some(reservation))
+                    } else {
+                        reservation
+                            .into_park_permit()
+                            .park()
+                            .map(|reservation| parked_upstream[index] = Some(reservation))
+                    }
+                }
             };
-            if let Err(source) = finish(&step, resource) {
-                return Err(TopologyBatchFailure {
+            if let Err(source) = result {
+                return Err(AcquiredTopologyBatchFailureV1 {
                     source,
                     remaining: self,
                 });
@@ -69,16 +99,14 @@ impl<Resource> TopologyReservationBatch<Resource> {
         Ok(())
     }
 
-    pub(in crate::net) fn rollback_reverse<Source>(
-        mut self,
-        mut rollback: impl FnMut(&TopologyBatchStep<'_>, Resource) -> Result<(), Source>,
-    ) -> Option<Source> {
+    pub(in crate::net) fn rollback_reverse(mut self) -> Option<ManagedSocketError> {
         let mut first_error = None;
         while let Some(resource) = self.resources.pop() {
-            let step = TopologyBatchStep {
-                _batch: PhantomData::<&mut ()>,
+            let reservation = match resource {
+                AcquiredTopologyReservationV1::Listener { reservation, .. }
+                | AcquiredTopologyReservationV1::Upstream { reservation, .. } => reservation,
             };
-            if let Err(source) = rollback(&step, resource)
+            if let Err(source) = reservation.rollback()
                 && first_error.is_none()
             {
                 first_error = Some(source);

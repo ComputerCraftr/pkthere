@@ -1,10 +1,20 @@
 use crate::socket_reality::case::{RealityCase, RealityOperation};
-use pkthere_socket_policy::{
+use pkthere_socket_policy::v1::{
     CapabilityEvidenceId, DatagramDisconnectCapability, IcmpChecksumMode, ResolvedSocketPolicy,
     SocketCreationFailureClass, SocketCreationPlan, SocketEvidenceKey,
 };
 use std::fmt;
 use std::net::SocketAddr;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct RealityExecutionFingerprintV1 {
+    pub os: &'static str,
+    pub architecture: &'static str,
+    pub kernel_release: String,
+    pub requested_case: RealityCase,
+    pub requested_socket: pkthere_socket_policy::v1::SocketCreateSpec,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawIdObservation {
@@ -38,6 +48,14 @@ pub enum DerivedFacts {
         sender: SocketAddr,
         source_metadata: SocketAddr,
         byte_count: usize,
+    },
+    ServingReceiveError {
+        connected_receive_os_code: i32,
+        connected_disposition: pkthere_socket_policy::v1::ServingReceiveErrorDispositionV1,
+        connected_retry_recovered: bool,
+        disconnected_send_os_code: i32,
+        disconnected_disposition: pkthere_socket_policy::v1::ServingSendErrorDispositionV1,
+        send_to_recovered: bool,
     },
     ConnectedFilter {
         rejected_peer_filtered: bool,
@@ -109,12 +127,40 @@ pub enum DerivedFacts {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum RealityCaseTerminalResultV1 {
+    ExecutedPass,
+    ExecutedFail {
+        failed_stage: &'static str,
+    },
+    Unavailable {
+        failure_class: SocketCreationFailureClass,
+        os_code: Option<i32>,
+        failed_stage: &'static str,
+    },
+    FallbackExecuted {
+        primary_failure: SocketCreationFailureClass,
+        primary_os_code: Option<i32>,
+        fallback_spec: pkthere_socket_policy::v1::SocketCreateSpec,
+        fallback_evidence: &'static str,
+    },
+}
+
+impl RealityCaseTerminalResultV1 {
+    pub const fn is_behaviorally_executed(&self) -> bool {
+        matches!(self, Self::ExecutedPass | Self::FallbackExecuted { .. })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct VerifiedReality {
+    pub execution_fingerprint: RealityExecutionFingerprintV1,
     pub requested: RealityCase,
     pub creation_policy: SocketCreationPlan,
     pub policy: ResolvedSocketPolicy,
     pub facts: DerivedFacts,
+    pub terminal_result: RealityCaseTerminalResultV1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

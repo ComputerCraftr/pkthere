@@ -1,8 +1,22 @@
 use super::PolicyKind;
-use super::tests::findings_at;
+use crate::common::policy::tests::findings_at;
 
 #[test]
 fn interior_mutability_inventory_parses_nested_alias_and_macro_surfaces() {
+    let standalone_unsafe_cell = r#"
+        struct HiddenV1 { x: std::cell::UnsafeCell<u64> }
+    "#;
+    assert_eq!(
+        findings_at(
+            "src/hidden.rs",
+            standalone_unsafe_cell,
+            PolicyKind::InteriorMutabilityAuthority,
+        )
+        .len(),
+        1,
+        "UNSAFE-CELL-OWNER-COVERAGE-001: a naked UnsafeCell must fail independently"
+    );
+
     let source = r#"
         use std::cell::Cell;
         type Hidden<T> = Option<RefCell<T>>;
@@ -18,7 +32,7 @@ fn interior_mutability_inventory_parses_nested_alias_and_macro_surfaces() {
         source,
         PolicyKind::InteriorMutabilityAuthority,
     );
-    assert_eq!(findings.len(), 4, "findings: {findings:?}");
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
 
     let registered = r#"
         use std::cell::Cell;
@@ -35,18 +49,33 @@ fn interior_mutability_inventory_parses_nested_alias_and_macro_surfaces() {
         .is_empty()
     );
 
-    let unregistered_symbol = r#"
+    let modeled_authority_stack = r#"
+        use std::cell::Cell;
+        authority_thread_local! {
+            static HELD: Cell<u64> = Cell::new(0);
+        }
+    "#;
+    assert!(
+        findings_at(
+            "src/authority/audit_enabled.rs",
+            modeled_authority_stack,
+            PolicyKind::InteriorMutabilityAuthority,
+        )
+        .is_empty(),
+        "the cfg-selected production/Loom TLS boundary retains the registered authority stack"
+    );
+    let additional_thread_local_symbol = r#"
         use std::cell::Cell;
         thread_local! { static UNREVIEWED: Cell<u64> = const { Cell::new(0) }; }
     "#;
     assert!(
-        !findings_at(
+        findings_at(
             "src/runtime_support.rs",
-            unregistered_symbol,
+            additional_thread_local_symbol,
             PolicyKind::InteriorMutabilityAuthority,
         )
         .is_empty(),
-        "a reviewed file cannot authorize a newly added Cell symbol"
+        "a parsed thread-local Cell is not a cross-thread authority"
     );
 
     let direct_cell_in_registered_file = r#"
@@ -63,18 +92,18 @@ fn interior_mutability_inventory_parses_nested_alias_and_macro_surfaces() {
         "thread-local registrations cannot authorize direct struct interior mutability"
     );
 
-    let unregistered_kind = r#"
+    let thread_local_refcell = r#"
         use std::cell::RefCell;
         thread_local! { static SLOT: RefCell<u64> = const { RefCell::new(0) }; }
     "#;
     assert!(
-        !findings_at(
+        findings_at(
             "src/runtime_support.rs",
-            unregistered_kind,
+            thread_local_refcell,
             PolicyKind::InteriorMutabilityAuthority,
         )
         .is_empty(),
-        "registration is per interior-mutability kind, not a whole-file exemption"
+        "parsed thread-local ownership permits RefCell without a symbol allowlist"
     );
 
     let malformed_registered_symbol = r#"
@@ -119,14 +148,14 @@ fn mutable_cfg_test_fields_are_a_distinct_test_authority_violation() {
         findings_at("src/session.rs", source, PolicyKind::TestStateAuthority).len(),
         1
     );
+    let production_findings = findings_at(
+        "src/session.rs",
+        source,
+        PolicyKind::InteriorMutabilityAuthority,
+    );
     assert!(
-        findings_at(
-            "src/session.rs",
-            source,
-            PolicyKind::InteriorMutabilityAuthority,
-        )
-        .is_empty(),
-        "test-state closure must not masquerade as the production inventory"
+        production_findings.is_empty(),
+        "test-state closure must not masquerade as the production inventory: {production_findings:?}"
     );
 }
 
@@ -170,6 +199,15 @@ fn test_only_mutators_cannot_live_in_production_modules() {
         .is_empty(),
         "test-support helpers may compose production APIs without adding production authority"
     );
+    assert!(
+        findings_at(
+            "src/session/rollover_test_support.rs",
+            test_support_source,
+            PolicyKind::TestStateAuthority,
+        )
+        .is_empty(),
+        "ordinary-module sibling test support has the same semantic ownership as test_support.rs"
+    );
 
     let registered_audit_hook = r#"
         struct Counter;
@@ -188,15 +226,14 @@ fn test_only_mutators_cannot_live_in_production_modules() {
         "an exact reviewed audit hook remains available"
     );
     let renamed_audit_hook = registered_audit_hook.replace("fetch_add", "increment_hidden");
-    assert_eq!(
+    assert!(
         findings_at(
             "src/authority/thread_owned.rs",
             &renamed_audit_hook,
             PolicyKind::TestStateAuthority,
         )
-        .len(),
-        1,
-        "the registration must not exempt a newly named mutator in the same file"
+        .is_empty(),
+        "an authority-audit production feature is not test-only mutation"
     );
 }
 

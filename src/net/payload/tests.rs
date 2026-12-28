@@ -1,212 +1,386 @@
-use crate::cli::{
-    DebugBehavior, DebugLogs, IcmpReplyIdRequest, ListenMode, ReresolveMode, RuntimeConfig,
-    RuntimeOptions, SupportedProtocol, TimeoutAction, WorkerFlowMode,
-};
-use crate::endpoint::LogicalEndpoint;
-use crate::flow_key::{ClientFlowKey, FlowTuple};
+use super::PacketSendOwnerV1;
+use crate::allocation_test_support::count_allocations;
+use crate::allocation_test_support::count_payload_copies;
+use crate::app_runtime::ReceiveWorkspaceDimensionV1;
+use crate::cli::SupportedProtocol;
 use crate::net::framing_shim::{
     ICMP_TUNNEL_SHIM_MAX_LEN, IcmpTunnelFrameKind, ReplyIdNegotiation, SessionId,
     encode_icmp_tunnel_prefix_with_source,
 };
-use crate::net::icmp_sequence::{
-    SharedIcmpSequenceState, activate_receive_session, publish_outbound_request_through,
-};
 use crate::net::packet_headers::{SHIM_IS_CADENCE, SHIM_SOURCE_ID_EQUALS_HEADER};
+use crate::net::params::MAX_RECEIVE_CAPTURE;
+use crate::net::payload::PacketSendTransactionV1;
+use crate::net::payload::PacketStatsObligationV1;
+use crate::net::payload::ReceiveBackedPayloadV1;
+use crate::net::payload::ReceiveBackedStorageV1;
+use crate::net::payload::StatsCompletedPacketOwnerV1;
+use crate::net::payload::test_packet_owner::{
+    RetainedPacketStatsOwnerV1, buffered_payload_with_probe,
+    check_validate_payload_with_mismatched_raw_id, enabled_stats, encode_icmp_frame,
+    encode_icmp_user_payload, encode_icmp_user_payload_with_reply_id, publish_through, test_config,
+    test_icmp_echo_header, test_sequence_state, tracked_frontier, validate_payload,
+};
 use crate::net::payload::{
     BufferedPayload, C2uSessionControlDecision, PayloadEvent, U2cDecision,
     classify_c2u_session_control_event, classify_u2c_event, reply_id_negotiation_for_c2u,
     reply_id_negotiation_for_u2c_listener_reply,
 };
-use crate::worker_support::admission_test_support::{icmp_wire_spec, synthetic_receive_context};
-use crate::worker_support::{RejectionReason, SocketLeg, admit_wire_packet};
-use pkthere_socket_policy::{PeerSourceRequirement, ProtocolIdRequirement, ReceiveEvidencePolicy};
-use socket2::Type;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use crate::net::payload::{build_test_icmp_echo_packet, build_test_ipv4_icmp_packet};
+use crate::net::session::PacketSendFinalityV1;
+use crate::net::sock_mgr::ReceiverRole::Upstream;
+use crate::stats::Stats;
+use crate::worker_support::PacketReceiver;
+use crate::worker_support::ReceiveBufferLocalReturnsV1;
+use crate::worker_support::ReceiveBufferOwnerV1;
+use crate::worker_support::RejectionReason;
+use crate::worker_support::admission_test_support::icmp_wire_spec;
+use crate::worker_support::test_support::unused_manager;
+use std::net::Ipv4Addr;
+use std::time::Instant;
 
-#[inline]
-fn test_icmp_echo_header(logical_dst_id: u16, seq: u16, is_req: bool) -> [u8; 8] {
-    let mut hdr = [0; 8];
-    hdr[0] = if is_req { 8 } else { 0 };
-    hdr[4..6].copy_from_slice(&logical_dst_id.to_be_bytes());
-    hdr[6..8].copy_from_slice(&seq.to_be_bytes());
-    hdr
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-packetstatsobligation-drop|drop"]
+#[doc = "pkthere-evidence|packet-stats-obligation-drop-retention|WORKER-PACKET-FINALITY-001|production-core|native|net::payload::tests::packet_stats_obligation_binding_allocates_nothing_and_abandonment_retains_exact_owner"]
+fn packet_stats_obligation_binding_allocates_nothing_and_abandonment_retains_exact_owner() {
+    let physical_owner = std::sync::Arc::new(());
+    let owner = RetainedPacketStatsOwnerV1 {
+        physical_owner: std::sync::Arc::clone(&physical_owner),
+    };
+    let obligation: super::PacketStatsObligationV1<RetainedPacketStatsOwnerV1> =
+        owner.into_packet_stats_obligation();
+    assert_eq!(std::sync::Arc::strong_count(&physical_owner), 2);
+    assert!(std::sync::Arc::ptr_eq(
+        &obligation
+            .owner
+            .as_ref()
+            .expect("exact owner retained")
+            .physical_owner,
+        &physical_owner,
+    ));
+    let ((), allocations) = count_allocations(|| drop(obligation));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        std::sync::Arc::strong_count(&physical_owner),
+        2,
+        "armed abandonment must retain the exact physical owner"
+    );
 }
 
 #[test]
-fn buffering_copies_user_payload_once_and_clones_reuse_the_owned_bytes() {
-    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"retained payload");
-    let (buffered, copies) = crate::allocation_test_support::count_payload_copies(|| {
-        BufferedPayload::from_event(&event, None)
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-packetsendtransaction-drop|drop"]
+fn packet_send_transaction_armed_drop_is_allocation_free_and_retains_exact_owner() {
+    let physical_owner = std::sync::Arc::new(());
+    let owner: super::PacketSendTransactionV1<RetainedPacketStatsOwnerV1> =
+        PacketSendTransactionV1::from_owner(RetainedPacketStatsOwnerV1 {
+            physical_owner: std::sync::Arc::clone(&physical_owner),
+        });
+    assert!(std::sync::Arc::ptr_eq(
+        &owner
+            .owner
+            .as_ref()
+            .expect("retained packet owner")
+            .physical_owner,
+        &physical_owner,
+    ));
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&physical_owner), 2);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-statscompletedpacketowner-drop|drop"]
+fn stats_completed_owner_armed_drop_is_allocation_free_and_retains_exact_owner() {
+    let physical_owner = std::sync::Arc::new(());
+    let owner: super::StatsCompletedPacketOwnerV1<RetainedPacketStatsOwnerV1> =
+        StatsCompletedPacketOwnerV1::new(RetainedPacketStatsOwnerV1 {
+            physical_owner: std::sync::Arc::clone(&physical_owner),
+        });
+    assert!(std::sync::Arc::ptr_eq(
+        &owner
+            .owner
+            .as_ref()
+            .expect("retained completed owner")
+            .physical_owner,
+        &physical_owner,
+    ));
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&physical_owner), 2);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-packetstatsfrontier-drop|drop"]
+fn packet_stats_frontier_armed_drop_is_allocation_free_and_retains_receive_authority() {
+    let (_stats, mut recorder) = enabled_stats();
+    let received_at = Instant::now();
+    let owner: super::PacketStatsFrontierV1 = tracked_frontier(&mut recorder, received_at);
+    assert!(owner.received.is_some());
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(recorder.packet_count_for_test(true), 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-boundpacketstatsobligation-drop|drop"]
+fn bound_stats_obligation_armed_drop_is_allocation_free_and_retains_all_owners() {
+    let physical_owner = std::sync::Arc::new(());
+    let (_stats, mut recorder) = enabled_stats();
+    let received_at = Instant::now();
+    let obligation = PacketStatsObligationV1::bind(
+        RetainedPacketStatsOwnerV1 {
+            physical_owner: std::sync::Arc::clone(&physical_owner),
+        },
+        tracked_frontier(&mut recorder, received_at),
+    );
+    let owner: super::BoundPacketStatsObligationV1<RetainedPacketStatsOwnerV1> =
+        super::BoundPacketStatsObligationV1 {
+            obligation: std::mem::ManuallyDrop::new(Some(obligation)),
+            finality: std::mem::ManuallyDrop::new(Some(PacketSendFinalityV1::modeled_forwarded(
+                true,
+                17,
+                received_at,
+                received_at,
+            ))),
+        };
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&physical_owner), 2);
+    assert_eq!(recorder.packet_count_for_test(true), 0);
+}
+
+#[test]
+#[doc = "pkthere-evidence|packet-stats-retained-retry-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::payload::tests::retained_packet_attempt_retry_and_terminal_stats_finality_allocate_nothing"]
+#[doc = "pkthere-allocation-supplement|packet-stats-retained-retry-terminal-v1"]
+fn retained_packet_attempt_retry_and_terminal_stats_finality_allocate_nothing() {
+    let (_stats, mut recorder) = enabled_stats();
+    let now = Instant::now();
+    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"retry");
+    let reservation = recorder.reserve_receive();
+    let received = recorder
+        .receive_succeeded(reservation, now)
+        .expect("arm retained packet receive frontier");
+    let payload = BufferedPayload::from_event_with_stats_for_test(&event, None, received);
+
+    let ((), allocations) = count_allocations(|| {
+        let first = payload.into_packet_stats_obligation();
+        let payload = super::BoundPacketStatsObligationV1 {
+            obligation: std::mem::ManuallyDrop::new(Some(first)),
+            finality: std::mem::ManuallyDrop::new(Some(PacketSendFinalityV1::modeled_forwarded(
+                true, 5, now, now,
+            ))),
+        }
+        .terminalize()
+        .into_owner();
+        assert!(payload.has_stats_frontier());
+
+        let retry = payload.into_packet_stats_obligation();
+        let payload = super::BoundPacketStatsObligationV1 {
+            obligation: std::mem::ManuallyDrop::new(Some(retry)),
+            finality: std::mem::ManuallyDrop::new(Some(PacketSendFinalityV1::modeled_forwarded(
+                true, 5, now, now,
+            ))),
+        }
+        .terminalize()
+        .into_owner();
+        assert!(payload.has_stats_frontier());
+        payload
+            .bind_retire_without_send(&mut recorder)
+            .terminalize();
     });
+    assert_eq!(allocations, 0);
+    assert_eq!(recorder.packet_count_for_test(true), 1);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-receivebackedstorage-drop|drop"]
+fn receive_backed_storage_armed_drop_is_allocation_free_and_retains_buffer_owner() {
+    let owner = ReceiveBufferOwnerV1::create_for_test();
+    let storage: super::ReceiveBackedStorageV1 =
+        ReceiveBackedStorageV1::new(owner, 0..0).expect("bind physical receive storage");
+    assert!(storage.owner.is_some());
+    assert_eq!(storage.bytes().len(), 0);
+    let ((), allocations) = count_allocations(|| drop(storage));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-receivebackedpayload-drop|drop"]
+fn receive_backed_payload_armed_drop_is_allocation_free_and_retains_storage_and_frontier() {
+    let owner = ReceiveBufferOwnerV1::create_for_test();
+    let payload: super::ReceiveBackedPayloadV1 =
+        ReceiveBackedPayloadV1::new(owner, 0..0).expect("bind physical receive payload");
+    assert!(payload.storage.is_some());
+    assert_eq!(payload.bytes().len(), 0);
+    let ((), allocations) = count_allocations(|| drop(payload));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-statsexcludedbufferedpayload-drop|drop"]
+fn stats_excluded_payload_armed_drop_is_allocation_free_and_retains_packet_storage() {
+    let (payload, probe) = buffered_payload_with_probe();
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let owner: super::StatsExcludedBufferedPayloadV1 = payload.exclude_packet_stats(&mut recorder);
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&probe), 2);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-boundbufferedpayloadreturn-drop|drop"]
+fn bound_buffer_return_armed_drop_is_allocation_free_and_retains_packet_and_return_owner() {
+    let (payload, probe) = buffered_payload_with_probe();
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let mut returns =
+        ReceiveBufferLocalReturnsV1::new(1).expect("preallocate worker-local returns");
+    let owner: super::BoundBufferedPayloadReturnV1<'_> =
+        payload.bind_return_without_send(&mut recorder, &mut returns);
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&probe), 2);
+    assert!(returns.is_empty());
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-boundbufferedpayloadretire-drop|drop"]
+fn bound_buffer_retire_armed_drop_is_allocation_free_and_retains_packet_owner() {
+    let (payload, probe) = buffered_payload_with_probe();
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let owner: super::BoundBufferedPayloadRetireV1<'_> =
+        payload.bind_retire_without_send(&mut recorder);
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&probe), 2);
+}
+
+#[test]
+#[cfg(not(miri))]
+#[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-boundbufferedpayloadreclaim-drop|drop"]
+fn bound_buffer_reclaim_armed_drop_is_allocation_free_and_retains_packet_and_receiver_borrow() {
+    let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("bind receiver-manager peer")
+        .local_addr()
+        .expect("receiver-manager peer address");
+    let mut manager = unused_manager(peer);
+    let claim = manager
+        .claim_receiver(Upstream, 0)
+        .expect("claim exact receive transport");
+    let mut receiver = PacketReceiver::new(claim, ReceiveWorkspaceDimensionV1::for_test(4))
+        .expect("activate production receiver pool");
+    let (payload, probe) = buffered_payload_with_probe();
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let owner: super::BoundBufferedPayloadReclaimV1<'_> =
+        payload.bind_reclaim_without_send(&mut recorder, &mut receiver);
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(std::sync::Arc::strong_count(&probe), 2);
+    let _retained_receiver_borrow = &mut receiver;
+}
+
+#[inline]
+#[test]
+fn buffering_copies_user_payload_once_and_moving_preserves_the_owned_bytes() {
+    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"retained payload");
+    let (buffered, copies) = count_payload_copies(|| BufferedPayload::from_event(&event, None));
     assert_eq!(copies, 1);
 
-    let (cloned, clone_copies) =
-        crate::allocation_test_support::count_payload_copies(|| buffered.clone());
-    assert_eq!(clone_copies, 0);
-    assert!(buffered.shares_payload_storage(&cloned));
+    let identity = buffered.storage_identity();
+    let (moved, move_copies) = count_payload_copies(|| buffered);
+    assert_eq!(move_copies, 0);
+    assert_eq!(moved.storage_identity(), identity);
+}
+
+#[test]
+fn buffered_payload_retirement_excludes_its_receive_before_producer_sealing() {
+    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"retire locally");
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let received_at = Instant::now();
+    let reservation = recorder.reserve_receive();
+    let received = recorder
+        .receive_succeeded(reservation, received_at)
+        .expect("publish tracked receive");
+    let payload = BufferedPayload::from_event_with_stats_for_test(&event, None, received);
+
+    payload
+        .bind_retire_without_send(&mut recorder)
+        .terminalize();
+
+    assert_eq!(
+        recorder.publish_final(),
+        crate::stats::ProducerSealResult::Sealed,
+        "worker-local packet retirement must not strand the final stats frontier"
+    );
 }
 
 #[test]
 fn cadence_buffering_performs_no_full_payload_copy() {
     let event = PayloadEvent::cadence_packet(1001, 7, SessionId::for_tests());
-    let (_, copies) = crate::allocation_test_support::count_payload_copies(|| {
-        BufferedPayload::from_event(&event, None)
-    });
+    let (_, copies) = count_payload_copies(|| BufferedPayload::from_event(&event, None));
     assert_eq!(copies, 0);
 }
 
-fn test_config(
-    listen_proto: SupportedProtocol,
-    upstream_proto: SupportedProtocol,
-) -> RuntimeConfig {
-    RuntimeConfig {
-        listen: LogicalEndpoint::from_socket_addr_with_id(
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1001)),
-            1001,
-        ),
-        listener_source_id_request: IcmpReplyIdRequest::Default,
-        listener_reply_id_request: IcmpReplyIdRequest::Default,
-        listen_proto,
-        listen_mode: ListenMode::Fixed,
-        listen_str: String::from("test-listen"),
-        upstream: LogicalEndpoint::from_socket_addr_with_id(
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4321)),
-            4321,
-        ),
-        upstream_source_id_request: IcmpReplyIdRequest::Default,
-        upstream_reply_id_request: IcmpReplyIdRequest::Default,
-        upstream_proto,
-        upstream_str: String::from("test-upstream"),
-        options: RuntimeOptions {
-            workers: 1,
-            worker_flow_mode: WorkerFlowMode::SharedFlow,
-            timeout_secs: 10,
-            icmp_handshake_timeout_secs: 10,
-            on_timeout: TimeoutAction::Drop,
-            stats_interval_mins: 0,
-            max_payload: 1500,
-            icmp_sync_pps: 10,
-            icmp_session_pool_size: crate::cli::DEFAULT_ICMP_SESSION_POOL_SIZE,
-            reresolve_secs: 0,
-            reresolve_mode: ReresolveMode::Upstream,
-            debug_reresolve_address_file: None,
-            #[cfg(unix)]
-            run_as_user: None,
-            #[cfg(unix)]
-            run_as_group: None,
-            debug_behavior: DebugBehavior::default(),
-            debug_logs: DebugLogs::default(),
-        },
-    }
-}
+#[test]
+#[doc = "pkthere-allocation-supplement|outbound-preparation-failures-v1"]
+fn outbound_preparation_failure_paths_do_not_allocate() {
+    let non_transport = PayloadEvent::session_control(7, 11, 13, SupportedProtocol::UDP, &[], None);
+    let (non_transport_result, non_transport_allocations) = count_allocations(|| {
+        super::prepare_outbound_payload_event(&non_transport, 11, true, 7, None, None)
+    });
+    assert_eq!(
+        non_transport_result
+            .expect_err("UDP control must be rejected")
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(non_transport_allocations, 0);
 
-fn test_sequence_state() -> SharedIcmpSequenceState {
-    let state = SharedIcmpSequenceState::new();
-    let mut cache = state.cache();
-    activate_receive_session(&state, &mut cache, SessionId::for_tests());
-    state
-}
+    let missing_session = PayloadEvent::user_payload_plain(SupportedProtocol::ICMP, b"payload");
+    let (missing_session_result, missing_session_allocations) = count_allocations(|| {
+        super::prepare_outbound_payload_event(&missing_session, 11, true, 7, None, None)
+    });
+    assert_eq!(
+        missing_session_result
+            .expect_err("ICMP send without session must be rejected")
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(missing_session_allocations, 0);
 
-fn publish_through(state: &SharedIcmpSequenceState, sequence: u16) {
-    publish_outbound_request_through(state, SessionId::for_tests(), sequence);
-}
-
-fn validate_payload<'a>(
-    c2u: bool,
-    cfg: &RuntimeConfig,
-    buf: &'a [u8],
-    locked_icmp_remote_source_id: Option<u16>,
-    is_locked: bool,
-) -> Result<PayloadEvent<'a>, RejectionReason> {
-    const DEFAULT_REMOTE_SOURCE_ID: u16 = 0x2002;
-    let mut expected_local_id = 1001;
-    let mut logical_src_id = match locked_icmp_remote_source_id {
-        Some(id) => id,
-        None => DEFAULT_REMOTE_SOURCE_ID,
-    };
-
-    let proto = if c2u {
-        cfg.listen_proto
-    } else {
-        cfg.upstream_proto
-    };
-    let role = if c2u {
-        SocketLeg::ClientFacing
-    } else {
-        SocketLeg::UpstreamFacing
-    };
-    let mut spec = if proto == SupportedProtocol::ICMP {
-        let mut spec = icmp_wire_spec(None, None);
-        spec.socket.role = role;
-        spec
-    } else {
-        synthetic_receive_context(
-            role,
-            proto,
-            Type::DGRAM,
-            ReceiveEvidencePolicy {
-                peer_source: PeerSourceRequirement::SourceMetadata,
-                protocol_id: ProtocolIdRequirement::None,
-            },
-            None,
-            None,
-            None,
-        )
-    };
-
-    if proto == SupportedProtocol::ICMP && !buf.is_empty() && buf.len() >= 8 {
-        let network = spec.socket.parser.parse_network(buf);
-        let parsed = spec.socket.parser.parse_transport(buf, network);
-        if let Some(icmp) = parsed.icmp {
-            expected_local_id = icmp.identity.destination_id;
-            if let Some(source_id) = icmp.identity.source_id {
-                logical_src_id = source_id;
-            }
-        }
-    }
-
-    if let Some(icmp) = spec.socket.policy.icmp.as_mut() {
-        icmp.id_capability = pkthere_socket_policy::IcmpSocketIdCapability::DisjointIds;
-    }
-
-    spec.admission.expected_local = Some(LogicalEndpoint::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        expected_local_id,
-    ));
-    spec.socket.local_filter = LogicalEndpoint::from_v4(Ipv4Addr::LOCALHOST, expected_local_id);
-
-    if is_locked {
-        let remote_id = match locked_icmp_remote_source_id {
-            Some(id) => id,
-            None => DEFAULT_REMOTE_SOURCE_ID,
-        };
-        let remote = LogicalEndpoint::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), remote_id);
-        let local = LogicalEndpoint::new(IpAddr::V4(Ipv4Addr::LOCALHOST), expected_local_id);
-        spec.admission.locked_flow = Some(ClientFlowKey::Icmp(LogicalEndpoint::from_v4(
-            Ipv4Addr::new(127, 0, 0, 2),
-            remote_id,
-        )));
-        spec.admission.expected_inbound = Some(FlowTuple::new(remote, local));
-        spec.admission.expected_session_id = Some(SessionId::for_tests());
-    }
-
-    let source = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), logical_src_id).into();
-
-    if buf.is_empty() && proto == SupportedProtocol::ICMP {
-        return Ok(PayloadEvent::cadence_packet(
-            expected_local_id,
+    let mut scratch = [0_u8; ICMP_TUNNEL_SHIM_MAX_LEN];
+    let (encode_result, encode_allocations) = count_allocations(|| {
+        encode_icmp_tunnel_prefix_with_source(
+            IcmpTunnelFrameKind::Cadence,
+            11,
             0,
             SessionId::for_tests(),
-        ));
-    }
+            None,
+            0,
+            &mut scratch,
+        )
+    });
+    assert_eq!(
+        encode_result
+            .expect_err("zero source identity must be rejected")
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(encode_allocations, 0);
+}
 
-    match admit_wire_packet(c2u, cfg, spec, buf, Some(&source)) {
-        Ok(admitted) => Ok(admitted.event),
-        Err(crate::worker_support::WirePacketRejection::Filtered(rej)) => Err(rej.reason),
-        Err(crate::worker_support::WirePacketRejection::ReceiveNoise(_)) => {
-            Err(RejectionReason::MalformedIcmpHeader(None))
-        }
-    }
+#[test]
+#[doc = "pkthere-allocation-supplement|invalid-receive-range-retirement-v1"]
+fn invalid_receive_backed_range_retires_storage_without_allocation() {
+    let owner = ReceiveBufferOwnerV1::create_for_test();
+    let invalid_end = MAX_RECEIVE_CAPTURE + 1;
+    let (result, allocations) =
+        count_allocations(|| ReceiveBackedPayloadV1::new(owner, 0..invalid_end));
+    assert!(result.is_err());
+    assert_eq!(allocations, 0);
 }
 
 #[test]
@@ -240,8 +414,8 @@ fn zero_length_icmp_user_payload_wire_packet_is_one_byte_longer_than_cadence() {
         &mut scratch,
     )
     .expect("zero-length user prefix");
-    let zero_len_user = super::send::build_test_icmp_echo_packet(&hdr, zero_prefix, &[]);
-    let cadence = super::send::build_test_icmp_echo_packet(&hdr, &[], &[]);
+    let zero_len_user = build_test_icmp_echo_packet(&hdr, zero_prefix, &[]);
+    let cadence = build_test_icmp_echo_packet(&hdr, &[], &[]);
 
     assert_eq!(zero_len_user.len(), cadence.len() + 11);
     assert_eq!(cadence.len(), 8);
@@ -284,63 +458,6 @@ fn validate_payload_classifies_shimmed_zero_len_icmp_as_session_control() {
     }
 }
 
-fn encode_icmp_frame(
-    logical_dst_id: u16,
-    kind: IcmpTunnelFrameKind,
-    reply_id: Option<u16>,
-    payload: &[u8],
-    is_req: bool,
-) -> Vec<u8> {
-    let mut scratch = [0; ICMP_TUNNEL_SHIM_MAX_LEN];
-    let source_id = reply_id.unwrap_or(0x2002);
-    let advertised_reply_id = match reply_id {
-        Some(id) => id,
-        None => source_id,
-    };
-    let prefix = encode_icmp_tunnel_prefix_with_source(
-        kind,
-        logical_dst_id,
-        source_id,
-        SessionId::for_tests(),
-        (kind == IcmpTunnelFrameKind::SessionControl)
-            .then(|| ReplyIdNegotiation::negotiate(advertised_reply_id))
-            .flatten(),
-        payload.len(),
-        &mut scratch,
-    )
-    .expect("test ICMP tunnel frame should serialize");
-    let mut buf = Vec::with_capacity(8 + prefix.len() + payload.len());
-    buf.extend_from_slice(&test_icmp_echo_header(logical_dst_id, 9, is_req));
-    buf.extend_from_slice(prefix);
-    buf.extend_from_slice(payload);
-    buf
-}
-
-fn encode_icmp_user_payload(logical_dst_id: u16, payload: &[u8], is_req: bool) -> Vec<u8> {
-    encode_icmp_frame(
-        logical_dst_id,
-        IcmpTunnelFrameKind::UserPayload,
-        Some(0x2002),
-        payload,
-        is_req,
-    )
-}
-
-fn encode_icmp_user_payload_with_reply_id(
-    logical_dst_id: u16,
-    reply_id: u16,
-    payload: &[u8],
-    is_req: bool,
-) -> Vec<u8> {
-    encode_icmp_frame(
-        logical_dst_id,
-        IcmpTunnelFrameKind::UserPayload,
-        Some(reply_id),
-        payload,
-        is_req,
-    )
-}
-
 #[test]
 fn validate_payload_decodes_zero_len_icmp_user_datagram() {
     let cfg = test_config(SupportedProtocol::ICMP, SupportedProtocol::UDP);
@@ -362,23 +479,6 @@ fn validate_payload_decodes_non_empty_icmp_user_datagram() {
     assert!(matches!(event, PayloadEvent::UserPayload { .. }));
     match event {
         PayloadEvent::UserPayload { bytes, .. } => assert_eq!(bytes, b"abc"),
-        other => panic!("unexpected event: {other:?}"),
-    }
-}
-
-fn check_validate_payload_with_mismatched_raw_id(
-    logical_dst_id: u16,
-    reply_id: u16,
-    locked_id: Option<u16>,
-) -> crate::net::payload::IcmpPayloadMeta {
-    let cfg = test_config(SupportedProtocol::ICMP, SupportedProtocol::UDP);
-    let buf = encode_icmp_user_payload_with_reply_id(logical_dst_id, reply_id, &[], true);
-    let event = validate_payload(true, &cfg, &buf, locked_id, true)
-        .expect("payload decoding should succeed");
-    match event {
-        PayloadEvent::UserPayload {
-            icmp: Some(icmp), ..
-        } => icmp,
         other => panic!("unexpected event: {other:?}"),
     }
 }
@@ -758,10 +858,10 @@ fn ipv4_header_included_packet_sets_protocol_addresses_and_checksum() {
     let mut hdr = test_icmp_echo_header(0x1234, 7, true);
     let icmp_checksum = pkthere_wire::checksum::checksum16_header(&hdr, b"abc");
     hdr[2..4].copy_from_slice(&icmp_checksum.to_be_bytes());
-    let icmp = super::send::build_test_icmp_echo_packet(&hdr, &[], b"abc");
+    let icmp = build_test_icmp_echo_packet(&hdr, &[], b"abc");
     let src = Ipv4Addr::new(127, 0, 0, 1);
     let dst = Ipv4Addr::new(127, 0, 0, 2);
-    let packet = super::send::build_test_ipv4_icmp_packet(src, dst, &icmp);
+    let packet = build_test_ipv4_icmp_packet(src, dst, &icmp);
 
     assert_eq!(packet[0], 0x45);
     assert_eq!(
@@ -773,8 +873,10 @@ fn ipv4_header_included_packet_sets_protocol_addresses_and_checksum() {
     assert_eq!(&packet[12..16], &src.octets());
     assert_eq!(&packet[16..20], &dst.octets());
     let mut sum = packet[..20]
-        .chunks_exact(2)
-        .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]) as u32)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_be_bytes(*chunk) as u32)
         .sum::<u32>();
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -787,14 +889,15 @@ fn ipv4_header_included_packet_sets_protocol_addresses_and_checksum() {
 fn classify_u2c_event_rejects_duplicate_user_payload_sequences() {
     let cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::ICMP);
     let sequence_state = test_sequence_state();
+    let sequence_capability = sequence_state.worker_capability();
     let event = PayloadEvent::user_payload(1001, 2002, 55, SupportedProtocol::UDP, b"data");
     publish_through(&sequence_state, 55);
 
     // First time: OK
-    assert!(classify_u2c_event(&cfg, &event, &sequence_state).is_ok());
+    assert!(classify_u2c_event(&cfg, &event, &sequence_capability).is_ok());
 
     // Second time: Duplicate
-    let err = classify_u2c_event(&cfg, &event, &sequence_state).unwrap_err();
+    let err = classify_u2c_event(&cfg, &event, &sequence_capability).unwrap_err();
     assert!(
         err.to_string().contains("duplicate"),
         "Expected duplicate error, got: {}",
@@ -806,15 +909,16 @@ fn classify_u2c_event_rejects_duplicate_user_payload_sequences() {
 fn classify_u2c_event_leaves_duplicate_session_control_to_protocol_state() {
     let cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::ICMP);
     let sequence_state = test_sequence_state();
+    let sequence_capability = sequence_state.worker_capability();
     let event =
         PayloadEvent::session_control(1001, 2002, 55, SupportedProtocol::UDP, &[], Some(2002));
     publish_through(&sequence_state, 55);
 
     // First time: OK
-    assert!(classify_u2c_event(&cfg, &event, &sequence_state).is_ok());
+    assert!(classify_u2c_event(&cfg, &event, &sequence_capability).is_ok());
 
     assert_eq!(
-        classify_u2c_event(&cfg, &event, &sequence_state).unwrap(),
+        classify_u2c_event(&cfg, &event, &sequence_capability).unwrap(),
         U2cDecision::ConsumeSessionControl
     );
 }
@@ -822,14 +926,15 @@ fn classify_u2c_event_leaves_duplicate_session_control_to_protocol_state() {
 #[test]
 fn test_session_control_is_consumed_for_udp_listener() {
     let mut cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::ICMP);
-    cfg.icmp_sync_pps = 100; // sync enabled
+    cfg.icmp_sync_pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     let sequence_state = test_sequence_state();
+    let sequence_capability = sequence_state.worker_capability();
     let event = PayloadEvent::session_control(1001, 2002, 55, SupportedProtocol::UDP, &[], None);
     publish_through(&sequence_state, 55);
 
     // When listener is UDP, Session Control must be consumed locally, not forwarded.
     assert_eq!(
-        classify_u2c_event(&cfg, &event, &sequence_state).unwrap(),
+        classify_u2c_event(&cfg, &event, &sequence_capability).unwrap(),
         U2cDecision::ConsumeSessionControl
     );
 }
@@ -837,7 +942,7 @@ fn test_session_control_is_consumed_for_udp_listener() {
 #[test]
 fn test_session_control_replies_locally_for_udp_upstream() {
     let mut cfg = test_config(SupportedProtocol::ICMP, SupportedProtocol::UDP);
-    cfg.icmp_sync_pps = 100; // sync enabled
+    cfg.icmp_sync_pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     let event = PayloadEvent::session_control(1001, 2002, 55, SupportedProtocol::UDP, &[], None);
 
     // Non-negotiating session-control frames are consumed; reply-ID negotiation is mandatory
@@ -851,8 +956,9 @@ fn test_session_control_replies_locally_for_udp_upstream() {
 #[test]
 fn test_session_control_forwards_only_in_icmp_bridge_with_sync() {
     let mut cfg = test_config(SupportedProtocol::ICMP, SupportedProtocol::ICMP);
-    cfg.icmp_sync_pps = 100; // sync enabled
+    cfg.icmp_sync_pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     let sequence_state = test_sequence_state();
+    let sequence_capability = sequence_state.worker_capability();
 
     let event1 =
         PayloadEvent::session_control(1001, 2002, 55, SupportedProtocol::ICMP, &[], Some(2002));
@@ -866,7 +972,7 @@ fn test_session_control_forwards_only_in_icmp_bridge_with_sync() {
         C2uSessionControlDecision::ReplyLocally
     );
     assert_eq!(
-        classify_u2c_event(&cfg, &event2, &sequence_state).unwrap(),
+        classify_u2c_event(&cfg, &event2, &sequence_capability).unwrap(),
         U2cDecision::ForwardSessionControl
     );
 
@@ -882,7 +988,7 @@ fn test_session_control_forwards_only_in_icmp_bridge_with_sync() {
         C2uSessionControlDecision::ReplyLocally
     );
     assert_eq!(
-        classify_u2c_event(&cfg, &event4, &sequence_state).unwrap(),
+        classify_u2c_event(&cfg, &event4, &sequence_capability).unwrap(),
         U2cDecision::ConsumeSessionControl
     );
 }

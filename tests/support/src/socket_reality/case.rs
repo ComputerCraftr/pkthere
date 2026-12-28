@@ -1,5 +1,8 @@
-use pkthere_socket_policy::{IcmpChecksumMode, SocketRole};
-pub use pkthere_socket_policy::{SocketCreateSpec, SocketCreationPath as RealitySocketPath};
+use pkthere_socket_policy::v1::{
+    IcmpChecksumMode, SocketCreationPlan, SocketRole, listener_socket_creation_policy,
+    upstream_socket_creation_policy,
+};
+pub use pkthere_socket_policy::v1::{SocketCreateSpec, SocketCreationPath};
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
 
@@ -48,6 +51,7 @@ impl ConnectionScenario {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RealityOperation {
     DatagramReceiveEvidence,
+    ServingReceiveError,
     DatagramDisconnect,
     SocketDisconnect,
     ConnectedPeerFiltering,
@@ -64,8 +68,9 @@ pub enum RealityOperation {
 }
 
 impl RealityOperation {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::DatagramReceiveEvidence,
+        Self::ServingReceiveError,
         Self::DatagramDisconnect,
         Self::SocketDisconnect,
         Self::ConnectedPeerFiltering,
@@ -84,6 +89,7 @@ impl RealityOperation {
     pub const fn wire_name(self) -> &'static str {
         match self {
             Self::DatagramReceiveEvidence => "datagram-receive-evidence",
+            Self::ServingReceiveError => "serving-receive-error",
             Self::DatagramDisconnect => "datagram-disconnect",
             Self::SocketDisconnect => "socket-disconnect",
             Self::ConnectedPeerFiltering => "connected-peer-filtering",
@@ -114,7 +120,7 @@ pub struct RealityCase {
     pub target_domain: Option<Domain>,
     pub protocol: SupportedProtocol,
     pub socket_type: Type,
-    pub socket_path: RealitySocketPath,
+    pub socket_path: SocketCreationPath,
     pub policy_role: SocketRole,
     pub connection_scenario: ConnectionScenario,
     pub operation: RealityOperation,
@@ -122,6 +128,26 @@ pub struct RealityCase {
 
 impl RealityCase {
     pub fn socket_create_spec(self) -> SocketCreateSpec {
-        pkthere_socket_policy::socket_create_spec(self.socket_path, self.protocol, self.domain)
+        pkthere_socket_policy::v1::socket_create_spec(self.socket_path, self.protocol, self.domain)
+    }
+
+    pub fn production_creation_plan(self) -> SocketCreationPlan {
+        if self.policy_role == SocketRole::Listener {
+            return listener_socket_creation_policy(self.protocol, self.domain);
+        }
+        let (remote_id, local_id) = match self.operation {
+            RealityOperation::IcmpDgramFixedId | RealityOperation::IcmpDgramSharedId => {
+                (ICMP_DGRAM_FIXED_ID, ICMP_DGRAM_FIXED_ID)
+            }
+            RealityOperation::RawReceiveEvidence
+            | RealityOperation::RawFourIdForwarding
+            | RealityOperation::SocketDisconnect
+                if self.socket_type == Type::RAW =>
+            {
+                (0x6111, 0x5222)
+            }
+            _ => (0, 0),
+        };
+        upstream_socket_creation_policy(self.protocol, self.domain, remote_id, local_id, false)
     }
 }

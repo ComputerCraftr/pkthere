@@ -1,8 +1,13 @@
-use super::diagnostic_capture::{DiagnosticCaptureTransaction, DiagnosticCaptureTransactionError};
 use super::{
-    Arc, DirectionSnapshot, FlowRuntimeState, SequenceRejectionCounters, SharedIcmpSequenceState,
-    Snapshot, SocketManager, Stats,
+    Arc, DirectionSnapshot, FlowRuntimeStateV1, SequenceRejectionCounters, Snapshot, Stats,
 };
+use crate::cli::MAX_WORKER_PAIRS;
+use crate::diagnostics::stamp;
+use crate::flow_state::FlowTopologyError;
+use crate::flow_state::SessionPoolSnapshot;
+use crate::net::icmp_sequence::IcmpSequenceObservationV1;
+use crate::net::sock_mgr::SocketStateSnapshot;
+use crate::runtime_support::publish_process_fatal;
 use socket2::Type;
 
 struct SnapshotProjection {
@@ -19,9 +24,9 @@ struct SnapshotProjection {
 
 pub(super) struct SnapshotRenderInput<'a> {
     pub(super) snapshot: Snapshot,
-    pub(super) sock_mgrs: &'a [Arc<SocketManager>],
-    pub(super) flow_states: &'a [Arc<FlowRuntimeState>],
-    pub(super) sequence_states: &'a [Arc<SharedIcmpSequenceState>],
+    pub(super) socket_observations: &'a [SocketStateSnapshot],
+    pub(super) flow_states: &'a [Arc<FlowRuntimeStateV1>],
+    pub(super) sequence_states: &'a [IcmpSequenceObservationV1],
     pub(super) c2u_ewma_ns: u64,
     pub(super) u2c_ewma_ns: u64,
     pub(super) uptime: u64,
@@ -41,22 +46,20 @@ struct SummaryInput {
 }
 
 pub(super) struct DiagnosticFlowSnapshot {
-    socket: crate::net::sock_mgr::SocketStateSnapshot,
+    socket: SocketStateSnapshot,
     pub(super) locked: bool,
-    sessions: crate::flow_state::SessionPoolSnapshot,
+    sessions: SessionPoolSnapshot,
 }
 
 #[derive(Debug)]
 pub(super) enum DiagnosticCaptureError {
-    Manager(crate::net::sock_mgr::ManagerError),
-    Flow(crate::flow_state::FlowTopologyError),
+    Flow(FlowTopologyError),
     Changed,
 }
 
 impl std::fmt::Display for DiagnosticCaptureError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Manager(error) => write!(formatter, "manager snapshot unavailable: {error}"),
             Self::Flow(error) => write!(formatter, "flow topology unavailable: {error}"),
             Self::Changed => {
                 formatter.write_str("flow topology changed while capturing diagnostics")
@@ -66,33 +69,46 @@ impl std::fmt::Display for DiagnosticCaptureError {
 }
 
 pub(super) fn capture_diagnostic_flow(
-    manager: &SocketManager,
-    flow_state: &FlowRuntimeState,
+    observation: &SocketStateSnapshot,
+    flow_state: &FlowRuntimeStateV1,
 ) -> Result<DiagnosticFlowSnapshot, DiagnosticCaptureError> {
-    let capture = DiagnosticCaptureTransaction::run(
-        || {
-            manager
-                .try_snapshot_state()
-                .map_err(DiagnosticCaptureError::Manager)
-        },
-        || {
-            flow_state
-                .try_diagnostic_topology_read()
-                .map_err(DiagnosticCaptureError::Flow)
-        },
-        |_| (flow_state.is_locked(), flow_state.session_pool_snapshot()),
-        crate::flow_state::FlowTopologyReadLease::is_current,
-        |before, after| before.version == after.version,
-    );
-    match capture {
-        Ok((socket, (locked, sessions))) => Ok(DiagnosticFlowSnapshot {
-            socket,
-            locked,
-            sessions,
-        }),
-        Err(DiagnosticCaptureTransactionError::Operation(error)) => Err(error),
-        Err(DiagnosticCaptureTransactionError::Changed) => Err(DiagnosticCaptureError::Changed),
+    let socket = *observation;
+    let permit = flow_state
+        .try_diagnostic_topology_read()
+        .map_err(DiagnosticCaptureError::Flow)?;
+    let snapshot = match flow_state.admission_snapshot_with_read(&permit) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            permit.release();
+            return Err(DiagnosticCaptureError::Flow(error));
+        }
+    };
+    let locked = snapshot.locked;
+    let mut sessions = snapshot.session_pool.clone();
+    let publication_epoch = permit.transaction_epoch();
+    let flow_current = permit.is_current();
+    permit.release();
+    if !flow_current {
+        return Err(DiagnosticCaptureError::Changed);
     }
+    flow_state
+        .complete_ready_publication_diagnostics(publication_epoch, &mut sessions)
+        .map_err(|()| DiagnosticCaptureError::Changed)?;
+    Ok(DiagnosticFlowSnapshot {
+        socket,
+        locked,
+        sessions,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn diagnostic_sessions_for_test(
+    observation: &SocketStateSnapshot,
+    flow: &FlowRuntimeStateV1,
+) -> Result<SessionPoolSnapshot, ()> {
+    capture_diagnostic_flow(observation, flow)
+        .map(|snapshot| snapshot.sessions)
+        .map_err(|_| ())
 }
 
 fn diagnostic_snapshot_error(
@@ -113,14 +129,17 @@ pub(super) fn render_snapshot(input: SnapshotRenderInput<'_>) -> serde_json::Val
     let (sequence_rejections, sequence_overflowed) =
         Stats::sequence_rejection_snapshot(input.sequence_states);
     let projection = project_snapshot(input.snapshot, sequence_overflowed);
-    let (worker_flows, locked_worker_pairs) =
-        match build_worker_flows(input.sock_mgrs, input.flow_states, input.sequence_states) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                crate::runtime_support::publish_process_fatal(format_args!("{error}"));
-                (vec![audited_json!({ "snapshot_error": error })], 0)
-            }
-        };
+    let (worker_flows, locked_worker_pairs) = match build_worker_flows(
+        input.socket_observations,
+        input.flow_states,
+        input.sequence_states,
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            publish_process_fatal(format_args!("{error}"));
+            (vec![audited_json!({ "snapshot_error": error })], 0)
+        }
+    };
     build_summary(SummaryInput {
         snapshot: input.snapshot,
         projection,
@@ -168,12 +187,12 @@ fn project_snapshot(snapshot: Snapshot, sequence_overflowed: bool) -> SnapshotPr
 }
 
 fn build_worker_flows(
-    sock_mgrs: &[Arc<SocketManager>],
-    flow_states: &[Arc<FlowRuntimeState>],
-    sequence_states: &[Arc<SharedIcmpSequenceState>],
+    socket_observations: &[SocketStateSnapshot],
+    flow_states: &[Arc<FlowRuntimeStateV1>],
+    sequence_states: &[IcmpSequenceObservationV1],
 ) -> Result<(Vec<serde_json::Value>, usize), &'static str> {
-    if sock_mgrs.len() != flow_states.len() {
-        return Err("socket-manager and flow-state cardinalities differ");
+    if socket_observations.len() != flow_states.len() {
+        return Err("socket-observation and flow-state cardinalities differ");
     }
     let Some(expected_sequence_states) = flow_states.len().checked_mul(2) else {
         return Err("flow-state sequence cardinality overflowed");
@@ -181,18 +200,12 @@ fn build_worker_flows(
     if sequence_states.len() != expected_sequence_states {
         return Err("flow-state and sequence-state cardinalities differ");
     }
-    let mut worker_flows = Vec::with_capacity(flow_states.len());
+    let mut worker_flows = Vec::with_capacity(MAX_WORKER_PAIRS);
     let mut locked_worker_pairs = 0;
-    for (worker_pair, ((manager, flow_state), sequences)) in sock_mgrs
-        .iter()
-        .zip(flow_states)
-        .zip(sequence_states.chunks_exact(2))
-        .enumerate()
+    for (worker_pair, (observation, flow_state)) in
+        socket_observations.iter().zip(flow_states).enumerate()
     {
-        let Some(sequence_state) = sequences.get(1) else {
-            return Err("a worker flow was missing its upstream sequence authority");
-        };
-        let (flow, locked) = build_worker_flow(worker_pair, manager, flow_state, sequence_state);
+        let (flow, locked) = build_worker_flow(worker_pair, observation, flow_state);
         worker_flows.push(flow);
         locked_worker_pairs += usize::from(locked);
     }
@@ -201,23 +214,21 @@ fn build_worker_flows(
 
 fn build_worker_flow(
     worker_pair: usize,
-    manager: &SocketManager,
-    flow_state: &FlowRuntimeState,
-    sequence_state: &SharedIcmpSequenceState,
+    observation: &SocketStateSnapshot,
+    flow_state: &FlowRuntimeStateV1,
 ) -> (serde_json::Value, bool) {
     let DiagnosticFlowSnapshot {
         socket,
         locked,
         mut sessions,
-    } = match capture_diagnostic_flow(manager, flow_state) {
+    } = match capture_diagnostic_flow(observation, flow_state) {
         Ok(snapshot) => snapshot,
         Err(error) => return diagnostic_snapshot_error(worker_pair, error),
     };
     let mut estimated_reserve_packets = None;
     let mut reserve_snapshot_stable = false;
     for _ in 0..2 {
-        let estimate =
-            sequence_state.remaining_outbound_sequences(sessions.pool.ready_session_ids.iter());
+        let estimate = sessions.pool.ready_session_ids.usable_sequence_capacity();
         if flow_state.reserve_accounting_snapshot_is_current(
             sessions.pool.pool_epoch,
             &sessions.pool.ready_session_ids,
@@ -226,7 +237,10 @@ fn build_worker_flow(
             reserve_snapshot_stable = true;
             break;
         }
-        sessions = flow_state.session_pool_snapshot();
+        let Ok(refreshed) = capture_diagnostic_flow(observation, flow_state) else {
+            break;
+        };
+        sessions = refreshed.sessions;
     }
     let reserve_accounting_invariant = reserve_snapshot_stable
         && estimated_reserve_packets.is_none()
@@ -244,7 +258,7 @@ fn build_worker_flow(
 
 fn socket_flow_json(
     worker_pair: usize,
-    snapshot: crate::net::sock_mgr::SocketStateSnapshot,
+    snapshot: SocketStateSnapshot,
     locked: bool,
 ) -> serde_json::Value {
     let socket_type = |kind| match kind {
@@ -258,7 +272,7 @@ fn socket_flow_json(
         "client_proto": snapshot.client_proto.to_str(),
         "client_sock_type": socket_type(snapshot.listen_sock_type),
         "listener_connected": locked && snapshot.listener_connected,
-        "listener_lifecycle": snapshot.listen_policy.listener_lifecycle.map(pkthere_socket_policy::ListenerLockLifecycle::wire_name),
+        "listener_lifecycle": snapshot.listen_policy.listener_lifecycle.map(pkthere_socket_policy::v1::ListenerLockLifecycle::wire_name),
         "flow_key": if locked { snapshot.locked_flow.map(|key| key.to_string()) } else { None::<String> },
         "listener_flow_inbound": if locked { snapshot.listener_flow.inbound.map(|flow| format!("{} -> {}", flow.src, flow.dst)) } else { None::<String> },
         "listener_flow_outbound": if locked { snapshot.listener_flow.outbound.map(|flow| format!("{} -> {}", flow.src, flow.dst)) } else { None::<String> },
@@ -277,7 +291,7 @@ fn socket_flow_json(
 }
 
 fn socket_evidence_json(
-    evidence: pkthere_socket_policy::SocketEvidenceKey,
+    evidence: pkthere_socket_policy::v1::SocketEvidenceKey,
     role: &'static str,
 ) -> serde_json::Value {
     audited_json!({
@@ -291,13 +305,13 @@ fn socket_evidence_json(
 
 fn append_session_fields(
     flow: &mut serde_json::Value,
-    sessions: crate::flow_state::SessionPoolSnapshot,
+    sessions: SessionPoolSnapshot,
     estimated_reserve_packets: Option<u64>,
     reserve_snapshot_stable: bool,
     reserve_accounting_invariant: bool,
 ) {
     let Some(fields) = flow.as_object_mut() else {
-        crate::runtime_support::publish_process_fatal(format_args!(
+        publish_process_fatal(format_args!(
             "worker flow diagnostics lost their object shape"
         ));
         return;
@@ -327,10 +341,23 @@ fn append_session_fields(
         "icmp_upstream_receive_session_id".into(),
         audited_json!(sessions.pool.upstream_receive_session_id.map(|id| id.get())),
     );
+    let measurement_elapsed_ns = sessions.metrics.measurement_elapsed_ns;
+    let consumption_rate_per_second = (measurement_elapsed_ns != 0).then(|| {
+        u128::from(sessions.metrics.sequence_spaces_consumed).saturating_mul(1_000_000_000)
+            / measurement_elapsed_ns
+    });
+    let replenishment_rate_per_second = (measurement_elapsed_ns != 0).then(|| {
+        u128::from(sessions.metrics.ready_publications).saturating_mul(1_000_000_000)
+            / measurement_elapsed_ns
+    });
     let values = [
         (
             "icmp_negotiated_ready_session_count",
             audited_json!(sessions.pool.ready),
+        ),
+        (
+            "icmp_transmit_ready_session_count",
+            audited_json!(sessions.pool.transmit_ready),
         ),
         (
             "icmp_negotiating_session_count",
@@ -341,7 +368,7 @@ fn append_session_fields(
             audited_json!(sessions.pool.draining),
         ),
         (
-            "icmp_session_pool_target",
+            "icmp_ready_session_target",
             audited_json!(sessions.pool.target),
         ),
         (
@@ -377,6 +404,10 @@ fn append_session_fields(
             audited_json!(sessions.metrics.pool_empty_stalls),
         ),
         (
+            "icmp_unready_session_handoffs",
+            audited_json!(sessions.metrics.unready_handoffs),
+        ),
+        (
             "icmp_stale_session_evictions",
             audited_json!(sessions.metrics.stale_session_evictions),
         ),
@@ -387,6 +418,22 @@ fn append_session_fields(
         (
             "icmp_generation_rollovers",
             audited_json!(sessions.metrics.generation_rollovers),
+        ),
+        (
+            "icmp_ready_session_publications",
+            audited_json!(sessions.metrics.ready_publications),
+        ),
+        (
+            "icmp_sequence_spaces_consumed",
+            audited_json!(sessions.metrics.sequence_spaces_consumed),
+        ),
+        (
+            "icmp_sequence_space_consumption_rate_per_second",
+            audited_json!(consumption_rate_per_second.map(|value| value.to_string())),
+        ),
+        (
+            "icmp_ready_session_replenishment_rate_per_second",
+            audited_json!(replenishment_rate_per_second.map(|value| value.to_string())),
         ),
         (
             "icmp_maintenance_wake_failures",
@@ -432,6 +479,23 @@ fn append_session_fields(
         ),
     );
     fields.insert(
+        "icmp_longest_ready_publication_gap_ns".into(),
+        audited_json!(
+            sessions
+                .metrics
+                .longest_ready_publication_gap_ns
+                .to_string()
+        ),
+    );
+    fields.insert(
+        "icmp_longest_ready_obligation_gap_ns".into(),
+        audited_json!(sessions.metrics.longest_ready_obligation_gap_ns.to_string()),
+    );
+    fields.insert(
+        "icmp_reserve_measurement_elapsed_ns".into(),
+        audited_json!(sessions.metrics.measurement_elapsed_ns.to_string()),
+    );
+    fields.insert(
         "icmp_candidate_negotiation_latency_ns_average".into(),
         audited_json!(
             (sessions.metrics.candidate_negotiations_completed != 0).then(|| {
@@ -472,7 +536,7 @@ fn build_summary(input: SummaryInput) -> serde_json::Value {
         input.sequence,
         input.projection.accounting_overflowed,
     );
-    crate::diagnostics::stamp(value)
+    stamp(value)
 }
 
 fn append_direction_fields(
@@ -483,7 +547,7 @@ fn append_direction_fields(
     projection: &SnapshotProjection,
 ) {
     let Some(object) = value.as_object_mut() else {
-        crate::runtime_support::publish_process_fatal(format_args!(
+        publish_process_fatal(format_args!(
             "direction stats diagnostics lost their object shape"
         ));
         return;
@@ -574,7 +638,7 @@ fn append_error_fields(
     accounting_overflowed: bool,
 ) {
     let Some(object) = value.as_object_mut() else {
-        crate::runtime_support::publish_process_fatal(format_args!(
+        publish_process_fatal(format_args!(
             "error stats diagnostics lost their object shape"
         ));
         return;
@@ -690,6 +754,10 @@ fn append_error_fields(
         (
             "stats_accounting_overflowed",
             audited_json!(accounting_overflowed),
+        ),
+        (
+            "stats_latency_reservation_drops",
+            audited_json!(snapshot.latency_reservation_drops),
         ),
     ];
     object.extend(fields.map(|(key, field)| (key.to_owned(), field)));

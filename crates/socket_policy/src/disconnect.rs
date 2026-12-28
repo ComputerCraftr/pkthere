@@ -1,6 +1,8 @@
-use crate::{
-    PeerVerification, SocketCreationPath, SocketPlatform, SocketReresolveMode, SocketRole,
-    resolve_peer_verification, resolve_receive_header_mode_for_platform,
+use crate::platform::SocketPlatform;
+use crate::resolution::resolve_receive_header_mode_for_platform;
+use crate::types::{
+    PeerVerification, SocketCreationPath, SocketReresolveMode, SocketRole,
+    resolve_peer_verification,
 };
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::ReceiveHeaderMode;

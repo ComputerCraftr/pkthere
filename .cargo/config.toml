@@ -1,2 +1,5 @@
 [target.x86_64-unknown-linux-musl]
 linker = "musl-gcc"
+
+[target.'cfg(any(target_env = "musl", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

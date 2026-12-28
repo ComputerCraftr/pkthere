@@ -1,9 +1,10 @@
-use super::diagnostic::{role_name, socket_type_name};
-use pkthere_socket_policy::{
+use crate::socket_reality::diagnostic::{role_name, socket_type_name};
+use pkthere_socket_policy::v1::{
     CapabilityEvidence, IcmpChecksumMode, IcmpKernelIdPolicy, IcmpSocketIdCapability,
     IcmpWildcardIdPolicy, IpHeaderMode, Ipv6DestinationScopeEvidence, ListenerLockLifecycle,
     PeerSourceRequirement, PeerVerification, ProtocolIdRequirement, ReceiveCaptureScope,
-    ReceiveSyscall, ResolvedIcmpSocketPolicy, ResolvedSocketPolicy, SocketReresolveMode,
+    ReceiveOversizeMechanismV1, ReceiveSyscall, ResolvedIcmpSocketPolicy, ResolvedSocketPolicy,
+    SocketReresolveMode,
 };
 use pkthere_wire::packet_headers::{Ipv4PacketLengthEncoding, ReceiveHeaderMode};
 use serde_json::{Value, json};
@@ -69,6 +70,11 @@ pub(super) fn policy_snapshot(policy: ResolvedSocketPolicy) -> Value {
             "connected": receive_syscall(policy.receive_syscall.connected),
             "unconnected": receive_syscall(policy.receive_syscall.unconnected),
         },
+        "receive_oversize": {
+            "mechanism": receive_oversize_mechanism(policy.receive_oversize.mechanism),
+            "maximum_datagram_bytes": policy.receive_oversize.maximum_datagram_bytes,
+            "required_capture_bytes": policy.receive_oversize.required_capture_bytes,
+        },
         "receive_evidence": {
             "connected": {
                 "peer_source": peer_source(policy.receive_evidence.connected.peer_source),
@@ -84,8 +90,18 @@ pub(super) fn policy_snapshot(policy: ResolvedSocketPolicy) -> Value {
     })
 }
 
+const fn receive_oversize_mechanism(mechanism: ReceiveOversizeMechanismV1) -> &'static str {
+    match mechanism {
+        ReceiveOversizeMechanismV1::SentinelByte => "sentinel-byte",
+        ReceiveOversizeMechanismV1::TruncationFlag => "truncation-flag",
+        ReceiveOversizeMechanismV1::FullLengthReported => "full-length-reported",
+        ReceiveOversizeMechanismV1::MessageTooLargeError => "message-too-large-error",
+        ReceiveOversizeMechanismV1::FullCaptureRequired => "full-capture-required",
+    }
+}
+
 pub(super) fn bind_preservation_json(
-    capability: pkthere_socket_policy::DatagramBindPreservation,
+    capability: pkthere_socket_policy::v1::DatagramBindPreservation,
 ) -> Value {
     json!({
         "exact_local_bind_preserved": capability.exact_local_bind_preserved,

@@ -1,4 +1,8 @@
-use crate::{DRAIN_WAIT_MS, ForwarderSession, MatrixCase, snapshot_forwarder_output_tail};
+use crate::{
+    DRAIN_WAIT, ForwarderSession, MatrixCase, STATS_OBSERVATION_WAIT,
+    snapshot_forwarder_output_tail,
+};
+use pkthere_test_support::packet_diagnostics::DiagnosticLogIndex;
 use std::net::{SocketAddr, UdpSocket};
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +58,42 @@ pub(crate) fn uses_kernel_echo_debug(case: MatrixCase) -> bool {
     case.proto == pkthere_wire::SupportedProtocol::ICMP
 }
 
+pub(crate) fn wait_for_rejection_record(
+    session: &mut ForwarderSession,
+    role: UnconnectedWrongPeerRole,
+    actual_id: u16,
+    case_desc: &str,
+) {
+    let (direction, role_code) = match role {
+        UnconnectedWrongPeerRole::ClientSide => ("c2u", 0),
+        UnconnectedWrongPeerRole::UpstreamSide => ("u2c", 1),
+    };
+    session
+        .wait_for_output(
+            std::time::Instant::now() + STATS_OBSERVATION_WAIT,
+            "packet drop diagnostic",
+            |output| {
+                DiagnosticLogIndex::parse(&output.stdout_lossy(), &output.stderr_lossy())
+                    .ok()
+                    .is_some_and(|diagnostics| {
+                        diagnostics.records().iter().any(|record| {
+                            record.value["reason"] == "packet-rejected"
+                                && record.value["direction"] == direction
+                                && record.value["values"][2].as_u64() == Some(role_code)
+                                && record.value["values"][3].as_u64()
+                                    == Some(u64::from(actual_id))
+                        })
+                    })
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{case_desc}: forwarder did not publish the structured {role:?} rejection for endpoint ID {actual_id}: {error}\n{}",
+                session.diagnostic_snapshot(80)
+            )
+        });
+}
+
 pub(crate) fn assert_only_retry_duplicates_remain(
     client: &UdpSocket,
     allowed_duplicate: &[u8],
@@ -61,7 +101,7 @@ pub(crate) fn assert_only_retry_duplicates_remain(
     case_desc: &str,
     session: &ForwarderSession,
 ) {
-    let deadline = std::time::Instant::now() + DRAIN_WAIT_MS;
+    let deadline = std::time::Instant::now() + DRAIN_WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {

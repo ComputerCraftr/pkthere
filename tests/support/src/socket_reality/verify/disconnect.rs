@@ -1,11 +1,11 @@
-use super::implementation::error;
-use super::model::{DerivedFacts, VerificationError};
-use crate::socket_reality::case::{RealityCase, RealitySocketPath};
+use crate::socket_reality::case::{RealityCase, SocketCreationPath};
 use crate::socket_reality::evidence::{
     CallResult, DatagramBindShape, DatagramDisconnectAttempt, DatagramDisconnectEvidence,
     SocketDisconnectEvidence,
 };
-use pkthere_socket_policy::{
+use crate::socket_reality::verify::implementation::error;
+use crate::socket_reality::verify::model::{DerivedFacts, VerificationError};
+use pkthere_socket_policy::v1::{
     CapabilityEvidenceId, DatagramBindPreservation, DatagramDisconnectCapability,
     DatagramPortBindCapability, SocketPlatform,
 };
@@ -26,7 +26,7 @@ pub(super) fn verify_socket(
     evidence: &SocketDisconnectEvidence,
 ) -> Result<DerivedFacts, VerificationError> {
     let attempt = require_result(&evidence.attempt, "socket disconnect attempt")?;
-    if requested.socket_path == RealitySocketPath::WindowsProtocolZeroCapture {
+    if requested.socket_path == SocketCreationPath::WindowsProtocolZeroCapture {
         require_result(
             &attempt.post_bind_setup,
             "protocol-zero SIO_RCVALL and IP_HDRINCL setup",
@@ -79,50 +79,50 @@ fn socket_disconnect_evidence_id(
         requested.socket_type,
         requested.socket_path,
     ) {
-        (_, SupportedProtocol::UDP, Type::DGRAM, RealitySocketPath::Datagram) => {
+        (_, SupportedProtocol::UDP, Type::DGRAM, SocketCreationPath::Datagram) => {
             Ok(CapabilityEvidenceId::DatagramUdpPlatformMatrix)
         }
         (
             SocketPlatform::Linux | SocketPlatform::Android,
             SupportedProtocol::ICMP,
             Type::DGRAM,
-            RealitySocketPath::Datagram,
+            SocketCreationPath::Datagram,
         ) => Ok(CapabilityEvidenceId::LinuxAndroidIcmpDatagram),
         (
             SocketPlatform::Macos | SocketPlatform::Ios,
             SupportedProtocol::ICMP,
             Type::DGRAM,
-            RealitySocketPath::Datagram,
+            SocketCreationPath::Datagram,
         ) => Ok(CapabilityEvidenceId::DarwinIcmpDatagram),
         (
             SocketPlatform::Windows,
             SupportedProtocol::ICMP,
             Type::RAW,
-            RealitySocketPath::WindowsProtocolZeroCapture,
+            SocketCreationPath::WindowsProtocolZeroCapture,
         ) => Ok(CapabilityEvidenceId::WindowsProtocolZeroRaw),
         (
             SocketPlatform::Linux | SocketPlatform::Android,
             SupportedProtocol::ICMP,
             Type::RAW,
-            RealitySocketPath::RawIcmp,
+            SocketCreationPath::RawIcmp,
         ) => Ok(CapabilityEvidenceId::LinuxRawIcmp),
         (
             SocketPlatform::Macos | SocketPlatform::Ios,
             SupportedProtocol::ICMP,
             Type::RAW,
-            RealitySocketPath::RawIcmp,
+            SocketCreationPath::RawIcmp,
         ) => Ok(CapabilityEvidenceId::DarwinRawIcmp),
         (
             SocketPlatform::Windows,
             SupportedProtocol::ICMP,
             Type::RAW,
-            RealitySocketPath::RawIcmp,
+            SocketCreationPath::RawIcmp,
         ) => Ok(CapabilityEvidenceId::WindowsRawIcmp),
         (
             SocketPlatform::Freebsd,
             SupportedProtocol::ICMP,
             Type::RAW,
-            RealitySocketPath::RawIcmp,
+            SocketCreationPath::RawIcmp,
         ) => Ok(CapabilityEvidenceId::FreebsdRawIcmp),
         _ => Err(error(format!(
             "socket disconnect evidence has no exact platform/path identity: platform={platform:?}, case={requested:?}"

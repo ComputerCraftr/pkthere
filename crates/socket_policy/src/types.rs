@@ -1,4 +1,7 @@
-use crate::{ListenerWorkerSocketPolicy, ResolvedDisconnectContract, SocketReuseCapability};
+use crate::creation::ListenerWorkerSocketPolicy;
+use crate::disconnect::{DisconnectRealityKey, ResolvedDisconnectContract};
+use crate::platform::IcmpSocketRealityEvidenceIdV1;
+use crate::resolution::SocketReuseCapability;
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::{Ipv4PacketLengthEncoding, ReceiveHeaderMode};
 use socket2::{Domain, Protocol, Type};
@@ -331,6 +334,113 @@ pub enum ReceiveSyscall {
     RecvFrom,
 }
 
+/// Evidence-backed mechanism used to distinguish an admissible datagram from
+/// an oversized one without accepting a truncated prefix as a complete frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiveOversizeMechanismV1 {
+    SentinelByte,
+    TruncationFlag,
+    FullLengthReported,
+    MessageTooLargeError,
+    FullCaptureRequired,
+}
+
+/// Physical receive-buffer contract selected with the realized socket policy.
+///
+/// V1 conservatively selects `FullCaptureRequired` until native reality
+/// evidence proves a narrower mechanism for the exact socket/API identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "the receive oversize contract must size and validate physical storage"]
+pub struct ReceiveOversizePolicyV1 {
+    pub mechanism: ReceiveOversizeMechanismV1,
+    pub maximum_datagram_bytes: usize,
+    pub required_capture_bytes: usize,
+}
+
+impl ReceiveOversizePolicyV1 {
+    #[inline]
+    pub const fn accepts_capacity(self, capacity: usize) -> bool {
+        capacity >= self.required_capture_bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingReceiveErrorStageV1 {
+    ReadinessPoll,
+    PacketReceive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingReceiveErrorEvidenceIdV1 {
+    PosixInterrupted,
+    WindowsInterrupted,
+    LinuxConnectedDatagramPeerRefused,
+    AppleConnectedDatagramPeerRefused,
+    FreebsdConnectedDatagramPeerRefused,
+    WindowsConnectedDatagramPeerReset,
+    WindowsConnectedDatagramPeerRefused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingReceiveErrorDispositionV1 {
+    RetrySameOperation,
+    RecoverablePeerSignal,
+    FatalUnverified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingSendErrorStageV1 {
+    ConnectedSend,
+    UnconnectedSendTo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingSendErrorEvidenceIdV1 {
+    LinuxDestinationRequired,
+    AppleDestinationRequired,
+    FreebsdDestinationRequired,
+    WindowsDestinationRequired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServingSendErrorDispositionV1 {
+    SwitchToDisconnectedSendTo,
+    RetireSocket,
+    FatalUnverified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct ServingSendErrorResolutionV1 {
+    pub disposition: ServingSendErrorDispositionV1,
+    pub evidence: Option<ServingSendErrorEvidenceIdV1>,
+    pub os_code: Option<i32>,
+    pub stage: ServingSendErrorStageV1,
+    pub fingerprint: DisconnectRealityKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct ServingReceiveErrorResolutionV1 {
+    pub disposition: ServingReceiveErrorDispositionV1,
+    pub evidence: Option<ServingReceiveErrorEvidenceIdV1>,
+    pub os_code: Option<i32>,
+    pub stage: ServingReceiveErrorStageV1,
+    pub fingerprint: DisconnectRealityKey,
+    pub connected: bool,
+    pub receive_syscall: Option<ReceiveSyscall>,
+}
+
+impl ServingReceiveErrorResolutionV1 {
+    #[inline]
+    pub const fn is_recoverable(self) -> bool {
+        !matches!(
+            self.disposition,
+            ServingReceiveErrorDispositionV1::FatalUnverified
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedReceiveSyscall {
     pub connected: ReceiveSyscall,
@@ -390,6 +500,7 @@ pub struct SocketSendPolicy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedIcmpSocketPolicy {
+    pub reality_evidence: Option<IcmpSocketRealityEvidenceIdV1>,
     pub role: SocketRole,
     pub socket_type: Type,
     pub id_capability: IcmpSocketIdCapability,
@@ -449,5 +560,6 @@ pub struct ResolvedSocketPolicy {
     pub ipv4_receive_length: Ipv4PacketLengthEncoding,
     pub receive_evidence: ResolvedReceiveEvidence,
     pub receive_syscall: ResolvedReceiveSyscall,
+    pub receive_oversize: ReceiveOversizePolicyV1,
     pub ipv6_destination_scope: Ipv6DestinationScopeEvidence,
 }

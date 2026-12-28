@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import unittest
 from ctypes import wintypes
 from typing import Any
 
-from ci.pkthere_ci.windows_restricted import (
-    SECURITY_IDENTIFICATION,
-    _restricted_token,
-)
+from ci.pkthere_ci.windows_restricted import SECURITY_IDENTIFICATION, _restricted_token
 
 
 class _Kernel32:
@@ -75,18 +71,11 @@ class _Advapi32:
         return True
 
 
-class WindowsRestrictedTokenTests(unittest.TestCase):
-    def test_membership_check_uses_a_derived_impersonation_token(self) -> None:
-        kernel32 = _Kernel32()
-        advapi32 = _Advapi32()
-
-        restricted = _restricted_token(kernel32, advapi32)
-
-        self.assertEqual(restricted.value, 22)
-        self.assertEqual(advapi32.duplicate_level, SECURITY_IDENTIFICATION)
-        self.assertEqual(advapi32.membership_token, 33)
-        self.assertEqual(kernel32.closed, [33, 11])
-
-
-if __name__ == "__main__":
-    unittest.main()
+def test_membership_check_uses_a_derived_impersonation_token() -> None:
+    kernel32 = _Kernel32()
+    advapi32 = _Advapi32()
+    restricted = _restricted_token(kernel32, advapi32)
+    assert restricted.value == 22
+    assert advapi32.duplicate_level == SECURITY_IDENTIFICATION
+    assert advapi32.membership_token == 33
+    assert kernel32.closed == [33, 11]

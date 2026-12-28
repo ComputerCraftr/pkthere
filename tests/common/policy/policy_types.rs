@@ -2,15 +2,15 @@
 pub(crate) enum PolicyKind {
     SyntacticDirectRecursion,
     WildcardImport,
-    ForbiddenAllow,
+    StrictLintSuppression,
+    ExplicitDiscard,
+    UnusedParameter,
+    IgnoredErrorBinding,
+    AnonymousLargeOutcome,
     LoopbackAlias,
-    UnconditionalDebug,
-    RetiredEndpointAuthority,
     SocketLifecycleAuthority,
-    InlineSocketPlatformDecision,
     ManagerVersionAuthority,
     CoherentStatsAuthority,
-    RequiredEvidenceDefault,
     ProductionDebugAssertion,
     ProductionPanicSurface,
     FailureContainmentAuthority,
@@ -18,6 +18,7 @@ pub(crate) enum PolicyKind {
     SequentiallyConsistentProtocol,
     TestStateAuthority,
     HardcodedTemporaryRoot,
+    ReplySequenceProvenance,
 }
 
 impl PolicyKind {
@@ -25,17 +26,15 @@ impl PolicyKind {
         match self {
             Self::SyntacticDirectRecursion => "syntactic direct recursion",
             Self::WildcardImport => "wildcard import",
-            Self::ForbiddenAllow => "forbidden allow attribute",
+            Self::StrictLintSuppression => "strict lint suppression",
+            Self::ExplicitDiscard => "implicit result discard",
+            Self::UnusedParameter => "unused API parameter",
+            Self::IgnoredErrorBinding => "ignored error payload binding",
+            Self::AnonymousLargeOutcome => "anonymous large API outcome",
             Self::LoopbackAlias => "forbidden loopback alias",
-            Self::UnconditionalDebug => "unconditional debug emission",
-            Self::RetiredEndpointAuthority => "retired endpoint authority",
             Self::SocketLifecycleAuthority => "socket lifecycle authority violation",
-            Self::InlineSocketPlatformDecision => {
-                "inline socket platform decision outside the platform backend"
-            }
             Self::ManagerVersionAuthority => "socket-manager version authority violation",
             Self::CoherentStatsAuthority => "coherent stats authority violation",
-            Self::RequiredEvidenceDefault => "required evidence default",
             Self::ProductionDebugAssertion => "production debug-only assertion",
             Self::ProductionPanicSurface => "production panic surface",
             Self::FailureContainmentAuthority => "failure-containment authority violation",
@@ -45,6 +44,7 @@ impl PolicyKind {
             }
             Self::TestStateAuthority => "mutable test-only authority in a production type",
             Self::HardcodedTemporaryRoot => "hard-coded platform temporary root",
+            Self::ReplySequenceProvenance => "reply-sequence provenance violation",
         }
     }
 }

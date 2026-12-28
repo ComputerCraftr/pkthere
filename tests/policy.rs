@@ -1,6 +1,36 @@
 mod common;
 
-use common::{atomic_policy, harness_policy, path_naming_policy, policy, source_layout_policy};
+use common::{atomic_policy, path_naming_policy, policy, source_layout_policy};
+
+#[test]
+fn abandonment_drops_publish_only_fixed_preallocated_evidence() {
+    atomic_policy::assert_abandonment_drops_publish_only_fixed_evidence();
+}
+
+#[test]
+fn serving_hot_paths_do_not_allocate_or_initialize_lazily() {
+    atomic_policy::assert_serving_hot_paths_do_not_allocate();
+}
+
+#[test]
+fn allocation_evidence_registry_is_structurally_exact() {
+    atomic_policy::assert_allocation_evidence_registry_is_exact();
+}
+
+#[test]
+fn lifecycle_apis_are_consuming_and_causally_sealed() {
+    atomic_policy::assert_lifecycle_apis_are_consuming_and_causally_sealed();
+}
+
+#[test]
+fn production_unsafe_surface_inventory_is_exact() {
+    atomic_policy::assert_production_unsafe_surface_inventory_is_exact();
+}
+
+#[test]
+fn generated_semantic_ownership_index_is_complete() {
+    atomic_policy::assert_generated_semantic_ownership_index_is_complete();
+}
 
 #[test]
 fn production_rust_items_have_bounded_complexity() {
@@ -8,13 +38,24 @@ fn production_rust_items_have_bounded_complexity() {
 }
 
 #[test]
-fn unsupported_test_platforms_use_explicit_ignore_attributes() {
+fn tests_do_not_silently_return_before_executing() {
     policy::assert_tests_do_not_return_without_running();
 }
 
 #[test]
 fn source_layout_policy_engine_is_self_consistent() {
     source_layout_policy::assert_engine_fixtures();
+}
+
+#[test]
+fn canonical_rust_inventory_is_exhaustive_and_cargo_owned() {
+    common::canonical_rust_index::assert_cargo_inventory_is_exhaustive();
+}
+
+#[test]
+#[doc = "pkthere-release|canonical-repository-layout-policy|REPOSITORY-STRUCTURE-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|canonical_repository_layout_and_import_policy_is_clean|-"]
+fn canonical_repository_layout_and_import_policy_is_clean() {
+    common::canonical_rust_index::assert_repository_layout_is_clean();
 }
 
 #[test]
@@ -38,13 +79,43 @@ fn module_constants_are_grouped_at_the_top() {
 }
 
 #[test]
-fn syntactic_direct_recursion_is_forbidden() {
+fn recursive_and_overdeep_function_graphs_are_forbidden() {
     policy::assert_syntactic_direct_recursion_is_forbidden();
 }
 
 #[test]
-fn dead_code_allows_are_forbidden() {
-    policy::assert_dead_code_allows_are_forbidden();
+fn strict_lint_suppressions_are_forbidden() {
+    policy::assert_strict_lint_suppressions_are_forbidden();
+}
+
+#[test]
+fn implicit_result_discards_are_forbidden() {
+    policy::assert_implicit_result_discards_are_forbidden();
+}
+
+#[test]
+fn underscore_api_parameters_are_forbidden() {
+    policy::assert_underscore_api_parameters_are_forbidden();
+}
+
+#[test]
+fn error_payloads_are_not_hidden_by_underscore_bindings() {
+    policy::assert_error_payloads_are_not_hidden_by_underscore_bindings();
+}
+
+#[test]
+fn large_api_outcomes_use_named_tokens() {
+    policy::assert_large_api_outcomes_use_named_tokens();
+}
+
+#[test]
+fn reply_sequences_are_bound_to_admitted_packets() {
+    policy::assert_reply_sequences_are_bound_to_admitted_packets();
+}
+
+#[test]
+fn live_and_consuming_v1_obligations_are_must_use() {
+    policy::assert_live_v1_obligations_are_must_use();
 }
 
 #[test]
@@ -78,8 +149,8 @@ fn manager_version_authority_is_transactional() {
 }
 
 #[test]
-fn stats_and_required_evidence_have_single_fail_closed_authorities() {
-    policy::assert_stats_and_required_evidence_fail_closed();
+fn stats_authority_is_coherent() {
+    policy::assert_stats_authority_is_coherent();
 }
 
 #[test]
@@ -98,6 +169,7 @@ fn failure_containment_paths_are_structurally_fail_closed() {
 }
 
 #[test]
+#[doc = "pkthere-release|interior-mutability-inventory-policy|INTERIOR-MUTABILITY-INVENTORY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|interior_mutability_authorities_are_registered|-"]
 fn interior_mutability_authorities_are_registered() {
     policy::assert_interior_mutability_authorities_are_registered();
 }
@@ -108,23 +180,15 @@ fn production_protocols_use_explicit_publication_ordering() {
 }
 
 #[test]
+#[doc = "pkthere-release|test-state-authority-policy|TEST-STATE-AUTHORITY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|production_types_have_no_mutable_test_only_authority|-"]
 fn production_types_have_no_mutable_test_only_authority() {
     policy::assert_production_types_have_no_mutable_test_only_authority();
 }
 
 #[test]
-fn synchronization_authorities_have_a_complete_graph_and_publication_catalog() {
+#[doc = "pkthere-release|synchronization-authority-policy|DIAGNOSTIC-CATALOG-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|synchronization_authorities_have_complete_runtime_contracts|-"]
+fn synchronization_authorities_have_complete_runtime_contracts() {
     atomic_policy::assert_synchronization_authority_catalog_is_complete();
-}
-
-#[test]
-fn rollback_and_recovery_implementations_have_single_authorities() {
-    atomic_policy::assert_transaction_recovery_authorities_are_unique();
-}
-
-#[test]
-fn shared_worker_flow_state_has_one_payload_and_sequence_authority() {
-    atomic_policy::assert_shared_worker_flow_authorities_are_unique();
 }
 
 #[test]
@@ -133,8 +197,8 @@ fn stable_forwarding_requires_directional_non_writer_permits() {
 }
 
 #[test]
-fn test_harness_lifecycle_boundaries_are_centralized() {
-    harness_policy::assert_test_harness_lifecycle_boundaries();
+fn test_harness_lifecycle_boundaries_have_semantic_owners() {
+    policy::assert_test_harness_lifecycle_boundaries();
 }
 
 #[test]
@@ -148,6 +212,12 @@ fn release_evidence_tests_execute_required_production_semantics() {
 }
 
 #[test]
-fn protocol_helpers_do_not_emit_unrequested_debug_logs() {
-    policy::assert_protocol_helpers_do_not_emit_unrequested_debug_logs();
+#[doc = "pkthere-release|authority-evidence-registry-policy|TEST-AUTH-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|authority_evidence_registry_is_source_bound|-"]
+fn authority_evidence_registry_is_source_bound() {
+    common::evidence_registry::assert_source_bound_authority_evidence();
+}
+
+#[test]
+fn miri_evidence_registry_is_source_bound() {
+    common::evidence_registry::assert_miri_source_bound();
 }

@@ -1,4 +1,8 @@
 use super::{WorkspaceInventory, read};
+use crate::common::policy::workflow_policy::canonical_workflow_path;
+use pkthere_repository_policy::lexical_adapters::{
+    RegisteredLexicalAdapter, use_registered_lexical_adapter,
+};
 
 const CROSS_IMAGE: &str = "ghcr.io/cross-rs/aarch64-unknown-linux-musl@sha256:53a761857a806b4f73b209a15bf71eacc38a82d5a02e05b166300c4794d7ad83";
 
@@ -8,6 +12,7 @@ pub(super) struct DockerfilePolicy {
 
 impl DockerfilePolicy {
     pub(super) fn parse(source: &str) -> Self {
+        use_registered_lexical_adapter(RegisteredLexicalAdapter::DockerfileSyntax);
         let mut instructions = Vec::new();
         let mut continued = String::new();
         for physical in source.lines() {
@@ -60,8 +65,8 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
         .expect("Cargo config target table");
     assert_eq!(
         targets.len(),
-        1,
-        "only the exact x86_64 musl linker is committed"
+        2,
+        "Cargo target policy must contain only the musl linker and shared static-CRT preference"
     );
     let x86 = targets
         .get("x86_64-unknown-linux-musl")
@@ -72,6 +77,28 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
         x86.get("linker").and_then(toml::Value::as_str),
         Some("musl-gcc")
     );
+    let static_crt = targets
+        .get("cfg(any(target_env = \"musl\", target_env = \"msvc\"))")
+        .and_then(toml::Value::as_table)
+        .expect("shared musl/MSVC static CRT target config");
+    assert_eq!(
+        static_crt.len(),
+        1,
+        "static CRT target config must own only its exact rustflags"
+    );
+    assert_eq!(
+        static_crt
+            .get("rustflags")
+            .and_then(toml::Value::as_array)
+            .map(|flags| {
+                flags
+                    .iter()
+                    .map(toml::Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+            }),
+        Some(Some(vec!["-C", "target-feature=+crt-static"])),
+        "musl and MSVC targets must prefer the statically linked C runtime"
+    );
     for manifest in &inventory.manifests {
         let parsed: toml::Value =
             toml::from_str(&read(manifest)).expect("parse workspace Cargo manifest");
@@ -80,6 +107,20 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
             "workspace manifests must not commit target-specific compiler flags: {}",
             manifest.display()
         );
+        for retired in [
+            "crossbeam-channel",
+            "crossbeam_channel",
+            "crossbeam-queue",
+            "crossbeam_queue",
+            "arc-swap",
+            "arc_swap",
+        ] {
+            assert!(
+                !toml_has_key(&parsed, retired),
+                "retired runtime synchronization dependency {retired} returned in {}",
+                manifest.display()
+            );
+        }
     }
 
     let cross: toml::Value =
@@ -93,10 +134,10 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
         Some(CROSS_IMAGE)
     );
 
-    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&read(
-        &inventory.repo_root.join(".github/workflows/rust.yml"),
-    ))
-    .expect("parse Rust workflow YAML");
+    let workflow_path = canonical_workflow_path(&inventory.repo_root);
+    let workflow: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&read(&inventory.repo_root.join(workflow_path)))
+            .expect("parse Rust workflow YAML");
     let job = workflow["jobs"]["aarch64-musl"]
         .as_mapping()
         .expect("aarch64-musl job");
@@ -122,7 +163,7 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
     ));
     assert!(
         native_builder.contains(
-            "rust:1.97.1-alpine@sha256:3c38f3f82c2f3d73da3b38e18d279393a04cb43ddded0e35088a8c3324d40900"
+            "rust:1.98.0-alpine@sha256:a10e64dd139b7387337c7fbe8aca31b959b57b2fd4c8ae20a02cf1d6ea424dce"
         ),
         "native AArch64 builder must pin the workspace MSRV toolchain image"
     );
@@ -136,7 +177,7 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
         &inventory.repo_root.join("docker/rust_build/Dockerfile"),
     ));
     for required in [
-        "rust:1.97.1-alpine@sha256:3c38f3f82c2f3d73da3b38e18d279393a04cb43ddded0e35088a8c3324d40900",
+        "rust:1.98.0-alpine@sha256:a10e64dd139b7387337c7fbe8aca31b959b57b2fd4c8ae20a02cf1d6ea424dce",
         "BUILD_PROFILE=portable",
         "TARGET_CPU=generic",
         "portable builds require TARGET_CPU=generic",
@@ -182,28 +223,6 @@ pub(super) fn assert_configuration(inventory: &WorkspaceInventory) {
         !native_adapter.contains("cargo build") && !native_adapter.contains("cargo test"),
         "native AArch64 adapter must delegate artifact inventory to portable_build.py"
     );
-
-    for retired in [
-        "build-aarch64-musl.sh",
-        "build-x86_64-musl-artifacts.sh",
-        "portable-build-env.sh",
-        "verify-static-musl-elf.sh",
-        "build_artifacts.py",
-    ] {
-        assert!(
-            !inventory
-                .repo_root
-                .join(".github/scripts")
-                .join(retired)
-                .exists()
-                && !inventory
-                    .repo_root
-                    .join("docker/alpine")
-                    .join(retired)
-                    .exists(),
-            "retired duplicate portable builder returned: {retired}"
-        );
-    }
 }
 
 fn toml_has_key(value: &toml::Value, expected: &str) -> bool {

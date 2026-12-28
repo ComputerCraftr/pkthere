@@ -1,17 +1,45 @@
 use super::{
     AssociationOperation, AssociationStale, AssociationState, IoKind, ManagedSocket,
-    ManagedSocketError, SockAddr, Socket, SocketIoLane, TOPOLOGY_IO_DRAIN_TIMEOUT,
-    WorkerDescriptorCache, peer_absent_error,
+    ManagedSocketError, PreparedWorkerSocketIoOwnerV1, SockAddr, Socket, SocketAuthorityIdentity,
+    SocketIoLane, peer_absent_error,
 };
-use pkthere_socket_policy::PeerVerification;
-use pkthere_socket_policy::SocketRole;
+use crate::allocation_test_support::count_allocations;
+use crate::flow_state::FlowRuntimeStateV1;
+use crate::net::managed_socket::receive::ReceiveBuffer;
+use pkthere_socket_policy::v1::PeerVerification;
+use pkthere_socket_policy::v1::SocketRole;
 use socket2::{Domain, Protocol, Type};
+use std::collections::BTreeSet;
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Barrier;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{WSAEINVAL, WSAENOTCONN};
+
+#[test]
+fn concurrent_plan_identities_are_unique_across_slots_directions_and_generations() {
+    let handles = (0..16_u32)
+        .flat_map(|slot| {
+            [SocketRole::Listener, SocketRole::Upstream]
+                .into_iter()
+                .flat_map(move |role| {
+                    [1_u64, 2].into_iter().map(move |generation| {
+                        thread::spawn(move || {
+                            SocketAuthorityIdentity::for_role(role, slot, generation)
+                        })
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    let identities = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("socket construction identity thread"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(identities.len(), 64);
+}
 
 #[test]
 fn connect_success_verification_accepts_missing_peer_addr_evidence() {
@@ -76,7 +104,7 @@ fn network_address_verification_rejects_a_different_kernel_peer_ip() {
     ));
 }
 
-use super::test_support::{
+use crate::net::managed_socket::test_support::{
     FakeBackend, FakeState, ProductionIoTestExt, fake_socket, fake_socket_with_verification,
     unconfigured_fake_socket,
 };
@@ -123,6 +151,9 @@ fn topology_reservation_batch_parks_ranked_instances_in_lifo_order() {
 #[test]
 fn socket_authority_identity_rejects_rebinding_to_another_slot() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
+    socket
+        .bind_authority_identity(SocketRole::Listener, 0, 1, false)
+        .expect("bind old socket authority identity");
     assert!(matches!(
         socket.bind_authority_identity(SocketRole::Listener, 1, 1, false),
         Err(ManagedSocketError::AuthorityIdentityConflict {
@@ -150,8 +181,6 @@ fn unconnected_peer_inspection_accepts_platform_absence_errors() {
 #[cfg(windows)]
 #[test]
 fn windows_unconnected_peer_inspection_accepts_winsock_absence_codes() {
-    use windows_sys::Win32::Networking::WinSock::{WSAEINVAL, WSAENOTCONN};
-
     for code in [WSAEINVAL, WSAENOTCONN] {
         assert!(
             peer_absent_error(&io::Error::from_raw_os_error(code)),
@@ -196,7 +225,7 @@ fn connect_disconnect_and_reconnect_have_authoritative_ordering() {
 
 #[test]
 fn socket_backend_syscalls_do_not_hold_the_flow_implementation_mutex() {
-    let flow_state = Arc::new(crate::flow_state::FlowRuntimeState::new());
+    let flow_state = Arc::new(FlowRuntimeStateV1::new());
     let backend = Arc::new(FakeBackend {
         state: Mutex::new(FakeState::default()),
         flow_state: Some(Arc::clone(&flow_state)),
@@ -220,166 +249,16 @@ fn socket_backend_syscalls_do_not_hold_the_flow_implementation_mutex() {
 }
 
 #[test]
-fn stable_worker_io_refreshes_the_unique_cache_only_once_per_generation() {
-    let backend = Arc::new(FakeBackend::default());
-    let socket = fake_socket(Arc::clone(&backend));
-    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 2116));
-    let destination = SockAddr::from(peer);
-    let mut descriptor_cache = WorkerDescriptorCache::for_worker(0);
-    descriptor_cache
-        .reconcile(&socket)
-        .expect("pre-I/O descriptor-cache reconciliation");
-
-    socket
-        .acquire_send_lease(&mut descriptor_cache)
-        .and_then(|lease| lease.send_packet(&[IoSlice::new(b"first")], &destination))
-        .expect("first cached send");
-    assert_eq!(
-        socket.descriptor_reload_count(SocketIoLane::Worker(0)),
-        1,
-        "pre-I/O reconciliation must populate the uniquely owned cache"
-    );
-    socket
-        .acquire_send_lease(&mut descriptor_cache)
-        .and_then(|lease| lease.send_packet(&[IoSlice::new(b"second")], &destination))
-        .expect("second cached send");
-    assert_eq!(
-        socket.descriptor_reload_count(SocketIoLane::Worker(0)),
-        1,
-        "stable worker-lane reuse must never upgrade or clone the descriptor"
-    );
-}
-
-#[test]
-fn unreconciled_worker_cache_cannot_publish_a_send_lane_or_reach_the_backend() {
-    let backend = Arc::new(FakeBackend::default());
-    let socket = fake_socket(Arc::clone(&backend));
-    let mut cache = WorkerDescriptorCache::for_worker(0);
-
-    let error = match socket.acquire_send_lease(&mut cache) {
-        Ok(_) => panic!("an unreconciled cache yielded socket authority"),
-        Err(error) => error,
-    };
-
-    assert!(
-        error
-            .to_string()
-            .contains("must be reconciled before socket I/O"),
-        "unexpected unreconciled-cache error: {error}"
-    );
-    assert!(
-        !socket.io_lane_active_for_test(SocketIoLane::Worker(0)),
-        "failed cache preparation must release its production I/O lane"
-    );
-    assert!(
-        backend.state.lock().expect("fake state").calls.is_empty(),
-        "an unreconciled cache must fail before any socket backend operation"
-    );
-}
-
-#[test]
-fn descriptor_cache_lane_rejects_a_second_strong_owner() {
-    let socket = fake_socket(Arc::new(FakeBackend::default()));
-    let mut first = WorkerDescriptorCache::for_worker(0);
-    let mut duplicate = WorkerDescriptorCache::for_worker(0);
-
-    first
-        .reconcile(&socket)
-        .expect("register first descriptor-cache owner");
-    let error = duplicate
-        .reconcile(&socket)
-        .expect_err("duplicate descriptor-cache owner must be rejected");
-    assert!(
-        error
-            .to_string()
-            .contains("already has a distinct registered owner")
-    );
-
-    drop(first);
-    duplicate
-        .reconcile(&socket)
-        .expect("released descriptor-cache lane can be reclaimed");
-}
-
-#[test]
-fn descriptor_retirement_waits_for_the_unique_worker_cache_acknowledgement() {
-    let socket = fake_socket(Arc::new(FakeBackend::default()));
-    let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2117)));
-    let mut descriptor_cache = WorkerDescriptorCache::for_worker(0);
-    descriptor_cache
-        .reconcile(&socket)
-        .expect("pre-I/O descriptor-cache reconciliation");
-    socket
-        .acquire_send_lease(&mut descriptor_cache)
-        .and_then(|lease| lease.send_packet(&[IoSlice::new(b"register")], &destination))
-        .expect("register uniquely owned descriptor cache");
-
-    let (release_cache_tx, release_cache_rx) = mpsc::channel();
-    let cache_socket = socket.clone();
-    let cache_worker = thread::spawn(move || {
-        release_cache_rx
-            .recv()
-            .expect("release descriptor-cache acknowledgement");
-        descriptor_cache
-            .reconcile(&cache_socket)
-            .expect_err("acknowledging revocation must not reconcile closed-gate I/O");
-        descriptor_cache
-            .reconcile(&cache_socket)
-            .expect_err("closed topology must remain unavailable after acknowledgement");
-        assert!(
-            !descriptor_cache.core.has_descriptor(),
-            "a worker loop after acknowledgement must not reacquire the retiring descriptor"
-        );
-    });
-
-    let transition_socket = socket.clone();
-    let (transition_tx, transition_rx) = mpsc::channel();
-    let transition = thread::spawn(move || {
-        let result = transition_socket
-            .reserve_replacement()
-            .and_then(super::TopologyReservation::into_retired_for_replacement)
-            .and_then(super::RetiredTopologyReservation::commit);
-        transition_tx
-            .send(result)
-            .expect("publish descriptor retirement");
-    });
-
-    let deadline = std::time::Instant::now() + TOPOLOGY_IO_DRAIN_TIMEOUT;
-    while socket.descriptor_revocation_requested_for_test(SocketIoLane::Worker(0)) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "descriptor retirement did not request worker-cache revocation"
-        );
-        thread::yield_now();
-    }
-    assert!(
-        matches!(transition_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "descriptor owner retired before the worker cache acknowledged revocation"
-    );
-
-    release_cache_tx
-        .send(())
-        .expect("allow descriptor-cache acknowledgement");
-    cache_worker.join().expect("join descriptor-cache worker");
-    transition_rx
-        .recv_timeout(TOPOLOGY_IO_DRAIN_TIMEOUT)
-        .expect("descriptor retirement completed after acknowledgement")
-        .expect("commit retired topology");
-    transition.join().expect("join descriptor retirement");
-}
-
-#[test]
 fn staged_connect_rollback_observes_disconnect_and_retires_on_bind_change() {
     let backend = Arc::new(FakeBackend::default());
     backend.state.lock().expect("fake state").local =
         SocketAddr::from((Ipv4Addr::LOCALHOST, 31_001));
     let socket = fake_socket(Arc::clone(&backend));
     let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 2113));
-    let mut reservation = socket
+    let reservation = socket
         .reserve_replacement()
-        .expect("reserve staged connection");
-    reservation
-        .connect_unconnected(peer)
+        .expect("reserve staged connection")
+        .attempt_connect(peer)
         .expect("stage connection");
     {
         let mut state = backend.state.lock().expect("fake state");
@@ -389,7 +268,7 @@ fn staged_connect_rollback_observes_disconnect_and_retires_on_bind_change() {
     }
 
     let error = reservation
-        .rollback()
+        .terminate_after_group_failure()
         .expect_err("irreversible rollback disconnect must fail closed");
 
     assert!(matches!(
@@ -417,22 +296,14 @@ fn staged_reconnect_rollback_after_disconnect_is_fail_closed() {
     socket
         .connect_unconnected(first)
         .expect("connect first peer");
-    let mut reservation = socket
+    let reservation = socket
         .reserve_replacement()
-        .expect("reserve staged reconnect");
-    reservation
-        .reconnect_connected(second)
+        .expect("reserve staged reconnect")
+        .attempt_reconnect(second)
         .expect("stage reconnect");
-    let error = reservation
-        .rollback()
-        .expect_err("post-disconnect reconnect rollback must fail closed");
-
-    assert!(matches!(
-        error,
-        ManagedSocketError::TopologyReservationLost {
-            operation: AssociationOperation::Replace,
-        }
-    ));
+    reservation
+        .terminate_after_group_failure()
+        .expect("post-disconnect reconnect abandonment must publish retired topology");
     assert!(matches!(
         socket.association(),
         AssociationState::Retired { .. }
@@ -506,6 +377,80 @@ fn replacement_reservation_closes_io_and_rollback_advances_epoch() {
 }
 
 #[test]
+fn topology_park_permit_consumes_and_returns_the_exact_closed_reservation() {
+    let socket = fake_socket(Arc::new(FakeBackend::default()));
+    let initial_epoch = socket.topology_epoch();
+    let reservation = socket
+        .reserve_replacement()
+        .expect("reserve replacement topology")
+        .into_park_permit()
+        .park()
+        .expect("consume the unique park permit");
+
+    assert!(socket.topology_transitioning_for_test());
+    reservation.rollback().expect("explicit parked rollback");
+    assert_eq!(socket.topology_epoch(), initial_epoch + 1);
+}
+
+#[test]
+fn unwind_after_irreversible_boundary_never_runs_normal_rollback() {
+    let backend = Arc::new(FakeBackend::default());
+    let socket = fake_socket(Arc::clone(&backend));
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 9123));
+    socket
+        .connect_unconnected(peer)
+        .expect("connect before panic");
+    backend.state.lock().expect("fake state").panic_disconnect = true;
+    let initial_calls = backend.state.lock().expect("fake state").calls.len();
+
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(socket.disconnect_connected());
+    }));
+
+    assert!(unwind.is_err());
+    assert_eq!(
+        backend.state.lock().expect("fake state").calls.len(),
+        initial_calls + 1,
+        "only the panicking disconnect may run; Drop must not add rollback socket operations"
+    );
+    assert!(
+        socket.topology_transitioning_for_test(),
+        "fatal abandonment must leave packet admission closed"
+    );
+}
+
+#[test]
+#[doc = "pkthere-evidence|topology-reservation-abandonment-retains-physical-owners|ASSOCIATION-UNWIND-FINALITY-001|production-core|native|net::managed_socket::tests::lexical_abandonment_never_runs_rich_drop_cleanup"]
+#[doc = "pkthere-allocation-supplement|managed-topology-reservation-abandonment-v1"]
+fn lexical_abandonment_never_runs_rich_drop_cleanup() {
+    let backend = Arc::new(FakeBackend::default());
+    let socket = fake_socket(Arc::clone(&backend));
+    let initial_calls = backend.state.lock().expect("fake state").calls.len();
+    let reservation = socket
+        .reserve_replacement()
+        .expect("reserve replacement topology");
+    let armed_socket_owners = Arc::strong_count(&socket.inner);
+
+    let ((), allocations) = count_allocations(|| drop(reservation));
+
+    assert_eq!(allocations, 0, "armed Drop must allocate nothing");
+    assert_eq!(
+        Arc::strong_count(&socket.inner),
+        armed_socket_owners,
+        "armed Drop must retain every nested physical socket owner"
+    );
+    assert_eq!(
+        backend.state.lock().expect("fake state").calls.len(),
+        initial_calls,
+        "Drop must not perform rollback socket operations"
+    );
+    assert!(
+        socket.topology_transitioning_for_test(),
+        "abandonment must fail closed until supervisor termination"
+    );
+}
+
+#[test]
 fn replacement_reservation_commits_terminal_retirement() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
     let stale = socket.clone();
@@ -514,7 +459,7 @@ fn replacement_reservation_commits_terminal_retirement() {
         .expect("reserve replacement topology")
         .into_retired_for_replacement()
         .expect("retire descriptor")
-        .commit()
+        .publish_retired()
         .expect("commit retirement");
 
     assert!(matches!(
@@ -531,6 +476,25 @@ fn replacement_reservation_commits_terminal_retirement() {
 }
 
 #[test]
+fn retired_socket_io_owner_reconciliation_is_retryable_until_receiver_publication() {
+    let socket = fake_socket(Arc::new(FakeBackend::default()));
+    socket
+        .reserve_replacement()
+        .expect("reserve replacement topology")
+        .into_retired_for_replacement()
+        .expect("retire descriptor")
+        .publish_retired()
+        .expect("commit retirement");
+
+    let error = match PreparedWorkerSocketIoOwnerV1::prepare(&socket, 0) {
+        Ok(_) => panic!("a retired pre-publication socket populated a worker cache"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(super::descriptor_publication_is_transitioning(&error));
+}
+
+#[test]
 fn pre_retired_replacement_commits_without_a_second_descriptor_revocation() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
     let stale = socket.clone();
@@ -541,7 +505,7 @@ fn pre_retired_replacement_commits_without_a_second_descriptor_revocation() {
         .expect("retire descriptor exactly once");
 
     retired
-        .commit()
+        .publish_retired()
         .expect("publish the already-retired topology");
 
     assert!(matches!(
@@ -553,17 +517,30 @@ fn pre_retired_replacement_commits_without_a_second_descriptor_revocation() {
 #[test]
 fn replacement_failure_after_retirement_never_republishes_old_topology() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
+    socket
+        .bind_authority_identity(SocketRole::Listener, 0, 1, false)
+        .expect("bind old socket authority identity");
     let stale = socket.clone();
     let reservation = socket
         .reserve_replacement()
         .expect("reserve replacement topology");
+    let replacement = unconfigured_fake_socket(Arc::new(FakeBackend::default()));
+    replacement
+        .bind_authority_identity(SocketRole::Listener, 1, 1, false)
+        .expect("bind replacement authority identity");
+    let replacement_gate = replacement
+        .reserve_replacement_publication()
+        .expect("reserve unpublished replacement topology");
     reservation
         .into_retired_for_replacement()
         .expect("retire descriptor before replacement bind")
-        .replacement_bound()
+        .record_replacement_bound(&replacement_gate)
         .expect("record replacement bind phase")
-        .commit()
+        .publish_retired()
         .expect("publish retired topology after replacement failure");
+    replacement_gate
+        .cancel_before_publication()
+        .expect("cancel unpublished replacement explicitly");
     assert!(matches!(
         stale.association(),
         AssociationState::Retired { .. }
@@ -579,98 +556,54 @@ fn replacement_failure_after_retirement_never_republishes_old_topology() {
 }
 
 #[test]
-fn escaped_descriptor_reference_fails_before_owner_retirement() {
-    let socket = fake_socket(Arc::new(FakeBackend::default()));
-    let temporary_descriptor = socket
-        .transition_descriptor(AssociationOperation::Replace)
-        .expect("hold a temporary descriptor reference");
-    let reservation = socket
-        .reserve_replacement()
-        .expect("reserve replacement topology");
-
-    let error = reservation
-        .into_retired_for_replacement()
-        .expect_err("escaped strong descriptor reference must fail closed");
-
-    assert!(matches!(
-        error,
-        ManagedSocketError::DescriptorOwnershipEscaped { strong_count: 2 }
-    ));
-    drop(temporary_descriptor);
-    assert!(!matches!(
-        socket.association(),
-        AssociationState::Retired { .. }
-    ));
-}
-
-#[test]
-fn stable_gate_with_missing_descriptor_owner_is_a_fatal_invariant() {
-    let socket = fake_socket(Arc::new(FakeBackend::default()));
-    let descriptor = socket
-        .inner
-        .descriptor_owner
-        .socket
-        .lock()
-        .expect("descriptor owner test lock")
-        .take()
-        .expect("stable descriptor owner");
-    drop(descriptor);
-    let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 20_002)));
-
-    let error = socket
-        .send_packet(&[IoSlice::new(b"missing-owner")], &destination)
-        .expect_err("stable topology cannot lose its descriptor owner");
-
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert!(matches!(
-        error
-            .get_ref()
-            .and_then(|source| source.downcast_ref::<ManagedSocketError>()),
-        Some(ManagedSocketError::Retired { .. })
-    ));
-}
-
-#[test]
-fn topology_drain_timeout_poisons_socket_and_keeps_io_closed() {
+fn active_io_aborts_control_transition_without_blocking_and_retry_succeeds() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
     let initial_epoch = socket.topology_epoch();
-    socket
-        .inner
-        .control_io_lane
-        .active_epoch
-        .store(1, Ordering::Release);
-    let started = std::time::Instant::now();
-
-    let error = socket
-        .reserve_replacement()
-        .expect_err("undrained I/O must fail the bounded reservation");
+    let error = std::thread::scope(|scope| {
+        let (admitted, wait_for_admission) = std::sync::mpsc::sync_channel(0);
+        let (release, wait_for_release) = std::sync::mpsc::sync_channel(0);
+        let held_socket = &socket;
+        let holder = scope.spawn(move || {
+            let lease = held_socket
+                .acquire_io_lease(IoKind::Receive, SocketIoLane::Control, None)
+                .expect("claim production I/O permit");
+            admitted.send(()).expect("publish I/O admission");
+            wait_for_release.recv().expect("release I/O admission");
+            lease.release();
+        });
+        wait_for_admission.recv().expect("wait for I/O admission");
+        let started = std::time::Instant::now();
+        let error = socket
+            .reserve_replacement()
+            .expect_err("active I/O must defer the control-plane reservation");
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the control plane must not wait for a serving I/O owner"
+        );
+        release.send(()).expect("release held I/O permit");
+        holder.join().expect("I/O permit holder");
+        error
+    });
 
     assert!(matches!(
         error,
-        ManagedSocketError::TopologyQuiescenceLost {
+        ManagedSocketError::TopologyBusy {
             operation: AssociationOperation::Replace,
-            active_io: 1,
-            epoch: 1,
+            epoch,
         }
+        if epoch == initial_epoch + 1
     ));
-    assert!(started.elapsed() >= TOPOLOGY_IO_DRAIN_TIMEOUT);
-    assert!(started.elapsed() < TOPOLOGY_IO_DRAIN_TIMEOUT + std::time::Duration::from_secs(1));
-    assert!(socket.topology_poisoned_for_test());
+    assert!(!socket.topology_poisoned_for_test());
     assert_eq!(socket.topology_epoch(), initial_epoch + 1);
-    assert!(
-        socket
-            .acquire_io_lease(IoKind::Receive, SocketIoLane::Control, None)
-            .is_err(),
-        "quiescence failure must keep the data plane closed"
-    );
     socket
-        .inner
-        .control_io_lane
-        .active_epoch
-        .store(0, Ordering::Release);
+        .reserve_replacement()
+        .expect("retry after the I/O owner releases")
+        .rollback()
+        .expect("restore the stable association after retry");
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|managed-occupied-io-lane-rejection-v1"]
 fn occupied_io_lane_fails_before_a_syscall() {
     let backend = Arc::new(FakeBackend::default());
     let socket = fake_socket(Arc::clone(&backend));
@@ -679,17 +612,28 @@ fn occupied_io_lane_fails_before_a_syscall() {
         .expect("claim control I/O lane");
     let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2002)));
 
-    let error = socket
-        .send_packet(&[IoSlice::new(b"overflow")], &destination)
-        .expect_err("an occupied lane must fail closed");
+    let (result, allocations) =
+        count_allocations(|| socket.send_packet(&[IoSlice::new(b"overflow")], &destination));
+    let error = result.expect_err("an occupied lane must fail closed");
 
-    drop(lease);
-    assert!(
-        error
-            .to_string()
-            .contains("active I/O lease count exhausted")
-    );
+    lease.release();
+    assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+    assert_eq!(allocations, 0, "occupied-lane rejection must not allocate");
     assert!(backend.state.lock().expect("fake state").calls.is_empty());
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|managed-receive-buffer-bounds-rejection-v1"]
+fn receive_buffer_bounds_rejection_does_not_allocate() {
+    let buffer = ReceiveBuffer::<8>::new();
+    let (result, allocations) = count_allocations(|| buffer.initialized_prefix(9));
+    assert_eq!(
+        result
+            .expect_err("oversized initialized prefix must fail")
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(allocations, 0, "receive bounds rejection must not allocate");
 }
 
 #[test]
@@ -866,7 +810,7 @@ fn stale_logical_handles_do_not_retain_retired_bind() {
                 .expect("reserve retirement")
                 .into_retired_for_replacement()
                 .expect("retire descriptor")
-                .commit()
+                .publish_retired()
                 .expect("retire descriptor");
 
             let replacement = UdpSocket::bind(address).expect("rebind after retirement");
@@ -886,7 +830,7 @@ fn stale_logical_handles_do_not_retain_retired_bind() {
 }
 
 #[test]
-fn concurrent_connect_attempts_execute_one_syscall() {
+fn concurrent_connect_attempts_execute_one_syscall_and_return_retryable_contention() {
     let backend = Arc::new(FakeBackend::default());
     let socket = fake_socket(Arc::clone(&backend));
     let barrier = Arc::new(Barrier::new(3));
@@ -906,13 +850,20 @@ fn concurrent_connect_attempts_execute_one_syscall() {
         .into_iter()
         .map(|thread| thread.join().expect("join connect contender"))
         .collect::<Vec<_>>();
-    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+    assert_eq!(
+        outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+        1,
+        "concurrent connect outcomes: {outcomes:?}"
+    );
     assert_eq!(
         outcomes
             .iter()
             .filter(|outcome| matches!(
                 outcome,
-                Err(ManagedSocketError::InvalidTransition {
+                Err(ManagedSocketError::TopologyBusy {
+                    operation: AssociationOperation::Connect,
+                    ..
+                }) | Err(ManagedSocketError::InvalidTransition {
                     operation: AssociationOperation::Connect,
                     ..
                 })
@@ -921,6 +872,13 @@ fn concurrent_connect_attempts_execute_one_syscall() {
         1
     );
     assert_eq!(backend.state.lock().expect("fake state").calls, ["connect"]);
+    assert!(matches!(
+        socket.connect_unconnected(peer),
+        Err(ManagedSocketError::InvalidTransition {
+            operation: AssociationOperation::Connect,
+            ..
+        })
+    ));
 }
 
 #[test]

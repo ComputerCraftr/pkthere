@@ -1,9 +1,11 @@
 use super::{
     CollectionAuthority, RealityPlatform, RealityProfile, icmp_dgram_requirements,
-    lifecycle_requirements, raw_requirements, requirements,
+    lifecycle_requirements, raw_requirements, requirements, requirements_for_platform,
 };
+use crate::socket_reality::case::SocketCreationPath::RawIcmp;
+use crate::socket_reality::case::SocketCreationPath::WindowsProtocolZeroCapture;
 use crate::socket_reality::case::{ConnectionScenario, RealityOperation};
-use pkthere_socket_policy::{SocketPlatform, SocketRole, icmp_platform_capabilities};
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Protocol, Type};
 use std::collections::HashSet;
@@ -19,6 +21,26 @@ fn requirement_manifest_is_unique_and_required() {
         assert_eq!(unique.len(), rows.len());
         assert!(rows.iter().all(|row| row.required));
     }
+}
+
+#[test]
+fn unknown_platform_still_attempts_every_portable_socket_capability() {
+    let native = requirements_for_platform(RealityProfile::Native, RealityPlatform::Other);
+    assert!(native.iter().any(|row| {
+        row.case.protocol == SupportedProtocol::ICMP
+            && row.case.socket_type == Type::DGRAM
+            && row.case.operation == RealityOperation::IcmpDgramReceiveId
+    }));
+    assert!(native.iter().any(|row| {
+        row.case.protocol == SupportedProtocol::UDP
+            && row.case.operation == RealityOperation::UpstreamReconnect
+    }));
+
+    let privileged = requirements_for_platform(RealityProfile::Privileged, RealityPlatform::Other);
+    assert!(privileged.iter().any(|row| {
+        row.case.socket_type == Type::RAW
+            && row.case.operation == RealityOperation::RawFourIdForwarding
+    }));
 }
 
 #[test]
@@ -101,12 +123,6 @@ fn every_platform_attempts_icmp_dgram_as_the_production_primary_candidate() {
 
 #[test]
 fn windows_raw_manifest_probes_regular_raw_and_protocol_zero_paths_once() {
-    let capabilities = icmp_platform_capabilities(SocketPlatform::Windows);
-    assert!(
-        !capabilities.raw_to_bound_raw_loopback,
-        "global protocol-zero capture is not isolated bound-socket routing"
-    );
-
     let rows = raw_requirements(RealityPlatform::Windows);
     let raw_receive_rows = rows
         .iter()
@@ -114,16 +130,8 @@ fn windows_raw_manifest_probes_regular_raw_and_protocol_zero_paths_once() {
         .collect::<Vec<_>>();
     for role in [SocketRole::Listener, SocketRole::Upstream] {
         for (domain, path, protocol) in [
-            (
-                Domain::IPV4,
-                crate::socket_reality::case::RealitySocketPath::RawIcmp,
-                Protocol::ICMPV4,
-            ),
-            (
-                Domain::IPV6,
-                crate::socket_reality::case::RealitySocketPath::RawIcmp,
-                Protocol::ICMPV6,
-            ),
+            (Domain::IPV4, RawIcmp, Protocol::ICMPV4),
+            (Domain::IPV6, RawIcmp, Protocol::ICMPV6),
         ] {
             assert!(raw_receive_rows.iter().any(|row| {
                 row.case.domain == domain
@@ -147,10 +155,7 @@ fn windows_raw_manifest_probes_regular_raw_and_protocol_zero_paths_once() {
         .filter(|row| row.case.operation == RealityOperation::RawFourIdForwarding)
         .collect::<Vec<_>>();
     assert_eq!(four_id_rows.len(), 1);
-    assert_eq!(
-        four_id_rows[0].case.socket_path,
-        crate::socket_reality::case::RealitySocketPath::WindowsProtocolZeroCapture
-    );
+    assert_eq!(four_id_rows[0].case.socket_path, WindowsProtocolZeroCapture);
     assert_eq!(
         four_id_rows[0].case.socket_create_spec().protocol,
         Some(Protocol::from(0))
@@ -163,8 +168,7 @@ fn windows_raw_manifest_probes_regular_raw_and_protocol_zero_paths_once() {
         .iter()
         .filter(|row| {
             row.case.operation == RealityOperation::SocketDisconnect
-                && row.case.socket_path
-                    == crate::socket_reality::case::RealitySocketPath::WindowsProtocolZeroCapture
+                && row.case.socket_path == WindowsProtocolZeroCapture
         })
         .collect::<Vec<_>>();
     assert_eq!(protocol_zero_disconnect_rows.len(), 2);
@@ -175,10 +179,9 @@ fn windows_raw_manifest_probes_regular_raw_and_protocol_zero_paths_once() {
             Some(Protocol::from(0))
         );
     }
-    let ordinary_ipv4_raw_rows = rows.iter().filter(|row| {
-        row.case.domain == Domain::IPV4
-            && row.case.socket_path == crate::socket_reality::case::RealitySocketPath::RawIcmp
-    });
+    let ordinary_ipv4_raw_rows = rows
+        .iter()
+        .filter(|row| row.case.domain == Domain::IPV4 && row.case.socket_path == RawIcmp);
     assert_eq!(ordinary_ipv4_raw_rows.count(), 4);
 }
 
@@ -272,13 +275,10 @@ fn privileged_manifest_separates_raw_socket_io_from_bound_raw_request_delivery()
                     && row.collection_authority == CollectionAuthority::DirectSocket
             }));
         }
-        assert_eq!(
+        assert!(
             rows.iter()
                 .any(|row| row.case.operation == RealityOperation::RawFourIdForwarding),
-            matches!(
-                platform,
-                RealityPlatform::Linux | RealityPlatform::Android | RealityPlatform::Windows
-            )
+            "RAW four-ID fixture capability was OS-filtered for {platform:?}"
         );
     }
 }

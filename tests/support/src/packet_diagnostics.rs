@@ -24,6 +24,7 @@ pub enum DiagnosticStream {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     Packet,
+    StructuredObservation,
     SocketEvidence,
     Handshake,
     Resolver,
@@ -116,59 +117,6 @@ impl DiagnosticLogIndex {
         self.handshake_records
             .iter()
             .map(|index| &self.records[*index])
-    }
-
-    pub fn require_single_completed_handshake(&self, buffered_len: usize) -> Result<(), String> {
-        let transitions = self.handshakes().collect::<Vec<_>>();
-        let begin = transitions
-            .iter()
-            .filter(|record| record.value["transition"] == "begin")
-            .copied()
-            .collect::<Vec<_>>();
-        let matched = transitions
-            .iter()
-            .filter(|record| record.value["transition"] == "ack-matched")
-            .copied()
-            .collect::<Vec<_>>();
-        if begin.len() != 1 || matched.len() != 1 {
-            return Err(format!(
-                "expected one begin and one ack-matched handshake transition, observed begin={} ack-matched={} transitions={}",
-                begin.len(),
-                matched.len(),
-                transitions
-                    .iter()
-                    .filter_map(|record| record.value["transition"].as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
-        }
-
-        let begin = begin[0];
-        let matched = matched[0];
-        if begin.sequence >= matched.sequence {
-            return Err("handshake ACK was not observed after negotiation began".to_string());
-        }
-        if begin.value["expected_ack_destination_id"]
-            != matched.value["expected_ack_destination_id"]
-        {
-            return Err("handshake begin and ACK used different destination IDs".to_string());
-        }
-        if begin.value["buffered_len"].as_u64() != Some(buffered_len as u64)
-            || matched.value["buffered_len"].as_u64() != Some(buffered_len as u64)
-        {
-            return Err(format!(
-                "handshake did not preserve the first payload length {buffered_len}"
-            ));
-        }
-        if transitions.iter().any(|record| {
-            matches!(
-                record.value["transition"].as_str(),
-                Some("timeout" | "reset")
-            )
-        }) {
-            return Err("completed handshake also emitted timeout/reset".to_string());
-        }
-        Ok(())
     }
 
     pub fn resolver_events(&self) -> impl Iterator<Item = &DiagnosticRecord> {
@@ -287,6 +235,7 @@ impl DiagnosticLogIndex {
                         .or_default()
                         .push(record_index);
                 }
+                DiagnosticKind::StructuredObservation => {}
                 DiagnosticKind::SocketEvidence => {
                     let key = socket_evidence_key(&record.value).ok_or_else(|| {
                         format!(
@@ -312,6 +261,10 @@ impl DiagnosticLogIndex {
 pub fn parse_diagnostic_line(line: &str) -> Result<Option<(DiagnosticKind, Value)>, String> {
     let known = [
         ("packet-dump ", DiagnosticKind::Packet),
+        (
+            "diagnostic-record-v1 ",
+            DiagnosticKind::StructuredObservation,
+        ),
         ("socket-evidence ", DiagnosticKind::SocketEvidence),
         ("handshake-trace ", DiagnosticKind::Handshake),
         ("resolver-evidence ", DiagnosticKind::Resolver),

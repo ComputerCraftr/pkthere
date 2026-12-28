@@ -1,48 +1,223 @@
-use std::fmt;
+use crate::atomic_core::AtomicU64Authority;
+use crate::atomic_core::ClosedEpochGateV1;
+use crate::atomic_core::ClosingEpochGateV1;
+use crate::atomic_core::EpochGateOwnerV1;
+use crate::atomic_core::EpochGatePhase::Closed as GatePhaseClosed;
+use crate::atomic_core::EpochGatePhase::Closing;
+use crate::atomic_core::EpochGatePhase::Open;
+use crate::atomic_core::EpochGateTransitionError::Changed as GateTransitionChanged;
+use crate::atomic_core::EpochGateTransitionError::Closed as GateTransitionClosed;
+use crate::atomic_core::EpochGateTransitionError::EpochExhausted as GateTransitionEpochExhausted;
+use crate::atomic_core::EpochLanePermit;
+use crate::atomic_core::EpochRefreshError::Admission;
+use crate::atomic_core::EpochRefreshError::Changed as RefreshChanged;
+use crate::atomic_core::LaneAdmissionError::Closed as LaneClosed;
+use crate::atomic_core::LaneAdmissionError::EpochExhausted as LaneEpochExhausted;
+use crate::atomic_core::LaneAdmissionError::Occupied;
+use crate::atomic_core::acknowledge_epoch_lane_for_writer;
+use crate::atomic_core::acquire_epoch_lane;
+use crate::atomic_core::announce_writer;
+use crate::atomic_core::close_epoch_gate;
+use crate::atomic_core::decode_epoch_gate;
+#[cfg(test)]
+use crate::atomic_core::epoch_gate_is_closed;
+use crate::atomic_core::epoch_lane_idle_for_immediate_close;
+use crate::atomic_core::epoch_lane_ready_for_close;
+use crate::atomic_core::reacquire_expected_epoch_lane;
+use crate::atomic_core::withdraw_writer;
+use crate::authority::AuthorityId::FlowRead as FlowReadAuthority;
+use crate::authority::AuthorityInstance;
+use crate::authority::AuthoritySpec;
+use crate::authority::ReviewedSynchronizationOwnerV1;
+use crate::authority::clone_shared_owner;
+#[cfg(not(test))]
+use crate::authority::epoch_lane_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+use crate::authority::{
+    AtomicProtocolId, AuthorityAtomic, AuthorityOnceLock, AuthorityScope,
+    tags::{FlowRead, FlowWrite},
+};
+use crate::control_plane::PendingControlWakeProducerV1;
+use crate::deferred_observability::DiagnosticLevelV1::Error;
+use crate::deferred_observability::DiagnosticReasonV1::FlowTransition;
+use crate::deferred_observability::publish_worker_reason;
+use crate::flow_state::FlowRuntimeWorkspaceDimensionsV1;
+use crate::flow_state::topology_typestate::PreparedTopology as PreparedTopologyState;
+use crate::flow_state::topology_typestate::SessionCommittedTopology as SessionCommittedTopologyState;
+use crate::flow_state::topology_typestate::SocketTransitionsAppliedTopology as SocketTransitionsAppliedTopologyState;
+use crate::net::sock_mgr::transaction_lock::CommittedReservationV1;
+use crate::net::sock_mgr::transaction_lock::{ManagerTransactionV1, ReservationError};
+use crate::runtime_support::RuntimeFailure;
+use crate::runtime_support::fatal_invariant_or_shutdown;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::runtime_support::process_shutdown_requested;
+use crate::runtime_support::publish_process_fatal;
+use crate::runtime_support::publish_process_fatal_static;
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::num::NonZeroU64;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
-const GATE_CLOSED_BIT: u64 = 1_u64 << (u64::BITS - 1);
-const GATE_EPOCH_MASK: u64 = !GATE_CLOSED_BIT;
+#[cfg(test)]
 const FLOW_TOPOLOGY_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(test)]
 pub(crate) const DEFAULT_FLOW_READER_LANES: usize = 16;
 pub(crate) const FLOW_READER_LANE_BYTES: usize = size_of::<ReaderLane>();
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FlowReaderLane(usize);
+mod parked_publication {
+    use super::{FlowTopologyError, ParkedFlowTopologyPublicationV1};
+    use std::mem::ManuallyDrop;
+    use std::sync::atomic::Ordering;
 
-impl FlowReaderLane {
-    pub(crate) fn new(index: usize) -> Self {
-        Self(index)
-    }
-
-    pub(crate) fn for_worker(worker_id: usize, mode: crate::cli::WorkerFlowMode) -> Self {
-        match mode {
-            crate::cli::WorkerFlowMode::SharedFlow => Self(worker_id),
-            crate::cli::WorkerFlowMode::SingleFlow => Self(worker_id & 1),
+    impl ParkedFlowTopologyPublicationV1<'_> {
+        pub(crate) fn publish(mut self) -> Result<(), FlowTopologyError> {
+            let transaction = ManuallyDrop::into_inner(
+                self.transaction
+                    .take()
+                    .ok_or(FlowTopologyError::OwnershipLost)?,
+            );
+            transaction.finish_parked_publication()
         }
     }
 
-    pub(crate) const fn index(self) -> usize {
-        self.0
+    impl Drop for ParkedFlowTopologyPublicationV1<'_> {
+        fn drop(&mut self) {
+            if let Some(transaction) = &self.transaction {
+                transaction
+                    .coordinator()
+                    .corrupted
+                    .store(true, Ordering::Release);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod test_support {
+    use crate::authority::OperationId::TopologyDrain;
+    use crate::authority::audited_operation;
+    use crate::flow_state::topology::FlowTopologyError;
+    use crate::runtime_support::process_shutdown_requested;
+
+    pub(super) fn wait_for_readers(
+        topology: &super::FlowTopologyV1,
+        transaction: &mut super::FlowTopologyWriteTransactionV1<'_>,
+        deadline: std::time::Instant,
+    ) -> Result<bool, super::FlowTopologyError> {
+        let drain = audited_operation(TopologyDrain);
+        let result = 'drain: loop {
+            if topology
+                .corrupted
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                topology.publish_corruption(FlowTopologyError::Poisoned);
+                break 'drain Err(FlowTopologyError::Poisoned);
+            }
+            if process_shutdown_requested() {
+                break 'drain Err(FlowTopologyError::Shutdown);
+            }
+            let acknowledged = match transaction.acknowledge_reader_lanes() {
+                Ok(acknowledged) => acknowledged,
+                Err(error) => break 'drain Err(error),
+            };
+            if acknowledged {
+                break 'drain transaction.finish_closing().map(|()| true);
+            }
+            if std::time::Instant::now() >= deadline {
+                break 'drain Ok(false);
+            }
+            std::thread::yield_now();
+        };
+        drain.terminal_release();
+        result
+    }
+}
+#[path = "topology/transaction_core.rs"]
+mod transaction_core;
+mod transaction_finality {
+    use super::{FlowTopologyWriteTransactionV1, TransitionPhase};
+    use std::sync::atomic::Ordering;
+
+    impl Drop for FlowTopologyWriteTransactionV1<'_> {
+        fn drop(&mut self) {
+            if self.phase == TransitionPhase::Published {
+                return;
+            }
+            if let Some(coordinator) = self.coordinator.as_deref() {
+                coordinator.corrupted.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+#[path = "topology/transaction_publication.rs"]
+mod transaction_publication;
+type FlowEpochLanePermit<'a> = EpochLanePermit<
+    &'a FlowGateAtomicV1<FlowWrite, AtomicU64>,
+    &'a FlowGateAtomicV1<FlowRead, AtomicU64>,
+>;
+
+pub(crate) struct FlowGateAtomicV1<Tag: AuthoritySpec, Atomic> {
+    inner: AuthorityAtomic<Tag, Atomic>,
+    _tag: PhantomData<Tag>,
+}
+
+impl<Tag: AuthoritySpec, Atomic> ReviewedSynchronizationOwnerV1 for FlowGateAtomicV1<Tag, Atomic> {}
+
+impl<Tag: AuthoritySpec> FlowGateAtomicV1<Tag, AtomicU64> {
+    const fn new_u64(value: u64) -> Self {
+        Self {
+            inner: AuthorityAtomic::new_u64(value, AtomicProtocolId::FlowGateSnapshot),
+            _tag: PhantomData,
+        }
     }
 }
 
+impl<Tag: AuthoritySpec> FlowGateAtomicV1<Tag, AtomicBool> {
+    const fn new_bool(value: bool) -> Self {
+        Self {
+            inner: AuthorityAtomic::new_bool(value, AtomicProtocolId::FlowGateSnapshot),
+            _tag: PhantomData,
+        }
+    }
+}
+
+impl<Tag: AuthoritySpec, Atomic> Deref for FlowGateAtomicV1<Tag, Atomic> {
+    type Target = AuthorityAtomic<Tag, Atomic>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl<Tag: AuthoritySpec> AtomicU64Authority for FlowGateAtomicV1<Tag, AtomicU64> {
+    fn load_acquire(&self) -> u64 {
+        AtomicU64Authority::load_acquire(&self.inner)
+    }
+
+    fn compare_acqrel(&self, current: u64, next: u64) -> Result<u64, u64> {
+        AtomicU64Authority::compare_acqrel(&self.inner, current, next)
+    }
+
+    fn compare_release(&self, current: u64, next: u64) -> Result<u64, u64> {
+        AtomicU64Authority::compare_release(&self.inner, current, next)
+    }
+}
+
+use super::{FlowReaderLane, FlowTopologyError};
+
 #[repr(align(128))]
 struct ReaderLane {
-    active_epoch: crate::authority::AuthorityAtomic<crate::authority::tags::FlowRead, AtomicU64>,
+    active_epoch: FlowGateAtomicV1<FlowRead, AtomicU64>,
 }
 
 impl ReaderLane {
     const fn new() -> Self {
         Self {
-            active_epoch: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::FlowGateSnapshot,
-            ),
+            active_epoch: FlowGateAtomicV1::new_u64(0),
         }
     }
 }
@@ -54,101 +229,72 @@ pub(crate) enum TransitionPhase {
     SocketTransitionsApplied,
     ManagerStatePrepared,
     SessionCommitted,
+    Parked,
     Published,
     Poisoned,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FlowTopologyError {
-    Busy,
-    TimedOut,
-    QueueFull,
-    ReaderCountExhausted,
-    EpochExhausted,
-    TokenExhausted,
-    OwnershipLost,
-    ForeignReceipt,
-    AlreadyCommitted,
-    Shutdown,
-    Poisoned,
-}
-
-impl fmt::Display for FlowTopologyError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::runtime_support::format_debug(self, formatter)
-    }
-}
-
-impl std::error::Error for FlowTopologyError {}
-
-impl FlowTopologyError {
-    pub(crate) const fn class(self) -> crate::runtime_support::FailureClass {
-        use crate::runtime_support::FailureClass;
-        match self {
-            Self::Busy | Self::TimedOut => FailureClass::RetryableContention,
-            Self::QueueFull => FailureClass::OperationFailed,
-            Self::Shutdown => FailureClass::Shutdown,
-            Self::ReaderCountExhausted
-            | Self::EpochExhausted
-            | Self::TokenExhausted
-            | Self::OwnershipLost
-            | Self::ForeignReceipt
-            | Self::AlreadyCommitted
-            | Self::Poisoned => FailureClass::FatalInvariant,
-        }
-    }
-}
-
-pub(crate) struct FlowTopologyCoordinator {
-    gate: crate::authority::AuthorityAtomic<crate::authority::tags::FlowWrite, AtomicU64>,
+pub(crate) struct FlowTopologyV1 {
+    authority_id: u64,
+    gate: FlowGateAtomicV1<FlowWrite, AtomicU64>,
     reader_lanes: Box<[ReaderLane]>,
-    wake_generation:
-        crate::authority::AuthorityAtomic<crate::authority::tags::WakeGeneration, AtomicU64>,
-    pending_writers:
-        crate::authority::AuthorityAtomic<crate::authority::tags::FlowWrite, AtomicU64>,
-    writer_queue: crate::net::sock_mgr::transaction_lock::ManagerTransaction<
-        crate::authority::tags::FlowWrite,
-    >,
-    corrupted: crate::authority::AuthorityAtomic<crate::authority::tags::FlowWrite, AtomicBool>,
-    wake: Arc<crate::runtime_support::WaitAuthorityWake>,
+    pending_writers: FlowGateAtomicV1<FlowWrite, AtomicU64>,
+    writer_queue: Arc<ManagerTransactionV1<FlowWrite>>,
+    control_wake: AuthorityOnceLock<FlowWrite, PendingControlWakeProducerV1>,
+    corrupted: FlowGateAtomicV1<FlowWrite, AtomicBool>,
 }
 
-pub(crate) struct FlowTopologyReadLease<'a> {
-    coordinator: &'a FlowTopologyCoordinator,
-    transaction_epoch: u64,
-    lane: FlowReaderLane,
-    lane_guard: Option<crate::atomic_core::EpochLaneGuard<'a, FlowTopologyCoordinator>>,
-    authority: crate::authority::AuthorityScope<crate::authority::tags::FlowRead>,
+#[must_use]
+pub(super) enum OwnedFlowTopologyReservationV1 {
+    Pending(FlowTopologyWriteTransactionV1<'static>),
+    Ready(FlowTopologyWriteTransactionV1<'static>),
+}
+
+type FlowTopologyOwnerV1<'a> = super::FlowStateOwnerV1<'a, FlowTopologyV1>;
+type FlowWriterReservationV1<'a> = super::FlowReservationOwnerV1<'a, FlowWrite>;
+
+impl EpochGateOwnerV1 for FlowTopologyOwnerV1<'_> {
+    type Gate = FlowGateAtomicV1<FlowWrite, AtomicU64>;
+
+    fn epoch_gate(&self) -> &Self::Gate {
+        &self.gate
+    }
+
+    fn terminal_release(self) {
+        drop(self);
+    }
 }
 
 #[derive(Debug)]
-pub(crate) enum ReleasedFlowOperationError<OperationError> {
-    Operation(OperationError),
-    Reacquire(FlowTopologyError),
+enum FlowEpochGatePermitV1<'a> {
+    Closing(ClosingEpochGateV1<FlowTopologyOwnerV1<'a>>),
+    Closed(ClosedEpochGateV1<FlowTopologyOwnerV1<'a>>),
 }
 
-pub(crate) struct FlowTopologyWriteReservation<'a> {
-    coordinator: &'a FlowTopologyCoordinator,
+#[must_use = "topology read ownership must remain live for every borrowed snapshot view"]
+pub(crate) struct FlowTopologyReadPermitV1<'a> {
+    coordinator: &'a FlowTopologyV1,
+    transaction_epoch: u64,
+    lane_permit: Option<ManuallyDrop<FlowEpochLanePermit<'a>>>,
+    authority: Option<ManuallyDrop<AuthorityScope<FlowRead>>>,
+}
+
+#[must_use = "topology writer ownership must publish, roll back, or fail closed"]
+pub(crate) struct FlowTopologyWriteTransactionV1<'a> {
+    coordinator: Option<ManuallyDrop<FlowTopologyOwnerV1<'a>>>,
+    gate_permit: Option<FlowEpochGatePermitV1<'a>>,
     token: NonZeroU64,
     previous_epoch: u64,
     next_epoch: u64,
     phase: TransitionPhase,
     committed_flow_epochs: Option<(u64, u64)>,
-    writer_reservation: Option<
-        crate::net::sock_mgr::transaction_lock::ManagerTransactionGuard<
-            'a,
-            crate::authority::tags::FlowWrite,
-        >,
-    >,
+    writer_reservation: Option<ManuallyDrop<FlowWriterReservationV1<'a>>>,
     writer_announced: bool,
 }
 
-pub(crate) type SocketTransitionsAppliedTopology<'a> =
-    super::topology_typestate::SocketTransitionsAppliedTopology<FlowTopologyWriteReservation<'a>>;
-pub(crate) type PreparedTopology<'a> =
-    super::topology_typestate::PreparedTopology<FlowTopologyWriteReservation<'a>>;
-pub(crate) type SessionCommittedTopology<'a> =
-    super::topology_typestate::SessionCommittedTopology<FlowTopologyWriteReservation<'a>>;
+pub(crate) type SocketTransitionsAppliedTopology<'a> = SocketTransitionsAppliedTopologyState<'a>;
+pub(crate) type PreparedTopology<'a> = PreparedTopologyState<'a>;
+pub(crate) type SessionCommittedTopology<'a> = SessionCommittedTopologyState<'a>;
 
 pub(crate) struct ResetReceipt {
     transaction_token: NonZeroU64,
@@ -156,34 +302,53 @@ pub(crate) struct ResetReceipt {
     resulting_flow_epoch: u64,
 }
 
-impl FlowTopologyCoordinator {
+/// Closed flow-gate ownership parked across asynchronous worker ACK
+/// collection. FIFO authority is released before this token is constructed.
+#[must_use = "parked topology publication must resume or terminally abandon its writer"]
+pub(crate) struct ParkedFlowTopologyPublicationV1<'a> {
+    transaction: Option<ManuallyDrop<FlowTopologyWriteTransactionV1<'a>>>,
+}
+
+impl FlowTopologyV1 {
+    #[cfg(test)]
     pub(crate) fn with_reader_lanes(reader_lanes: usize) -> Self {
+        Self::with_reader_lanes_inner(
+            FlowRuntimeWorkspaceDimensionsV1::new(1, reader_lanes),
+            0x464c_4f57,
+        )
+    }
+
+    pub(crate) fn from_workspace(dimensions: FlowRuntimeWorkspaceDimensionsV1, owner: u64) -> Self {
+        Self::with_reader_lanes_inner(dimensions, owner)
+    }
+
+    fn with_reader_lanes_inner(dimensions: FlowRuntimeWorkspaceDimensionsV1, owner: u64) -> Self {
+        let reader_lanes = dimensions.reader_lanes();
         let mut lanes = Vec::with_capacity(reader_lanes);
         lanes.resize_with(reader_lanes, ReaderLane::new);
         Self {
-            gate: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::FlowGateSnapshot,
-            ),
+            authority_id: owner,
+            gate: FlowGateAtomicV1::new_u64(0),
             reader_lanes: lanes.into_boxed_slice(),
-            wake_generation: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::WakeCoalescing,
-            ),
-            pending_writers: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::FlowGateSnapshot,
-            ),
-            writer_queue: crate::net::sock_mgr::transaction_lock::ManagerTransaction::new_tagged(
-                0x464c_4f57,
-            ),
-            corrupted: crate::authority::AuthorityAtomic::new_bool(
-                false,
-                crate::authority::AtomicProtocolId::FlowGateSnapshot,
-            ),
-            wake: crate::runtime_support::WaitAuthorityWake::new(
-                crate::authority::WaitId::FlowReadersDrain,
-            ),
+            pending_writers: FlowGateAtomicV1::new_u64(0),
+            writer_queue: Arc::new(ManagerTransactionV1::new_tagged(owner)),
+            control_wake: AuthorityOnceLock::new(),
+            corrupted: FlowGateAtomicV1::new_bool(false),
+        }
+    }
+
+    pub(super) fn install_control_wake(
+        &self,
+        wake: PendingControlWakeProducerV1,
+    ) -> Result<(), RuntimeFailure> {
+        self.control_wake.set(wake).map_err(|_| {
+            RuntimeFailure::fatal_static("flow topology control wake was installed twice")
+        })
+    }
+
+    pub(super) fn notify_control_wake(&self) {
+        if let Some(wake) = self.control_wake.get() {
+            wake.notify();
         }
     }
 
@@ -191,17 +356,8 @@ impl FlowTopologyCoordinator {
     pub(crate) fn try_read_lane(
         &self,
         lane: FlowReaderLane,
-    ) -> Result<FlowTopologyReadLease<'_>, FlowTopologyError> {
+    ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
         self.try_read_lane_internal(lane, None)
-    }
-
-    #[track_caller]
-    fn try_read_lane_expected(
-        &self,
-        lane: FlowReaderLane,
-        expected_epoch: u64,
-    ) -> Result<FlowTopologyReadLease<'_>, FlowTopologyError> {
-        self.try_read_lane_internal(lane, Some(expected_epoch))
     }
 
     #[track_caller]
@@ -209,12 +365,12 @@ impl FlowTopologyCoordinator {
         &self,
         lane: FlowReaderLane,
         expected_epoch: Option<u64>,
-    ) -> Result<FlowTopologyReadLease<'_>, FlowTopologyError> {
+    ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
         if self.corrupted.load(Ordering::Acquire) {
             self.publish_corruption(FlowTopologyError::Poisoned);
             return Err(FlowTopologyError::Poisoned);
         }
-        if crate::runtime_support::process_shutdown_requested() {
+        if process_shutdown_requested() {
             return Err(FlowTopologyError::Shutdown);
         }
         if self.writer_is_pending() {
@@ -224,60 +380,61 @@ impl FlowTopologyCoordinator {
             return Err(self.corrupt(FlowTopologyError::ReaderCountExhausted));
         };
         let admission = match expected_epoch {
-            Some(expected) => crate::atomic_core::reacquire_expected_epoch_lane(
-                &self.gate,
-                &reader_lane.active_epoch,
-                expected,
-                GATE_CLOSED_BIT,
-            )
-            .map_err(|error| match error {
-                crate::atomic_core::EpochRefreshError::Admission(error) => error,
-                crate::atomic_core::EpochRefreshError::Changed { .. } => {
-                    crate::atomic_core::LaneAdmissionError::Closed
-                }
-            }),
-            None => crate::atomic_core::acquire_epoch_lane(
-                &self.gate,
-                &reader_lane.active_epoch,
-                GATE_CLOSED_BIT,
-            ),
+            Some(expected) => {
+                reacquire_expected_epoch_lane(&self.gate, &reader_lane.active_epoch, expected)
+                    .map_err(|error| match error {
+                        Admission(error) => error,
+                        RefreshChanged { .. } => LaneClosed,
+                    })
+            }
+            None => acquire_epoch_lane(&self.gate, &reader_lane.active_epoch),
         };
-        let epoch = match admission {
-            Ok(epoch) => epoch,
-            Err(crate::atomic_core::LaneAdmissionError::Closed) => {
+        let permit = match admission {
+            Ok(permit) => permit,
+            Err(LaneClosed) => {
                 return Err(FlowTopologyError::Busy);
             }
-            Err(crate::atomic_core::LaneAdmissionError::Occupied) => {
+            Err(Occupied) => {
                 return Err(self.corrupt(FlowTopologyError::OwnershipLost));
             }
-            Err(crate::atomic_core::LaneAdmissionError::EpochExhausted) => {
+            Err(LaneEpochExhausted) => {
                 return Err(self.corrupt(FlowTopologyError::EpochExhausted));
             }
         };
+        let epoch = permit.epoch();
         if self.writer_is_pending() {
-            self.release_reader(lane, epoch);
+            permit.release().unwrap_or_else(|error| {
+                fatal_invariant_or_shutdown(format_args!(
+                    "flow read permit release failed while yielding to a writer: {error:?}"
+                ))
+            });
             return Err(FlowTopologyError::Busy);
         }
-        Ok(FlowTopologyReadLease {
-            coordinator: self,
-            transaction_epoch: epoch,
-            lane,
-            lane_guard: Some(crate::atomic_core::EpochLaneGuard::new(self, lane.0, epoch)),
-            authority: crate::authority::AuthorityScope::enter(
-                crate::authority::AuthorityInstance {
-                    id: crate::authority::AuthorityId::FlowRead,
-                    flow: self as *const Self as usize as u64,
-                    direction: (lane.0 & 1) as u8,
-                    kind: 0,
-                    session: 0,
-                },
-            )
-            .unwrap_or_else(|error| {
-                self.release_reader(lane, epoch);
-                crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+        let authority_result = AuthorityScope::enter(AuthorityInstance {
+            id: FlowReadAuthority,
+            flow: self.authority_id,
+            direction: (lane.0 & 1) as u8,
+            kind: 0,
+            session: 0,
+        });
+        let authority = match authority_result {
+            Ok(authority) => authority,
+            Err(error) => {
+                permit.release().unwrap_or_else(|release_error| {
+                    fatal_invariant_or_shutdown(format_args!(
+                        "flow read permit release failed after authority-order violation: {release_error:?}"
+                    ))
+                });
+                fatal_invariant_or_shutdown(format_args!(
                     "flow read authority order was violated: {error}"
                 ))
-            }),
+            }
+        };
+        Ok(FlowTopologyReadPermitV1 {
+            coordinator: self,
+            transaction_epoch: epoch,
+            lane_permit: Some(ManuallyDrop::new(permit)),
+            authority: Some(ManuallyDrop::new(authority)),
         })
     }
 
@@ -285,29 +442,214 @@ impl FlowTopologyCoordinator {
     pub(crate) fn reserve_until(
         &self,
         outer_deadline: Instant,
-    ) -> Result<FlowTopologyWriteReservation<'_>, FlowTopologyError> {
+    ) -> Result<FlowTopologyWriteTransactionV1<'_>, FlowTopologyError> {
         self.reserve_until_inner(outer_deadline, None)
     }
 
-    pub(crate) fn reserve_until_with_runtime_wake(
-        &self,
+    #[cfg(test)]
+    pub(crate) fn reserve_until_with_runtime_wake<'a>(
+        &'a self,
         outer_deadline: Instant,
-        runtime: &super::FlowRuntimeState,
-    ) -> Result<FlowTopologyWriteReservation<'_>, FlowTopologyError> {
+        runtime: &'a super::FlowRuntimeStateV1,
+    ) -> Result<FlowTopologyWriteTransactionV1<'a>, FlowTopologyError> {
         self.reserve_until_inner(outer_deadline, Some(runtime))
     }
 
-    fn reserve_until_inner(
-        &self,
+    pub(crate) fn try_reserve_with_runtime_wake<'a>(
+        &'a self,
+        runtime: &'a super::FlowRuntimeStateV1,
+    ) -> Result<FlowTopologyWriteTransactionV1<'a>, FlowTopologyError> {
+        if self.corrupted.load(Ordering::Acquire) {
+            return Err(FlowTopologyError::Poisoned);
+        }
+        self.announce_writer()?;
+        let writer_reservation = match self.writer_queue.try_reserve() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.withdraw_writer()?;
+                return Err(self.map_reservation_error(error));
+            }
+        };
+        if let Err(error) = self.ensure_lanes_idle_for_immediate_close() {
+            self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(writer_reservation))?;
+            return Err(error);
+        }
+        let coordinator = FlowTopologyOwnerV1::Borrowed(self);
+        let closed = match close_epoch_gate(coordinator.duplicate_for_bound_permit()) {
+            Ok(closed) => closed,
+            Err(GateTransitionEpochExhausted) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                    writer_reservation,
+                ))?;
+                return Err(self.corrupt(FlowTopologyError::EpochExhausted));
+            }
+            Err(GateTransitionClosed | GateTransitionChanged) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                    writer_reservation,
+                ))?;
+                return Err(FlowTopologyError::Busy);
+            }
+        };
+        let mut transaction = FlowTopologyWriteTransactionV1 {
+            coordinator: Some(ManuallyDrop::new(coordinator)),
+            token: writer_reservation.ticket(),
+            previous_epoch: closed.previous_epoch(),
+            next_epoch: closed.next_epoch(),
+            gate_permit: Some(FlowEpochGatePermitV1::Closing(closed)),
+            phase: TransitionPhase::Reserved,
+            committed_flow_epochs: None,
+            writer_reservation: Some(ManuallyDrop::new(FlowWriterReservationV1::Borrowed(
+                writer_reservation,
+            ))),
+            writer_announced: true,
+        };
+        runtime.notify_worker_wakes();
+        match transaction.acknowledge_reader_lanes() {
+            Ok(true) => transaction.finish_closing()?,
+            Ok(false) => {
+                transaction.cancel_closing()?;
+                return Err(FlowTopologyError::Busy);
+            }
+            Err(error) => {
+                transaction.fail_closed_after_drain_timeout();
+                return Err(error);
+            }
+        }
+        Ok(transaction)
+    }
+
+    /// Closes and owns this topology writer across control-plane event-loop
+    /// turns. The returned transaction executes the same phase methods as the
+    /// borrowed form; only coordinator lifetime ownership differs.
+    pub(crate) fn try_reserve_owned_with_runtime_wake(
+        self: &Arc<Self>,
+        runtime: &super::FlowRuntimeStateV1,
+    ) -> Result<FlowTopologyWriteTransactionV1<'static>, FlowTopologyError> {
+        if self.corrupted.load(Ordering::Acquire) {
+            return Err(FlowTopologyError::Poisoned);
+        }
+        self.announce_writer()?;
+        let writer_reservation = match self.writer_queue.try_reserve_owned() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.withdraw_writer()?;
+                return Err(self.map_reservation_error(error));
+            }
+        };
+        if let Err(error) = self.ensure_lanes_idle_for_immediate_close() {
+            self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+            return Err(error);
+        }
+        let coordinator = FlowTopologyOwnerV1::Owned(clone_shared_owner(self));
+        let closed = match close_epoch_gate(coordinator.duplicate_for_bound_permit()) {
+            Ok(closed) => closed,
+            Err(GateTransitionEpochExhausted) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+                return Err(self.corrupt(FlowTopologyError::EpochExhausted));
+            }
+            Err(GateTransitionClosed | GateTransitionChanged) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+                return Err(FlowTopologyError::Busy);
+            }
+        };
+        let token = writer_reservation.ticket();
+        let mut transaction = FlowTopologyWriteTransactionV1 {
+            coordinator: Some(ManuallyDrop::new(coordinator)),
+            token,
+            previous_epoch: closed.previous_epoch(),
+            next_epoch: closed.next_epoch(),
+            gate_permit: Some(FlowEpochGatePermitV1::Closing(closed)),
+            phase: TransitionPhase::Reserved,
+            committed_flow_epochs: None,
+            writer_reservation: Some(ManuallyDrop::new(FlowWriterReservationV1::Owned(
+                writer_reservation,
+            ))),
+            writer_announced: true,
+        };
+        runtime.notify_worker_wakes();
+        match transaction.acknowledge_reader_lanes() {
+            Ok(true) => transaction.finish_closing()?,
+            Ok(false) => {
+                transaction.cancel_closing()?;
+                return Err(FlowTopologyError::Busy);
+            }
+            Err(error) => {
+                transaction.fail_closed_after_drain_timeout();
+                return Err(error);
+            }
+        }
+        Ok(transaction)
+    }
+
+    /// Begins an asynchronous control-plane writer reservation. The pending
+    /// token keeps the gate closing and retains the unique FIFO owner while
+    /// admitted readers drain; it is never reconstructed from scalar state.
+    pub(super) fn begin_reserve_owned_with_runtime_wake(
+        self: &Arc<Self>,
+        runtime: &super::FlowRuntimeStateV1,
+    ) -> Result<OwnedFlowTopologyReservationV1, FlowTopologyError> {
+        if self.corrupted.load(Ordering::Acquire) {
+            return Err(FlowTopologyError::Poisoned);
+        }
+        self.announce_writer()?;
+        let writer_reservation = match self.writer_queue.try_reserve_owned() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.withdraw_writer()?;
+                return Err(self.map_reservation_error(error));
+            }
+        };
+        if let Err(error) = self.ensure_lanes_ready_for_close() {
+            self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+            return Err(error);
+        }
+        let coordinator = FlowTopologyOwnerV1::Owned(clone_shared_owner(self));
+        let closed = match close_epoch_gate(coordinator.duplicate_for_bound_permit()) {
+            Ok(closed) => closed,
+            Err(GateTransitionEpochExhausted) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+                return Err(self.corrupt(FlowTopologyError::EpochExhausted));
+            }
+            Err(GateTransitionClosed | GateTransitionChanged) => {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Owned(writer_reservation))?;
+                return Err(FlowTopologyError::Busy);
+            }
+        };
+        let mut transaction = FlowTopologyWriteTransactionV1 {
+            coordinator: Some(ManuallyDrop::new(coordinator)),
+            token: writer_reservation.ticket(),
+            previous_epoch: closed.previous_epoch(),
+            next_epoch: closed.next_epoch(),
+            gate_permit: Some(FlowEpochGatePermitV1::Closing(closed)),
+            phase: TransitionPhase::Reserved,
+            committed_flow_epochs: None,
+            writer_reservation: Some(ManuallyDrop::new(FlowWriterReservationV1::Owned(
+                writer_reservation,
+            ))),
+            writer_announced: true,
+        };
+        runtime.notify_worker_wakes();
+        if transaction.acknowledge_reader_lanes()? {
+            transaction.finish_closing()?;
+            Ok(OwnedFlowTopologyReservationV1::Ready(transaction))
+        } else {
+            Ok(OwnedFlowTopologyReservationV1::Pending(transaction))
+        }
+    }
+
+    #[cfg(test)]
+    fn reserve_until_inner<'a>(
+        &'a self,
         outer_deadline: Instant,
-        runtime: Option<&super::FlowRuntimeState>,
-    ) -> Result<FlowTopologyWriteReservation<'_>, FlowTopologyError> {
+        runtime: Option<&'a super::FlowRuntimeStateV1>,
+    ) -> Result<FlowTopologyWriteTransactionV1<'a>, FlowTopologyError> {
         if self.corrupted.load(Ordering::Acquire) {
             self.publish_corruption(FlowTopologyError::Poisoned);
             return Err(FlowTopologyError::Poisoned);
         }
         self.announce_writer()?;
-        let writer_reservation = match self.writer_queue.reserve_until(outer_deadline) {
+        let writer_reservation = self.writer_queue.reserve_until(outer_deadline);
+        let writer_reservation = match writer_reservation {
             Ok(reservation) => reservation,
             Err(error) => {
                 self.withdraw_writer()?;
@@ -317,62 +659,164 @@ impl FlowTopologyCoordinator {
         let token = writer_reservation.ticket();
         let deadline = outer_deadline.min(Instant::now() + FLOW_TOPOLOGY_DRAIN_TIMEOUT);
         loop {
-            match crate::atomic_core::close_epoch_gate(&self.gate, GATE_CLOSED_BIT) {
+            match self.ensure_lanes_ready_for_close() {
+                Ok(()) => {}
+                Err(FlowTopologyError::Busy) => {
+                    if Instant::now() >= deadline {
+                        self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                            writer_reservation,
+                        ))?;
+                        return Err(FlowTopologyError::TimedOut);
+                    }
+                    if process_shutdown_requested() {
+                        self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                            writer_reservation,
+                        ))?;
+                        return Err(FlowTopologyError::Shutdown);
+                    }
+                    std::thread::yield_now();
+                    continue;
+                }
+                Err(error) => {
+                    self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                        writer_reservation,
+                    ))?;
+                    return Err(error);
+                }
+            }
+            let coordinator = FlowTopologyOwnerV1::Borrowed(self);
+            match close_epoch_gate(coordinator.duplicate_for_bound_permit()) {
                 Ok(closed) => {
                     if let Some(runtime) = runtime {
                         runtime.notify_worker_wakes();
                     }
-                    let mut reservation = FlowTopologyWriteReservation {
-                        coordinator: self,
+                    let mut reservation = FlowTopologyWriteTransactionV1 {
+                        coordinator: Some(ManuallyDrop::new(coordinator)),
                         token,
-                        previous_epoch: closed.previous_epoch,
-                        next_epoch: closed.next_epoch,
+                        previous_epoch: closed.previous_epoch(),
+                        next_epoch: closed.next_epoch(),
+                        gate_permit: Some(FlowEpochGatePermitV1::Closing(closed)),
                         phase: TransitionPhase::Reserved,
                         committed_flow_epochs: None,
-                        writer_reservation: Some(writer_reservation),
+                        writer_reservation: Some(ManuallyDrop::new(
+                            FlowWriterReservationV1::Borrowed(writer_reservation),
+                        )),
                         writer_announced: true,
                     };
-                    reservation.phase = TransitionPhase::GatesClosed;
-                    if self.wait_for_readers(deadline)? {
-                        return Ok(reservation);
+                    match test_support::wait_for_readers(self, &mut reservation, deadline) {
+                        Ok(true) => {
+                            reservation.phase = TransitionPhase::GatesClosed;
+                            return Ok(reservation);
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            reservation.fail_closed_after_drain_timeout();
+                            return Err(error);
+                        }
                     }
-                    reservation.rollback_internal()?;
-                    return Err(FlowTopologyError::TimedOut);
+                    reservation.fail_closed_after_drain_timeout();
+                    return Err(self.corrupt(FlowTopologyError::Poisoned));
                 }
-                Err(crate::atomic_core::EpochGateTransitionError::EpochExhausted) => {
-                    self.withdraw_writer()?;
+                Err(GateTransitionEpochExhausted) => {
+                    self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                        writer_reservation,
+                    ))?;
                     return Err(self.corrupt(FlowTopologyError::EpochExhausted));
                 }
-                Err(
-                    crate::atomic_core::EpochGateTransitionError::Closed
-                    | crate::atomic_core::EpochGateTransitionError::Changed,
-                ) => {}
+                Err(GateTransitionClosed | GateTransitionChanged) => {}
             }
             if Instant::now() >= deadline {
-                self.withdraw_writer()?;
+                self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                    writer_reservation,
+                ))?;
                 return Err(FlowTopologyError::TimedOut);
             }
-            if crate::runtime_support::process_shutdown_requested() {
-                self.withdraw_writer()?;
+            if process_shutdown_requested() {
+                self.finish_unstarted_writer(FlowWriterReservationV1::Borrowed(
+                    writer_reservation,
+                ))?;
                 return Err(FlowTopologyError::Shutdown);
             }
-            self.wait_once(deadline);
+            std::thread::yield_now();
         }
     }
 
     fn announce_writer(&self) -> Result<(), FlowTopologyError> {
-        crate::atomic_core::announce_writer(&self.pending_writers)
+        announce_writer(&self.pending_writers)
             .map_err(|_| self.corrupt(FlowTopologyError::TokenExhausted))?;
         Ok(())
     }
 
     fn withdraw_writer(&self) -> Result<(), FlowTopologyError> {
-        let last = crate::atomic_core::withdraw_writer(&self.pending_writers)
+        withdraw_writer(&self.pending_writers)
             .map_err(|_| self.corrupt(FlowTopologyError::OwnershipLost))?;
-        if last {
-            self.wake.notify_all();
+        Ok(())
+    }
+
+    /// A cancelled close intentionally advances the gate generation while an
+    /// admitted reader from the preceding generation drains. That reader must
+    /// acknowledge the new generation before another close can advance the
+    /// gate again; otherwise its consuming permit could no longer release.
+    fn ensure_lanes_ready_for_close(&self) -> Result<(), FlowTopologyError> {
+        let gate = self.gate.load(Ordering::Acquire);
+        let (phase, epoch) =
+            decode_epoch_gate(gate).map_err(|_| self.corrupt(FlowTopologyError::EpochExhausted))?;
+        if phase != Open {
+            return Err(FlowTopologyError::Busy);
+        }
+        for lane in &self.reader_lanes {
+            match epoch_lane_ready_for_close(lane.active_epoch.load(Ordering::Acquire), epoch) {
+                Ok(true) => {}
+                Ok(false) => return Err(FlowTopologyError::Busy),
+                Err(_) => return Err(self.corrupt(FlowTopologyError::OwnershipLost)),
+            }
         }
         Ok(())
+    }
+
+    /// A nonblocking writer cannot mint a new publication generation and then
+    /// return `Busy`: doing so would leave the packed snapshot identity behind
+    /// the flow gate. It therefore closes only when every current lane is
+    /// already idle. The asynchronous owner uses `ensure_lanes_ready_for_close`
+    /// because it retains the closing transaction until active readers drain.
+    fn ensure_lanes_idle_for_immediate_close(&self) -> Result<(), FlowTopologyError> {
+        let gate = self.gate.load(Ordering::Acquire);
+        let (phase, epoch) =
+            decode_epoch_gate(gate).map_err(|_| self.corrupt(FlowTopologyError::EpochExhausted))?;
+        if phase != Open {
+            return Err(FlowTopologyError::Busy);
+        }
+        for lane in &self.reader_lanes {
+            match epoch_lane_idle_for_immediate_close(
+                lane.active_epoch.load(Ordering::Acquire),
+                epoch,
+            ) {
+                Ok(true) => {}
+                Ok(false) => return Err(FlowTopologyError::Busy),
+                Err(_) => return Err(self.corrupt(FlowTopologyError::OwnershipLost)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Releases a FIFO owner that could not begin a gate transition.
+    ///
+    /// A parked irreversible publication deliberately leaves the gate closed
+    /// after releasing the FIFO. A later writer may therefore own the FIFO and
+    /// still observe `Closed`. That is ordinary contention: dropping the armed
+    /// FIFO token would poison the queue and make the parked owner's eventual
+    /// ACK completion fail. Consume both ownership records explicitly instead.
+    fn finish_unstarted_writer(
+        &self,
+        writer_reservation: FlowWriterReservationV1<'_>,
+    ) -> Result<(), FlowTopologyError> {
+        let release = writer_reservation
+            .commit()
+            .map(CommittedReservationV1::confirm)
+            .map_err(|error| self.map_reservation_error(error));
+        let withdrawal = self.withdraw_writer();
+        release?;
+        withdrawal
     }
 
     #[inline]
@@ -380,11 +824,7 @@ impl FlowTopologyCoordinator {
         self.pending_writers.load(Ordering::Acquire) != 0
     }
 
-    fn map_reservation_error(
-        &self,
-        error: crate::net::sock_mgr::transaction_lock::ReservationError,
-    ) -> FlowTopologyError {
-        use crate::net::sock_mgr::transaction_lock::ReservationError;
+    fn map_reservation_error(&self, error: ReservationError) -> FlowTopologyError {
         match error {
             ReservationError::TimedOut => FlowTopologyError::TimedOut,
             ReservationError::QueueFull => FlowTopologyError::QueueFull,
@@ -398,69 +838,22 @@ impl FlowTopologyCoordinator {
 
     #[cfg(test)]
     fn admission_closed_for_test(&self) -> bool {
-        self.gate.load(Ordering::Acquire) & GATE_CLOSED_BIT != 0
+        epoch_gate_is_closed(self.gate.load(Ordering::Acquire))
     }
 
-    fn wait_for_readers(&self, deadline: Instant) -> Result<bool, FlowTopologyError> {
-        loop {
-            if self.corrupted.load(Ordering::Acquire) {
-                self.publish_corruption(FlowTopologyError::Poisoned);
-                return Err(FlowTopologyError::Poisoned);
-            }
-            if crate::runtime_support::process_shutdown_requested() {
-                return Err(FlowTopologyError::Shutdown);
-            }
-            if self.reserve_idle_reader_lanes()? {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            let guard = self.wake.coordination_guard();
-            let wake_generation = self.wake_generation.load(Ordering::Acquire);
-            let lanes_active = self.reader_lanes.iter().any(|lane| {
-                crate::atomic_core::epoch_lane_is_active(lane.active_epoch.load(Ordering::Acquire))
-            });
-            if crate::atomic_core::lane_drain_wait_required(
-                lanes_active,
-                wake_generation,
-                self.wake_generation.load(Ordering::Acquire),
-                crate::runtime_support::process_shutdown_requested(),
-            ) {
-                self.wake
-                    .wait_guard_until(guard, deadline, Duration::from_millis(50));
-            } else {
-                drop(guard);
-            }
-        }
-    }
-
-    fn reserve_idle_reader_lanes(&self) -> Result<bool, FlowTopologyError> {
-        let mut all_reserved = true;
+    fn acknowledge_reader_lanes<Owner: EpochGateOwnerV1>(
+        &self,
+        transition: &ClosingEpochGateV1<Owner>,
+    ) -> Result<bool, FlowTopologyError> {
+        let mut all_acknowledged = true;
         for lane in &self.reader_lanes {
-            match crate::atomic_core::reserve_epoch_lane_for_writer(&lane.active_epoch) {
+            match acknowledge_epoch_lane_for_writer(&lane.active_epoch, transition) {
                 Ok(true) => {}
-                Ok(false) => all_reserved = false,
+                Ok(false) => all_acknowledged = false,
                 Err(_) => return Err(self.corrupt(FlowTopologyError::OwnershipLost)),
             }
         }
-        Ok(all_reserved)
-    }
-
-    fn release_reserved_reader_lanes(&self) -> Result<(), FlowTopologyError> {
-        for lane in &self.reader_lanes {
-            if lane.active_epoch.load(Ordering::Acquire)
-                == crate::atomic_core::WRITER_RESERVED_EPOCH_LANE
-            {
-                crate::atomic_core::release_writer_epoch_lane(&lane.active_epoch)
-                    .map_err(|_| self.corrupt(FlowTopologyError::OwnershipLost))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn wait_once(&self, deadline: Instant) {
-        self.wake.wait_until(deadline, Duration::from_millis(50));
+        Ok(all_acknowledged)
     }
 
     pub(crate) fn reader_lane_count(&self) -> usize {
@@ -468,47 +861,13 @@ impl FlowTopologyCoordinator {
     }
 
     pub(crate) fn published_epoch(&self) -> u64 {
-        self.gate.load(Ordering::Acquire) & GATE_EPOCH_MASK
-    }
-    fn release_reader(&self, lane: FlowReaderLane, epoch: u64) {
-        let Some(reader_lane) = self.reader_lanes.get(lane.0) else {
-            self.corrupt(FlowTopologyError::OwnershipLost);
-            return;
-        };
-        match crate::atomic_core::release_epoch_lane(&reader_lane.active_epoch, epoch) {
-            Ok(()) => {}
-            Err(crate::atomic_core::LaneAdmissionError::EpochExhausted) => {
-                self.corrupt(FlowTopologyError::EpochExhausted);
-                return;
+        let value = self.gate.load(Ordering::Acquire);
+        match decode_epoch_gate(value) {
+            Ok((Open, generation)) => generation,
+            Ok((Closing, generation)) | Ok((GatePhaseClosed, generation)) => {
+                generation.saturating_sub(1)
             }
-            Err(
-                crate::atomic_core::LaneAdmissionError::Closed
-                | crate::atomic_core::LaneAdmissionError::Occupied,
-            ) => {
-                self.corrupt(FlowTopologyError::OwnershipLost);
-                return;
-            }
-        }
-        if self.writer_is_pending() {
-            if self.increment_wake_generation().is_err() {
-                self.corrupt(FlowTopologyError::EpochExhausted);
-                return;
-            }
-            self.wake.notify_all_synchronized();
-        }
-    }
-
-    fn increment_wake_generation(&self) -> Result<(), ()> {
-        loop {
-            let current = self.wake_generation.load(Ordering::Acquire);
-            let next = current.checked_add(1).ok_or(())?;
-            if self
-                .wake_generation
-                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Ok(());
-            }
+            Err(_) => 0,
         }
     }
 
@@ -519,219 +878,79 @@ impl FlowTopologyCoordinator {
     }
 
     fn publish_corruption(&self, error: FlowTopologyError) {
-        self.wake.notify_all();
-        crate::runtime_support::publish_process_fatal(format_args!(
-            "flow-topology authority corrupted: {error}"
-        ));
+        publish_worker_reason(
+            Error,
+            FlowTransition,
+            [
+                error.diagnostic_code(),
+                self.authority_id,
+                self.gate.load(Ordering::Acquire),
+                self.pending_writers.load(Ordering::Acquire),
+            ],
+        )
+        .discard_observational();
+        publish_process_fatal(format_args!("flow-topology authority corrupted: {error}"));
     }
 }
 
-impl crate::atomic_core::EpochLaneReleaseOwner for FlowTopologyCoordinator {
-    fn release_owned_epoch_lane(&self, lane_index: usize, epoch: u64) {
-        self.release_reader(FlowReaderLane::new(lane_index), epoch);
+impl FlowTopologyReadPermitV1<'_> {
+    pub(crate) fn matches_sequence_owner(&self, owner: super::FlowOwnershipIdV1) -> bool {
+        self.coordinator.authority_id == owner.get() && self.is_current()
     }
-}
 
-impl<'a> FlowTopologyReadLease<'a> {
     pub(crate) fn transaction_epoch(&self) -> u64 {
         self.transaction_epoch
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.coordinator.gate.load(Ordering::Acquire) & GATE_EPOCH_MASK == self.transaction_epoch
-    }
-
-    /// Runs one cold operation with flow authority released and reacquires the
-    /// identical publication epoch before returning. No detached token or
-    /// separately callable reacquisition phase exists.
-    pub(crate) fn run_released<Output, OperationError>(
-        mut self,
-        operation: impl FnOnce() -> Result<Output, OperationError>,
-    ) -> Result<(Self, Output), ReleasedFlowOperationError<OperationError>> {
-        let coordinator = self.coordinator;
-        let transaction_epoch = self.transaction_epoch;
-        let lane = self.lane;
-        self.authority.release();
-        drop(self.lane_guard.take());
-        let output = operation().map_err(ReleasedFlowOperationError::Operation)?;
-        let lease = coordinator
-            .try_read_lane_expected(lane, transaction_epoch)
-            .map_err(ReleasedFlowOperationError::Reacquire)?;
-        Ok((lease, output))
-    }
-}
-
-impl Drop for FlowTopologyReadLease<'_> {
-    fn drop(&mut self) {
-        self.authority.release();
-        drop(self.lane_guard.take());
-    }
-}
-
-impl<'a> FlowTopologyWriteReservation<'a> {
-    pub(crate) const fn previous_epoch(&self) -> u64 {
-        self.previous_epoch
-    }
-
-    pub(crate) const fn publication_epoch(&self) -> u64 {
-        self.next_epoch
-    }
-
-    #[cfg(test)]
-    pub(crate) fn phase(&self) -> TransitionPhase {
-        self.phase
-    }
-
-    fn advance_to(&mut self, phase: TransitionPhase) -> Result<(), FlowTopologyError> {
-        if self.phase == TransitionPhase::Poisoned || self.phase == TransitionPhase::Published {
-            return Err(FlowTopologyError::AlreadyCommitted);
+        match decode_epoch_gate(self.coordinator.gate.load(Ordering::Acquire)) {
+            Ok((Open, generation)) => generation == self.transaction_epoch,
+            Ok((Closing, generation)) | Ok((GatePhaseClosed, generation)) => {
+                generation == self.transaction_epoch.saturating_add(1)
+            }
+            Err(_) => false,
         }
-        if (phase as u8) != (self.phase as u8).saturating_add(1) {
-            self.phase = TransitionPhase::Poisoned;
-            return Err(self.coordinator.corrupt(FlowTopologyError::OwnershipLost));
-        }
-        self.phase = phase;
-        Ok(())
     }
 
-    pub(crate) fn socket_transitions_applied(
-        self,
-    ) -> Result<SocketTransitionsAppliedTopology<'a>, FlowTopologyError> {
-        super::topology_typestate::ReservedTopologyTransaction::new(self)
-            .socket_transitions_applied()
-    }
+    /// Consumes this exact read authority into its normal terminal release.
+    pub(crate) fn release(mut self) {
+        let authority = self.authority.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "flow topology read permit lost authority before release",
+            )
+        });
+        ManuallyDrop::into_inner(authority).terminal_release();
 
-    #[cfg(test)]
-    pub(crate) fn prepare_for_session_commit(
-        self,
-    ) -> Result<PreparedTopology<'a>, FlowTopologyError> {
-        self.socket_transitions_applied()?.manager_state_prepared()
-    }
-
-    pub(crate) fn publish_manager_only(mut self) -> Result<(), FlowTopologyError> {
-        if self.phase != TransitionPhase::ManagerStatePrepared {
-            self.phase = TransitionPhase::Poisoned;
-            return Err(self.coordinator.corrupt(FlowTopologyError::OwnershipLost));
-        }
-        self.reopen()?;
-        self.phase = TransitionPhase::Published;
-        Ok(())
-    }
-
-    pub(crate) fn cancel(mut self) -> Result<(), FlowTopologyError> {
-        if self.phase >= TransitionPhase::SessionCommitted {
-            self.phase = TransitionPhase::Poisoned;
-            return Err(self
-                .coordinator
-                .corrupt(FlowTopologyError::AlreadyCommitted));
-        }
-        self.rollback_internal()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rollback(self) -> Result<(), FlowTopologyError> {
-        self.cancel()
-    }
-
-    fn rollback_internal(&mut self) -> Result<(), FlowTopologyError> {
-        self.reopen()?;
-        self.phase = TransitionPhase::Published;
-        Ok(())
-    }
-
-    fn reopen(&mut self) -> Result<(), FlowTopologyError> {
-        crate::atomic_core::reopen_epoch_gate(
-            &self.coordinator.gate,
-            crate::atomic_core::ClosedEpochGate {
-                previous_epoch: self.previous_epoch,
-                next_epoch: self.next_epoch,
-            },
-            GATE_CLOSED_BIT,
-        )
-        .map_err(|_| self.coordinator.corrupt(FlowTopologyError::OwnershipLost))?;
-        self.coordinator.release_reserved_reader_lanes()?;
-        let writer_reservation = self
-            .writer_reservation
-            .take()
-            .ok_or_else(|| self.coordinator.corrupt(FlowTopologyError::OwnershipLost))?;
-        writer_reservation
-            .commit()
-            .map_err(|error| self.coordinator.map_reservation_error(error))?;
-        if self.writer_announced {
-            self.coordinator.withdraw_writer()?;
-            self.writer_announced = false;
-        } else {
-            return Err(self.coordinator.corrupt(FlowTopologyError::OwnershipLost));
-        }
-        self.coordinator.wake.notify_all();
-        Ok(())
-    }
-}
-
-impl super::topology_typestate::TopologyTransactionOwner for FlowTopologyWriteReservation<'_> {
-    type Error = FlowTopologyError;
-    type Receipt = ResetReceipt;
-
-    fn apply_socket_transitions(&mut self) -> Result<(), Self::Error> {
-        self.advance_to(TransitionPhase::SocketTransitionsApplied)
-    }
-
-    fn prepare_manager_state(&mut self) -> Result<(), Self::Error> {
-        self.advance_to(TransitionPhase::ManagerStatePrepared)
-    }
-
-    fn commit_session_state(
-        &mut self,
-        expected_flow_epoch: u64,
-        resulting_flow_epoch: u64,
-    ) -> Result<Self::Receipt, Self::Error> {
-        self.advance_to(TransitionPhase::SessionCommitted)?;
-        self.committed_flow_epochs = Some((expected_flow_epoch, resulting_flow_epoch));
-        Ok(ResetReceipt {
-            transaction_token: self.token,
-            expected_flow_epoch,
-            resulting_flow_epoch,
-        })
-    }
-
-    fn publish_manager_state(self) -> Result<(), Self::Error> {
-        self.publish_manager_only()
-    }
-
-    fn publish_committed_state(mut self, receipt: Self::Receipt) -> Result<(), Self::Error> {
-        if self.phase != TransitionPhase::SessionCommitted
-            || receipt.transaction_token != self.token
-            || self.committed_flow_epochs
-                != Some((receipt.expected_flow_epoch, receipt.resulting_flow_epoch))
-            || receipt.resulting_flow_epoch < receipt.expected_flow_epoch
-        {
-            self.phase = TransitionPhase::Poisoned;
-            return Err(self.coordinator.corrupt(FlowTopologyError::ForeignReceipt));
-        }
-        self.reopen()?;
-        self.phase = TransitionPhase::Published;
-        Ok(())
-    }
-}
-
-impl Drop for FlowTopologyWriteReservation<'_> {
-    fn drop(&mut self) {
-        if self.phase < TransitionPhase::SessionCommitted && self.rollback_internal().is_err() {
+        let lane = self.lane_permit.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "flow topology read permit lost its epoch lane before release",
+            )
+        });
+        if ManuallyDrop::into_inner(lane).release().is_err() {
             self.coordinator.corrupted.store(true, Ordering::Release);
-            crate::runtime_support::publish_process_fatal(format_args!(
-                "flow-topology reservation lost ownership before its irreversible point"
-            ));
-        } else if self.phase >= TransitionPhase::SessionCommitted
-            && self.phase != TransitionPhase::Published
+            #[cfg(not(test))]
+            latch_emergency_failure_code(epoch_lane_emergency_failure_code(3));
+            publish_process_fatal_static("flow topology read terminal release lost its epoch lane");
+            return;
+        }
+        if self.coordinator.writer_is_pending()
+            && let Some(wake) = self.coordinator.control_wake.get()
         {
-            self.phase = TransitionPhase::Poisoned;
-            self.coordinator.corrupted.store(true, Ordering::Release);
-            crate::runtime_support::publish_process_fatal(format_args!(
-                "flow-topology transaction was abandoned after its irreversible session commit"
-            ));
+            wake.notify();
+        }
+    }
+}
+
+impl Drop for FlowTopologyReadPermitV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-flow-state-topology-flowtopologyreadpermit-drop|drop"]
+    fn drop(&mut self) {
+        if self.authority.is_some() || self.lane_permit.is_some() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(epoch_lane_emergency_failure_code(4));
         }
     }
 }
 
 #[cfg(test)]
+#[path = "topology/tests.rs"]
 mod tests;

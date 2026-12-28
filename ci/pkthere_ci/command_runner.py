@@ -13,8 +13,10 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from .timing import COMMAND_TERMINATION_GRACE_SECONDS
+from ci.pkthere_ci.timing import COMMAND_TERMINATION_GRACE_SECONDS
+from verified_tooling.python_process import Popen
 
 WINDOWS_PROCESS_HOST = os.name == "nt"
 MAX_CONSOLE_OUTPUT_CHARACTERS = 12_000
@@ -47,6 +49,8 @@ class CommandResult:
     stdout: str
     stderr: str
     duration_seconds: float
+    process_id: int | None = None
+    process_start_ticks: int | None = None
 
 
 class CommandTimeoutError(RuntimeError):
@@ -57,6 +61,20 @@ class CommandTimeoutError(RuntimeError):
             f"command exceeded {timeout_seconds:.3f}s: {' '.join(result.argv)}\n"
             f"partial stdout:\n{result.stdout}\npartial stderr:\n{result.stderr}"
         )
+
+
+class ObservedCalledProcessError(subprocess.CalledProcessError):
+    def __init__(self, result: CommandResult) -> None:
+        self.result = result
+        super().__init__(
+            result.returncode,
+            result.argv,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+
+
+from ci.pkthere_ci.windows_restricted import run_restricted_windows
 
 
 class CommandRunner:
@@ -70,10 +88,13 @@ class CommandRunner:
         check: bool = True,
         capture_output: bool = False,
         windows_restricted: bool = False,
+        output_errors: Literal["strict", "surrogateescape"] = "strict",
     ) -> CommandResult:
         if windows_restricted:
-            from .windows_restricted import run_restricted_windows
-
+            if output_errors != "strict":
+                raise ValueError(
+                    "restricted execution does not transport binary Git paths"
+                )
             return run_restricted_windows(
                 command,
                 timeout_seconds=timeout_seconds,
@@ -89,24 +110,33 @@ class CommandRunner:
             if WINDOWS_PROCESS_HOST
             else 0
         )
-        process = subprocess.Popen(
+        process = Popen(
             argv,
             cwd=cwd,
             env=env,
-            text=True,
+            # Git's NUL protocol must preserve CR/LF inside binary paths too;
+            # text-mode universal-newline conversion would silently alter them.
+            text=output_errors == "strict",
+            encoding="utf-8" if output_errors == "strict" else None,
+            errors=output_errors if output_errors == "strict" else None,
             stdout=subprocess.PIPE if capture_output else None,
             stderr=subprocess.PIPE if capture_output else None,
             start_new_session=not WINDOWS_PROCESS_HOST,
             creationflags=creation_flags,
         )
         try:
+            process_start_ticks = linux_process_start_ticks(process.pid)
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as timeout:
-            partial_stdout = _text(timeout.stdout)
-            partial_stderr = _text(timeout.stderr)
             timeout_stdout, timeout_stderr = self._stop_and_reap(process)
-            partial_stdout = _merge_output(partial_stdout, _text(timeout_stdout))
-            partial_stderr = _merge_output(partial_stderr, _text(timeout_stderr))
+            partial_stdout = _text(timeout.stdout, errors=output_errors)
+            partial_stderr = _text(timeout.stderr, errors=output_errors)
+            partial_stdout = _merge_output(
+                partial_stdout, _text(timeout_stdout, errors=output_errors)
+            )
+            partial_stderr = _merge_output(
+                partial_stderr, _text(timeout_stderr, errors=output_errors)
+            )
             returncode = process.poll()
             result = CommandResult(
                 argv=argv,
@@ -114,6 +144,8 @@ class CommandRunner:
                 stdout=partial_stdout,
                 stderr=partial_stderr,
                 duration_seconds=time.monotonic() - started,
+                process_id=process.pid,
+                process_start_ticks=process_start_ticks,
             )
             raise CommandTimeoutError(result, timeout_seconds) from timeout
         except BaseException:
@@ -123,21 +155,18 @@ class CommandRunner:
         result = CommandResult(
             argv=argv,
             returncode=process.returncode,
-            stdout=_text(stdout),
-            stderr=_text(stderr),
+            stdout=_text(stdout, errors=output_errors),
+            stderr=_text(stderr, errors=output_errors),
             duration_seconds=time.monotonic() - started,
+            process_id=process.pid,
+            process_start_ticks=process_start_ticks,
         )
         if check and result.returncode != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode,
-                result.argv,
-                output=result.stdout,
-                stderr=result.stderr,
-            )
+            raise ObservedCalledProcessError(result)
         return result
 
     def _stop_and_reap(
-        self, process: subprocess.Popen[str]
+        self, process: subprocess.Popen[str] | subprocess.Popen[bytes]
     ) -> tuple[str | bytes | None, str | bytes | None]:
         self._terminate_process_tree(process)
         try:
@@ -150,7 +179,9 @@ class CommandRunner:
                 return forced_timeout.stdout, forced_timeout.stderr
 
     @staticmethod
-    def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    def _terminate_process_tree(
+        process: subprocess.Popen[str] | subprocess.Popen[bytes],
+    ) -> None:
         if WINDOWS_PROCESS_HOST:
             process.kill()
             return
@@ -160,7 +191,9 @@ class CommandRunner:
             return
 
     @staticmethod
-    def _kill_process_tree(process: subprocess.Popen[str]) -> None:
+    def _kill_process_tree(
+        process: subprocess.Popen[str] | subprocess.Popen[bytes],
+    ) -> None:
         if WINDOWS_PROCESS_HOST:
             process.kill()
             return
@@ -329,7 +362,7 @@ def failure_headline(completed: CommandResult) -> str:
 
 def report_failure(label: str, completed: CommandResult) -> None:
     console_stdout, console_stderr = console_output(label, completed)
-    excerpt = "".join((console_stdout, console_stderr)).strip()
+    excerpt = f"{console_stdout}{console_stderr}".strip()
     headline = failure_headline(completed)
     title = _github_command_property(label)
     message = _github_command_message(headline)
@@ -352,6 +385,79 @@ def report_failure(label: str, completed: CommandResult) -> None:
         )
 
 
+def run_ci_command(
+    runner: CommandRunner,
+    label: str,
+    command: tuple[str, ...],
+    *,
+    log_file: Path,
+    root: Path,
+    platform_environment: Mapping[str, str],
+    timeout_seconds: float,
+    environment_overrides: Mapping[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
+    windows_restricted: bool = False,
+) -> CommandResult:
+    if environment is not None and environment_overrides is not None:
+        raise ValueError("use either a complete environment or environment overrides")
+    command_environment = (
+        os.environ.copy() if environment is None else dict(environment)
+    )
+    command_environment.update(platform_environment)
+    if environment_overrides is not None:
+        command_environment.update(environment_overrides)
+    print(f"::group::{label}", flush=True)
+    try:
+        completed = runner.run(
+            command,
+            timeout_seconds=timeout_seconds,
+            cwd=root,
+            env=command_environment,
+            check=False,
+            capture_output=True,
+            windows_restricted=windows_restricted,
+        )
+    except CommandTimeoutError as error:
+        record_ci_command(log_file, label, error.result)
+        print("::endgroup::", flush=True)
+        report_failure(label, error.result)
+        raise
+    except BaseException:
+        print("::endgroup::", flush=True)
+        raise
+    record_ci_command(log_file, label, completed)
+    print("::endgroup::", flush=True)
+    if completed.returncode != 0:
+        report_failure(label, completed)
+        raise subprocess.CalledProcessError(
+            completed.returncode,
+            completed.argv,
+            output=completed.stdout,
+            stderr=completed.stderr,
+        )
+    return completed
+
+
+def record_ci_command(log_file: Path, label: str, completed: CommandResult) -> None:
+    rendered = (
+        f"\n=== {label} ===\n"
+        f"command: {' '.join(completed.argv)}\n"
+        f"exit: {completed.returncode}\n"
+        f"duration_seconds: {completed.duration_seconds:.3f}\n"
+        f"--- stdout ---\n{completed.stdout}"
+        f"--- stderr ---\n{completed.stderr}"
+    )
+    with log_file.open("a", encoding="utf-8") as stream:
+        stream.write(rendered)
+    if completed.returncode != 0:
+        return
+    console_stdout, console_stderr = console_output(label, completed)
+    sys.stdout.write(console_stdout)
+    sys.stderr.write(console_stderr)
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
 def _bounded_command(arguments: tuple[str, ...]) -> str:
     maximum_arguments = 10
     if len(arguments) <= maximum_arguments:
@@ -368,12 +474,34 @@ def _github_command_property(value: str) -> str:
     return _github_command_message(value).replace(":", "%3A").replace(",", "%2C")
 
 
-def _text(value: str | bytes | None) -> str:
+def _text(value: str | bytes | None, *, errors: str = "replace") -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.decode(errors="replace")
+        return value.decode("utf-8", errors=errors)
     return value
+
+
+def linux_process_start_ticks(
+    process_id: int, thread_id: int | None = None
+) -> int | None:
+    """Capture Linux's non-reused process start identity at Popen publication."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        stat_path = (
+            Path(f"/proc/{process_id}/stat")
+            if thread_id is None
+            else Path(f"/proc/{process_id}/task/{thread_id}/stat")
+        )
+        raw = stat_path.read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    closing = raw.rfind(")")
+    fields = raw[closing + 2 :].split() if closing > 1 else []
+    if len(fields) < 20:
+        raise RuntimeError("launched process exposed malformed Linux start identity")
+    return int(fields[19])
 
 
 def _merge_output(initial: str, final: str) -> str:

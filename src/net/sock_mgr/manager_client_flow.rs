@@ -1,467 +1,485 @@
-use super::group_publication::{
-    CommittedGroupPublication, PublicationStep, fail_group_publication, prepare_clear_publication,
-    production_group_publication,
-};
-use super::manager::{
-    apply_listener_clear_strategies, lock_manager_authorities, lock_manager_authority,
-    recover_failed_client_flow_establishment, reserved_vec, transaction_failure,
-};
-use super::manager_types::{
-    ClientFlowSocketTransitionPhase, ClientFlowUpdate, PreparedClientFlowGroup,
-    PreparedClientFlowTransition, SocketManager,
-};
-use super::receiver_slot::ReceiverRole;
-use super::transaction_lock::ManagerTransactionGuardSet;
 use super::{
-    ClearedClientFlow, ManagerError, PublishedUpdate, RecoveryOutcome, SocketHandles,
-    TransactionJournalEntry, TransactionLeg,
+    ClearedClientFlow, ManagerError, ManagerFailureCode, PublishedUpdate, RecoveryOutcome,
+    SequencePairResetPublicationV1, TransactionJournalEntry, TransactionLeg, WorkerSocketBundleV1,
 };
-use crate::cli::{IcmpReplyIdRequest, SupportedProtocol};
-use crate::endpoint::LogicalEndpoint;
 use crate::flow_key::SocketLegFlow;
-use crate::flow_state::ClientFlowReservation;
-use crate::net::icmp_support::choose_upstream_icmp_ids;
-use crate::net::managed_socket::{
-    AssociationOperation, RetiredTopologyReservation, TopologyReservation,
+use crate::flow_state::ClientFlowTopologyTransactionV1;
+use crate::flow_state::ClientFlowTransactionV1;
+use crate::flow_state::DroppedReplyIdHandshakeV1;
+use crate::net::managed_socket::AppliedTopologyReservationV1;
+use crate::net::managed_socket::AssociationOperation;
+use crate::net::managed_socket::DescriptorRetirementV1;
+use crate::net::managed_socket::ReplacementBoundTopologyReservationV1;
+use crate::net::managed_socket::ReplacementPublicationReservationV1;
+use crate::net::managed_socket::TopologyReservationV1;
+use crate::net::sock_mgr::PublishedUpstreamPeerIdsV1;
+use crate::net::sock_mgr::error::ManagerFailureMessage;
+use crate::net::sock_mgr::group_publication::{fail_group_publication, publish_cleared_group};
+use crate::net::sock_mgr::manager::BoundPreparedListenerClearV1;
+use crate::net::sock_mgr::manager::ListenerClearRetirementV1;
+use crate::net::sock_mgr::manager::ListenerClearWorkspaceV1;
+use crate::net::sock_mgr::manager::{
+    ListenerClearTransactionV1, reserved_vec, transaction_failure,
 };
-use pkthere_socket_policy::{ListenerLockLifecycle, ResolvedSocketPolicy};
+use crate::net::sock_mgr::manager_listener_replacement::PreparedListenerReplacementV1;
+use crate::net::sock_mgr::manager_types::{
+    ClientFlowSocketTransitionPhase, ClientFlowUpdate, PreparedClientFlowGroup, SocketManager,
+};
+use crate::net::sock_mgr::receiver_slot::ReceiverPublicationRetirementV1;
+use crate::net::sock_mgr::receiver_slot::ReceiverRole;
+use crate::net::sock_mgr::receiver_slot::StagedReceiverV1;
+use crate::net::sock_mgr::state::ClientListenState;
+use crate::net::sock_mgr::version::VersionCapacityGuard;
+use crate::runtime_support::publish_process_fatal;
+use crate::runtime_support::publish_process_fatal_static;
 use std::io;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Instant;
 
-fn group_publication_failure(operation: &'static str, error: impl std::fmt::Debug) -> ManagerError {
-    fail_group_publication(operation, error)
+/// Allocation-only storage for a client-flow clear. It is built before the
+/// flow writer closes admission and is consumed by the physical transaction.
+#[must_use = "preallocated clear storage must enter the consuming transaction"]
+pub(crate) struct ClientFlowClearPreflightV1 {
+    ordered: Vec<usize>,
+    metadata_changed: Vec<bool>,
+    may_need_publication: Vec<bool>,
+    capacities: Vec<Option<VersionCapacityGuard>>,
+    journal: Vec<TransactionJournalEntry>,
+    transitioned_states: Vec<ClientListenState>,
+    was_connected: Vec<bool>,
+    topology: Vec<Option<TopologyReservationV1>>,
+    applied_topology: Vec<Option<AppliedTopologyReservationV1>>,
+    replacement_publication: Vec<Option<ReplacementPublicationReservationV1>>,
+    retired_topology: Vec<Option<DescriptorRetirementV1>>,
+    bound_topology: Vec<Option<ReplacementBoundTopologyReservationV1>>,
+    prepared_replacements: Vec<Option<PreparedListenerReplacementV1>>,
+    staged_receivers: Vec<Option<StagedReceiverV1>>,
+    receiver_retirements: Vec<ReceiverPublicationRetirementV1>,
+    updates: Vec<PublishedUpdate>,
 }
 
-struct ClearGroupPublication<'borrow, 'manager, 'reservation, 'flow> {
-    ordered: &'borrow [&'manager SocketManager],
-    transitioned_states: &'borrow [super::state::ClientListenState],
-    metadata_changed: &'borrow [bool],
-    listener_guards: Option<
-        crate::authority::AuthorityMutexGuardSet<
-            'manager,
-            crate::authority::tags::ManagerState,
-            super::state::ClientListenState,
-        >,
-    >,
-    upstream_guards: Option<
-        crate::authority::AuthorityMutexGuardSet<
-            'manager,
-            crate::authority::tags::ManagerState,
-            super::state::UpstreamState,
-        >,
-    >,
-    capacities: &'borrow mut [Option<super::version::VersionCapacityGuard>],
-    transaction_guards: Option<ManagerTransactionGuardSet<'manager>>,
-    topology: &'borrow mut [Option<TopologyReservation>],
-    retired_topology: &'borrow mut [Option<RetiredTopologyReservation>],
-    replacement_publication: &'borrow mut [Option<TopologyReservation>],
-    staged_receivers: &'borrow mut [Option<crate::net::managed_socket::ManagedReceiver>],
-    journal: &'borrow mut [TransactionJournalEntry],
-    updates: &'borrow mut Vec<PublishedUpdate>,
-    visibility: Option<crate::flow_state::CommittedClientFlowTopology<'reservation, 'flow>>,
-    next_changed_manager: usize,
+#[cfg(all(test, not(loom), not(miri)))]
+mod clear_preflight_tests {
+    use crate::allocation_test_support::count_allocations;
+    use crate::app_runtime::RuntimeWorkspaceCapacityV1;
+    use crate::net::sock_mgr::manager_types::SocketManager;
+    use crate::net::sock_mgr::tests::make_mgr_with_slot;
+
+    #[test]
+    #[doc = "pkthere-allocation-supplement|clear-preflight-owner-slots-v1"]
+    fn clear_preflight_initializes_every_indexed_destination_before_gate_closure() {
+        for count in [1, 3] {
+            let mut managers = (0..count).map(make_mgr_with_slot).collect::<Vec<_>>();
+            for manager in &mut managers {
+                manager.manager_capacity = RuntimeWorkspaceCapacityV1::for_test(count as usize);
+            }
+            let preflight =
+                SocketManager::preflight_client_flow_clear(&mut managers, 0..count as usize)
+                    .expect("prepare exact manager group");
+            let expected = count as usize;
+            assert_eq!(preflight.ordered.len(), expected);
+            assert_eq!(preflight.applied_topology.len(), expected);
+            assert_eq!(preflight.replacement_publication.len(), expected);
+            assert_eq!(preflight.retired_topology.len(), expected);
+            assert_eq!(preflight.bound_topology.len(), expected);
+            assert_eq!(preflight.staged_receivers.len(), expected);
+            assert_eq!(preflight.prepared_replacements.len(), expected);
+            assert!(preflight.applied_topology.iter().all(Option::is_none));
+            let (result, allocations) = count_allocations(|| preflight.retire_unpublished());
+            assert!(result.is_ok());
+            assert_eq!(allocations, 0);
+            for manager in managers {
+                manager
+                    .retire_control_plane()
+                    .expect("retire fixture manager");
+            }
+        }
+    }
 }
 
-impl CommittedGroupPublication for ClearGroupPublication<'_, '_, '_, '_> {
-    type Error = ManagerError;
-    type Output = ();
+/// Exact owner of the prepared listener-replacement prefix. Both preparation
+/// failure and a revalidated not-due decision consume this owner through the
+/// same explicit retirement terminal.
+#[must_use = "prepared listener replacements must enter clear or be retired"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+struct BoundPreparedListenerReplacementRetirementV1 {
+    prepared: std::mem::ManuallyDrop<Vec<Option<PreparedListenerReplacementV1>>>,
+}
 
-    fn publish_receiver(&mut self, _step: PublicationStep<'_, 0>) -> Result<(), Self::Error> {
-        let listener_guards = self
-            .listener_guards
-            .as_mut()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear listener publication guards",
-            })?;
-        for index in 0..self.ordered.len() {
-            if self.retired_topology[index].is_some() {
-                let receiver =
-                    self.staged_receivers[index]
-                        .take()
-                        .ok_or(ManagerError::Poisoned {
-                            authority: "staged listener receiver publication",
-                        })?;
-                self.ordered[index].publish_staged_receiver(
-                    ReceiverRole::Listener,
-                    &self.transitioned_states[index].sock,
-                    receiver,
-                )?;
-                *listener_guards[index] = self.transitioned_states[index].clone();
+impl BoundPreparedListenerReplacementRetirementV1 {
+    const fn bind(prepared: Vec<Option<PreparedListenerReplacementV1>>) -> Self {
+        Self {
+            prepared: std::mem::ManuallyDrop::new(prepared),
+        }
+    }
+
+    fn prepare(
+        managers: &[SocketManager],
+        ordered: &[usize],
+        prepared: Vec<Option<PreparedListenerReplacementV1>>,
+    ) -> Result<Self, ManagerError> {
+        let mut owner = Self::bind(prepared);
+        for index in ordered {
+            let state = &managers[*index].client_listen;
+            let replace = matches!(
+                state.policy.listener_lifecycle,
+                Some(
+                    pkthere_socket_policy::v1::ListenerLockLifecycle::StayUnconnectedReplaceOnClear
+                ) | Some(
+                    pkthere_socket_policy::v1::ListenerLockLifecycle::Connected {
+                        clear:
+                            pkthere_socket_policy::v1::ListenerClearStrategy::ReplaceOwnerSameBind,
+                    }
+                )
+            );
+            let prepared = match replace
+                .then(|| managers[*index].prepare_listener_replacement_on_clear(state))
+                .transpose()
+            {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    if let Err(retirement_error) = owner.terminalize() {
+                        publish_process_fatal_static("partial clear replacement retirement failed");
+                        return Err(ManagerError::io(
+                            "retire partial clear replacement sockets",
+                            retirement_error,
+                        ));
+                    }
+                    return Err(ManagerError::io("prepare clear replacement socket", error));
+                }
+            };
+            owner.prepared.push(prepared);
+        }
+        Ok(owner)
+    }
+
+    fn into_prepared(self) -> Vec<Option<PreparedListenerReplacementV1>> {
+        std::mem::ManuallyDrop::into_inner(self.prepared)
+    }
+
+    fn terminalize(self) -> io::Result<()> {
+        let mut first_error = None;
+        for prepared in std::mem::ManuallyDrop::into_inner(self.prepared)
+            .into_iter()
+            .rev()
+            .flatten()
+        {
+            if let Err(error) = prepared.retire_unpublished()
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
+}
 
-    fn publish_manager_metadata(
-        &mut self,
-        _step: PublicationStep<'_, 1>,
-    ) -> Result<(), Self::Error> {
-        let listener_guards = self
-            .listener_guards
-            .as_mut()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear listener publication guards",
-            })?;
-        for state in listener_guards {
-            state.flow = None;
-            state.listener_flow = SocketLegFlow::empty();
-        }
-        Ok(())
-    }
-
-    fn publish_manager(
-        &mut self,
-        _step: PublicationStep<'_, 2>,
-        _publication_index: usize,
-    ) -> Result<(), Self::Error> {
-        let index = (self.next_changed_manager..self.ordered.len())
-            .find(|index| self.metadata_changed[*index] || self.retired_topology[*index].is_some())
-            .ok_or(ManagerError::Poisoned {
-                authority: "changed manager publication index",
-            })?;
-        self.next_changed_manager = index + 1;
-        let replacement_committed = self.retired_topology[index].is_some();
-        let capacity = self.capacities[index]
-            .take()
-            .ok_or(ManagerError::Poisoned {
-                authority: "changed manager version capacity",
-            })?;
-        let transaction_guards =
-            self.transaction_guards
-                .as_ref()
-                .ok_or(ManagerError::Poisoned {
-                    authority: "clear manager reservations",
-                })?;
-        let version =
-            self.ordered[index].publish_prechecked(&transaction_guards[index], capacity)?;
-        if replacement_committed {
-            self.journal[index].recovery_version = Some(version);
-        }
-        let listener_guards = self
-            .listener_guards
-            .as_ref()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear listener publication guards",
-            })?;
-        let upstream_guards = self
-            .upstream_guards
-            .as_ref()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear upstream publication guards",
-            })?;
-        self.updates.push(PublishedUpdate::new(SocketHandles {
-            listener: Arc::clone(&listener_guards[index].metadata),
-            client_sock: listener_guards[index].sock.clone(),
-            upstream: Arc::clone(&upstream_guards[index].metadata),
-            upstream_sock: upstream_guards[index].sock.clone(),
-            version,
-        }));
-        Ok(())
-    }
-
-    fn publish_socket_topology(
-        &mut self,
-        _step: PublicationStep<'_, 3>,
-    ) -> Result<(), Self::Error> {
-        drop(self.upstream_guards.take());
-        drop(self.listener_guards.take());
-        for index in (0..self.replacement_publication.len()).rev() {
-            if let Some(publication_gate) = self.replacement_publication[index].take() {
-                publication_gate.commit_publication().map_err(|error| {
-                    ManagerError::io("publish replacement activation", io::Error::other(error))
-                })?;
-            }
-        }
-        for index in (0..self.topology.len()).rev() {
-            let reservation = self.topology[index].take();
-            if self.retired_topology[index].is_some() {
-                let retired =
-                    self.retired_topology[index]
-                        .take()
-                        .ok_or(ManagerError::Poisoned {
-                            authority: "retired listener topology publication",
-                        })?;
-                retired.commit().map_err(|error| {
-                    ManagerError::io("publish retired listener topology", io::Error::other(error))
-                })?;
-            } else {
-                reservation
-                    .ok_or(ManagerError::Poisoned {
-                        authority: "listener topology reservation publication",
-                    })?
-                    .commit()
-                    .map_err(|error| {
-                        ManagerError::io(
-                            "publish listener topology reservation",
-                            io::Error::other(error),
-                        )
-                    })?;
-            }
-        }
-        Ok(())
-    }
-
-    fn commit_manager_reservations(
-        &mut self,
-        _step: PublicationStep<'_, 4>,
-    ) -> Result<(), Self::Error> {
-        self.transaction_guards
-            .take()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear manager reservations",
-            })?
-            .commit_all()
-            .map_err(|cause| ManagerError::Reservation {
-                operation: "commit grouped manager clear",
-                cause,
-            })
-    }
-
-    fn publish_flow_visibility(
-        &mut self,
-        _step: PublicationStep<'_, 5>,
-    ) -> Result<(), Self::Error> {
-        self.visibility
-            .take()
-            .ok_or(ManagerError::Poisoned {
-                authority: "clear flow visibility reservation",
-            })?
-            .publish()
+impl ClientFlowClearPreflightV1 {
+    pub(crate) fn retire_unpublished(self) -> Result<(), ManagerError> {
+        BoundPreparedListenerReplacementRetirementV1::bind(self.prepared_replacements)
+            .terminalize()
             .map_err(|error| {
-                ManagerError::io("publish clear flow visibility", io::Error::other(error))
+                publish_process_fatal_static("prepared client-flow clear retirement failed");
+                ManagerError::io("retire prepared client-flow clear", error)
             })
     }
+}
 
-    fn finish(self, _step: PublicationStep<'_, 6>) {}
+fn group_publication_failure() -> ManagerError {
+    fail_group_publication()
+}
+
+fn fixed_prepare_error(kind: io::ErrorKind) -> io::Error {
+    io::Error::from(kind)
+}
+
+#[must_use]
+pub(super) struct SocketGroupClearV1<'borrow, 'manager, 'reservation, 'flow> {
+    pub(super) managers: &'manager mut [SocketManager],
+    pub(super) ordered: &'borrow [usize],
+    pub(super) metadata_changed: &'borrow [bool],
+    pub(super) capacities: &'borrow mut [Option<VersionCapacityGuard>],
+    pub(super) listener_clear: Option<BoundPreparedListenerClearV1<'reservation, 'flow>>,
+    pub(super) updates: &'borrow mut Vec<PublishedUpdate>,
+    pub(super) dropped_handshake: Option<Option<DroppedReplyIdHandshakeV1>>,
+    pub(super) next_changed_manager: usize,
+}
+
+/// Exact rollback owner for the still-recoverable acquisition prefix of a
+/// client-flow clear. It returns every socket reservation in reverse order and
+/// then restores the flow-topology owner to its enclosing transaction. Armed
+/// `Drop` is never used as a rollback engine.
+#[must_use = "recoverable clear acquisition must be terminalized explicitly"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+struct BoundClientFlowClearAcquisitionRollbackV1<'borrow, 'reservation, 'flow> {
+    visibility: ClientFlowTopologyTransactionV1<'reservation, 'flow>,
+    topology: &'borrow mut Vec<Option<TopologyReservationV1>>,
+    transitioned_states: &'borrow mut Vec<ClientListenState>,
+    prepared_replacements: &'borrow mut Vec<Option<PreparedListenerReplacementV1>>,
+}
+
+impl BoundClientFlowClearAcquisitionRollbackV1<'_, '_, '_> {
+    fn terminalize(self) -> Result<(), ManagerError> {
+        let mut socket_rollback_error = None;
+        while let Some(reservation) = self.topology.pop().flatten() {
+            if let Err(error) = reservation.rollback()
+                && socket_rollback_error.is_none()
+            {
+                socket_rollback_error = Some(error);
+            }
+        }
+        let prepared_retirement = BoundPreparedListenerReplacementRetirementV1::bind(
+            std::mem::take(self.prepared_replacements),
+        )
+        .terminalize();
+        for state in self.transitioned_states.drain(..).rev() {
+            state.terminal_release();
+        }
+        let flow_rollback = self.visibility.return_unapplied();
+        if let Some(error) = socket_rollback_error {
+            publish_process_fatal_static("client-flow clear socket acquisition rollback failed");
+            return Err(ManagerError::io(
+                "rollback shared listener clear topology",
+                io::Error::other(error),
+            ));
+        }
+        if let Err(error) = prepared_retirement {
+            publish_process_fatal_static("client-flow clear prepared replacement rollback failed");
+            return Err(ManagerError::io(
+                "retire shared listener clear preparation",
+                error,
+            ));
+        }
+        flow_rollback.map_err(|error| {
+            publish_process_fatal_static("client-flow clear topology acquisition rollback failed");
+            ManagerError::io(
+                "rollback shared client-flow topology",
+                io::Error::other(error),
+            )
+        })
+    }
+}
+
+#[must_use]
+pub(super) struct ClearedGroupPublicationOutputV1 {
+    pub(super) dropped_handshake: Option<DroppedReplyIdHandshakeV1>,
+    pub(super) retirement: ListenerClearRetirementV1,
+}
+
+impl ClearedGroupPublicationOutputV1 {
+    fn retire_control_plane(self) -> Result<Option<DroppedReplyIdHandshakeV1>, ManagerError> {
+        match self.retirement.retire_control_plane() {
+            Err(error) => Err(ManagerError::io(
+                "retire cleared receiver publication",
+                error,
+            )),
+            Ok(()) => Ok(self.dropped_handshake),
+        }
+    }
 }
 
 impl SocketManager {
-    pub(crate) fn prepare_client_flow_group<'a>(
-        managers: &[&'a Self],
+    pub(crate) fn prepare_client_flow_group<'workspace, 'manager>(
+        workspace: &'workspace mut super::ClientFlowWorkspaceV1,
+        managers: &'manager mut [Self],
+        manager_indices: impl ExactSizeIterator<Item = usize>,
         update: ClientFlowUpdate,
-    ) -> Result<PreparedClientFlowGroup<'a>, ManagerError> {
-        let count = managers.len();
-        let mut ordered = reserved_vec(count, "prepare shared client-flow managers")?;
-        ordered.extend_from_slice(managers);
-        ordered.sort_unstable_by_key(|manager| manager.socket_slot);
-        if ordered.is_empty() {
+    ) -> Result<PreparedClientFlowGroup<'workspace, 'manager>, ManagerError> {
+        let count = manager_indices.len();
+        if !workspace.can_prepare_client_flow_group(count) || count > managers.len() {
             return Err(ManagerError::io(
                 "prepare shared client flow",
-                io::Error::other("shared-flow transaction requires at least one socket manager"),
+                fixed_prepare_error(io::ErrorKind::InvalidInput),
             ));
         }
-        if ordered
-            .windows(2)
-            .any(|pair| pair[0].socket_slot == pair[1].socket_slot)
+        let mut prepared = PreparedClientFlowGroup::begin(workspace, managers, update);
+        for index in manager_indices {
+            if prepared.ordered.len() == count || index >= prepared.managers.len() {
+                return Err(ManagerError::io(
+                    "prepare shared client flow",
+                    fixed_prepare_error(io::ErrorKind::InvalidInput),
+                ));
+            }
+            prepared.ordered.push(index);
+        }
+        if prepared.ordered.len() != count {
+            return Err(ManagerError::io(
+                "prepare shared client flow",
+                fixed_prepare_error(io::ErrorKind::InvalidInput),
+            ));
+        }
         {
+            let managers = &*prepared.managers;
+            prepared
+                .workspace
+                .ordered
+                .sort_unstable_by_key(|index| managers[*index].socket_slot);
+        }
+        if prepared.ordered.is_empty() {
             return Err(ManagerError::io(
                 "prepare shared client flow",
-                io::Error::other("duplicate socket slot in shared-flow transaction"),
+                fixed_prepare_error(io::ErrorKind::InvalidInput),
             ));
         }
-        if !ordered
+        if prepared.ordered.windows(2).any(|pair| {
+            prepared.managers[pair[0]].socket_slot == prepared.managers[pair[1]].socket_slot
+        }) {
+            return Err(ManagerError::io(
+                "prepare shared client flow",
+                fixed_prepare_error(io::ErrorKind::InvalidInput),
+            ));
+        }
+        if !prepared
+            .ordered
             .iter()
-            .any(|manager| manager.socket_slot == update.admitting_listener_slot)
+            .any(|index| prepared.managers[*index].socket_slot == update.admitting_listener_slot)
         {
             return Err(ManagerError::io(
                 "prepare shared client flow",
-                io::Error::other("admitting listener slot is not a transaction participant"),
+                fixed_prepare_error(io::ErrorKind::InvalidInput),
             ));
         }
 
-        let mut versions = reserved_vec(count, "prepare shared client-flow versions")?;
-        versions.extend(ordered.iter().map(|manager| manager.version.current()));
-        let listener_guard_storage = reserved_vec(count, "prepare shared listener guard storage")?;
-        let mut listener_states = reserved_vec(count, "prepare shared listener states")?;
-        let listener_guards = crate::authority::AuthorityMutexGuardSet::collect_ordered_into(
-            listener_guard_storage,
-            ordered
-                .iter()
-                .map(|manager| lock_manager_authority(&manager.client_listen, "listener manager")),
-        )?;
-        listener_states.extend(listener_guards.iter().map(|state| (**state).clone()));
-        drop(listener_guards);
-
-        let upstream_guard_storage = reserved_vec(count, "prepare shared upstream guard storage")?;
-        let mut upstream_states = reserved_vec(count, "prepare shared upstream states")?;
-        let upstream_guards = crate::authority::AuthorityMutexGuardSet::collect_ordered_into(
-            upstream_guard_storage,
-            ordered
-                .iter()
-                .map(|manager| lock_manager_authority(&manager.upstream_state, "upstream manager")),
-        )?;
-        upstream_states.extend(upstream_guards.iter().map(|state| (**state).clone()));
-        drop(upstream_guards);
-
-        if ordered
+        for index in 0..prepared.ordered.len() {
+            let version = prepared.managers[prepared.ordered[index]].version.current();
+            prepared.versions.push(version);
+        }
+        if prepared
+            .ordered
             .iter()
-            .zip(&versions)
-            .any(|(manager, version)| manager.version.current() != *version)
+            .zip(&prepared.versions)
+            .any(|(index, version)| prepared.managers[*index].version.current() != *version)
         {
             return Err(ManagerError::io(
                 "prepare shared client flow",
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "socket manager changed while client-flow state was prepared",
-                ),
+                fixed_prepare_error(io::ErrorKind::WouldBlock),
             ));
         }
 
-        let mut listener_associations =
-            reserved_vec(count, "prepare shared listener associations")?;
-        listener_associations.extend(listener_states.iter().map(|state| state.sock.association()));
-        let mut published_listener_metadata =
-            reserved_vec(count, "prepare shared listener metadata")?;
-        for state in &listener_states {
-            let mut metadata = (*state.metadata).clone();
+        // These are audited refcount retains, not heap allocation.  They are
+        // intentionally staged only after the last fallible validation so an
+        // error path never needs Drop-based resource cleanup.
+        for position in 0..prepared.ordered.len() {
+            let index = prepared.ordered[position];
+            let listener = prepared.managers[index].client_listen.clone();
+            let upstream = prepared.managers[index].upstream_state.clone();
+            prepared.listener_states.push(listener);
+            prepared.upstream_states.push(upstream);
+        }
+
+        for index in 0..prepared.listener_states.len() {
+            let state = &prepared.listener_states[index];
+            let association = state.sock.association();
+            let mut metadata = state.metadata;
+            prepared.listener_associations.push(association);
             metadata.flow = Some(update.flow);
             metadata.listener_flow = update.listener_flow;
-            published_listener_metadata.push(Arc::new(metadata));
+            prepared.published_listener_metadata.push(metadata);
         }
 
-        let transaction_guard_storage =
-            reserved_vec(count, "prepare shared transaction guard storage")?;
-        let listener_guard_storage = reserved_vec(count, "prepare final listener guard storage")?;
-        let upstream_guard_storage = reserved_vec(count, "prepare final upstream guard storage")?;
-        let capacities = reserved_vec(count, "prepare shared version capacities")?;
-        let topology = reserved_vec(count, "prepare shared topology reservations")?;
-        let published = reserved_vec(count, "prepare shared publication output")?;
-        let mut transition_phases = reserved_vec(count, "prepare shared transition phases")?;
-        transition_phases.resize(count, ClientFlowSocketTransitionPhase::Reserved);
-        let mut journal = reserved_vec(count, "prepare shared transaction journal")?;
-        journal.extend(ordered.iter().map(|manager| TransactionJournalEntry {
-            socket_slot: manager.socket_slot,
-            leg: TransactionLeg::Listener,
-            transition_attempted: false,
-            transition_completed: false,
-            recovery: RecoveryOutcome::NotRequired,
-            forced_replacement: false,
-            recovery_version: None,
-        }));
+        prepared.applied_topology.resize_with(count, || None);
+        prepared
+            .transition_statuses
+            .resize(count, ClientFlowSocketTransitionPhase::Reserved);
+        for index in 0..prepared.ordered.len() {
+            let socket_slot = prepared.managers[prepared.ordered[index]].socket_slot;
+            prepared.journal.push(TransactionJournalEntry {
+                socket_slot,
+                leg: TransactionLeg::Listener,
+                transition_attempted: false,
+                transition_completed: false,
+                recovery: RecoveryOutcome::NotRequired,
+                forced_replacement: false,
+                recovery_version: None,
+            });
+        }
 
-        Ok(PreparedClientFlowGroup {
-            ordered,
-            update,
-            versions,
-            listener_states,
-            upstream_states,
-            listener_associations,
-            published_listener_metadata,
-            transaction_guard_storage,
-            listener_guard_storage,
-            upstream_guard_storage,
-            capacities,
-            transition_phases,
-            journal,
-            topology,
-            published,
-        })
+        Ok(prepared)
     }
 
-    pub(crate) fn reconcile_stale_send_association(
+    /// Control-plane form of stale-association reconciliation. The worker
+    /// supplies only the immutable evidence identity it actually used; it
+    /// cannot transport or clone a manager-owned socket handle.
+    pub(crate) fn reconcile_stale_send_association_control_plane(
         &self,
-        handles: &SocketHandles,
-        upstream: bool,
+        expected_evidence: pkthere_socket_policy::v1::SocketEvidenceKey,
+        c2u: bool,
         expected_epoch: u64,
     ) -> Result<bool, ManagerError> {
-        if handles.version != self.version.current() {
-            return Err(ManagerError::io(
-                "reconcile stale send association",
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "socket-manager version changed before association recovery",
-                ),
-            ));
-        }
         let current = self.capture_handles_without_flow_read()?;
-        let (provided, authoritative) = if upstream {
-            (&handles.upstream_sock, &current.upstream_sock)
+        let (evidence, socket) = if c2u {
+            (
+                current.route.upstream.evidence_key,
+                &current.io.upstream_sock,
+            )
         } else {
-            (&handles.client_sock, &current.client_sock)
+            (current.route.listener.evidence_key, &current.io.client_sock)
         };
-        if !provided.same_descriptor(authoritative) {
+        if evidence != expected_evidence {
             return Err(ManagerError::io(
                 "reconcile stale send association",
                 io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "socket descriptor changed before association recovery",
+                    "socket evidence changed before association recovery",
                 ),
             ));
         }
-        authoritative
-            .reconcile_destination_required(expected_epoch)
+        socket
+            .disconnect_expected_association(expected_epoch)
             .map_err(|error| ManagerError::io("reconcile stale send association", error))
     }
 
-    pub(crate) fn set_upstream_peer_ids_group_at_topology(
-        managers: &[&Self],
+    pub(crate) fn set_upstream_peer_ids_group_at_topology<'workspace>(
+        workspace: &'workspace mut super::ClientFlowWorkspaceV1,
+        managers: &mut [Self],
+        manager_indices: impl ExactSizeIterator<Item = usize>,
         observed_socket_slot: u32,
         observed_topology_epoch: u64,
         source_id: u16,
         reply_id: u16,
-    ) -> Result<Vec<PublishedUpdate>, ManagerError> {
-        let mut ordered = managers.to_vec();
-        ordered.sort_unstable_by_key(|manager| manager.socket_slot);
-        if ordered.is_empty() {
+    ) -> Result<super::PublishedUpstreamPeerIdsV1<'workspace>, ManagerError> {
+        let count = manager_indices.len();
+        workspace.clear_values();
+        if workspace.ordered.capacity() < count {
+            return Err(ManagerError::io(
+                "prepare shared upstream peer IDs",
+                io::Error::other("upstream peer-ID workspace has insufficient manager capacity"),
+            ));
+        }
+        workspace.ordered.extend(manager_indices);
+        workspace
+            .ordered
+            .sort_unstable_by_key(|index| managers[*index].socket_slot);
+        if workspace.ordered.is_empty() {
             return Err(ManagerError::io(
                 "clear shared client flow",
                 io::Error::other("shared-flow transaction requires at least one socket manager"),
             ));
         }
-        if ordered
+        if workspace
+            .ordered
             .windows(2)
-            .any(|pair| pair[0].socket_slot == pair[1].socket_slot)
+            .any(|pair| managers[pair[0]].socket_slot == managers[pair[1]].socket_slot)
         {
             return Err(ManagerError::io(
                 "set shared upstream peer IDs",
                 io::Error::other("duplicate socket slot in shared peer-ID transaction"),
             ));
         }
-        if !ordered
+        if !workspace
+            .ordered
             .iter()
-            .any(|manager| manager.socket_slot == observed_socket_slot)
+            .any(|index| managers[*index].socket_slot == observed_socket_slot)
         {
             return Err(ManagerError::io(
                 "set shared upstream peer IDs",
-                io::Error::other(format!(
-                    "observed upstream socket slot {observed_socket_slot} is not a transaction participant"
-                )),
+                io::Error::other("observed upstream socket slot is not a transaction participant"),
             ));
         }
 
-        let transaction_deadline =
-            Instant::now() + crate::net::sock_mgr::transaction_lock::MANAGER_RESERVATION_TIMEOUT;
-        let transactions = ManagerTransactionGuardSet::try_collect(
-            ordered
-                .iter()
-                .map(|manager| manager.lock_transaction_until(transaction_deadline)),
-        )?;
-        let upstream_sockets = ordered
-            .iter()
-            .map(|manager| {
-                lock_manager_authority(&manager.upstream_state, "upstream manager")
-                    .map(|state| state.sock.clone())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut topology = Vec::with_capacity(ordered.len());
-        for (manager, socket) in ordered.iter().zip(&upstream_sockets) {
-            let reservation = match socket.reserve_topology(AssociationOperation::PublishMetadata) {
-                Ok(reservation) => reservation,
-                Err(error) => {
-                    while topology.pop().is_some() {}
-                    return Err(ManagerError::io(
-                        "reserve upstream peer-ID publication topology",
-                        io::Error::other(error),
-                    ));
-                }
-            };
+        for index in &workspace.ordered {
+            let manager = &managers[*index];
             if manager.socket_slot == observed_socket_slot
-                && reservation.previous_epoch() != observed_topology_epoch
+                && manager.upstream_state.sock.topology_epoch() != observed_topology_epoch
             {
-                drop(reservation);
-                while topology.pop().is_some() {}
                 return Err(ManagerError::io(
                     "set upstream peer IDs at observed topology",
                     io::Error::new(
@@ -470,19 +488,10 @@ impl SocketManager {
                     ),
                 ));
             }
-            topology.push(reservation);
         }
-        let listeners = lock_manager_authorities(
-            ordered.iter().map(|manager| &manager.client_listen),
-            "listener manager",
-        )?;
-        let mut upstreams = lock_manager_authorities(
-            ordered.iter().map(|manager| &manager.upstream_state),
-            "upstream manager",
-        )?;
-        let changed = upstreams
-            .iter()
-            .map(|upstream| {
+        for index in &workspace.ordered {
+            let upstream = &managers[*index].upstream_state;
+            workspace.changed.push(
                 upstream.upstream_remote_filter.id() != reply_id
                     || upstream
                         .upstream_flow
@@ -491,24 +500,22 @@ impl SocketManager {
                     || upstream
                         .upstream_flow
                         .outbound
-                        .is_some_and(|outbound| outbound.dst.id() != reply_id)
-            })
-            .collect::<Vec<_>>();
-        let mut capacities = ordered
-            .iter()
-            .zip(&transactions)
-            .zip(&changed)
-            .map(|((manager, transaction), changed)| {
+                        .is_some_and(|outbound| outbound.dst.id() != reply_id),
+            );
+        }
+        for (index, changed) in workspace.ordered.iter().zip(&workspace.changed) {
+            workspace.capacities.push(
                 changed
-                    .then(|| manager.precheck_version_capacity(transaction))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                    .then(|| managers[*index].precheck_version_capacity())
+                    .transpose()?,
+            );
+        }
 
-        for (upstream, changed) in upstreams.iter_mut().zip(&changed) {
+        for (index, changed) in workspace.ordered.iter().zip(&workspace.changed) {
             if !changed {
                 continue;
             }
+            let upstream = &mut managers[*index].upstream_state;
             upstream.upstream_remote_filter = upstream.upstream_remote_filter.with_id(reply_id);
             if let Some(mut inbound) = upstream.upstream_flow.inbound {
                 inbound.src = inbound.src.with_id(source_id);
@@ -520,134 +527,205 @@ impl SocketManager {
             }
         }
 
-        let mut updates = Vec::with_capacity(ordered.len());
-        for index in 0..ordered.len() {
-            let version = if changed[index] {
-                let capacity = capacities
+        for index in 0..workspace.ordered.len() {
+            let version = if workspace.changed[index] {
+                let capacity = workspace
+                    .capacities
                     .get_mut(index)
                     .and_then(Option::take)
                     .ok_or_else(|| {
                         transaction_failure(
                             "publish upstream peer IDs",
-                            "changed manager lost its version capacity",
+                            ManagerFailureCode::VersionCapacityMissing,
                             Vec::new(),
                         )
                     })?;
-                ordered[index].publish_prechecked(&transactions[index], capacity)?
+                managers[workspace.ordered[index]].publish_prechecked(capacity)?
             } else {
-                ordered[index].version.current()
+                managers[workspace.ordered[index]].version.current()
             };
-            updates.push(PublishedUpdate::new(SocketHandles {
-                listener: Arc::clone(&listeners[index].metadata),
-                client_sock: listeners[index].sock.clone(),
-                upstream: Arc::clone(&upstreams[index].metadata),
-                upstream_sock: upstreams[index].sock.clone(),
+            let manager = &mut managers[workspace.ordered[index]];
+            let handles = WorkerSocketBundleV1::from_parts(
+                manager.client_listen.metadata,
+                manager.client_listen.sock.clone(),
+                manager.upstream_state.metadata,
+                manager.upstream_state.sock.clone(),
                 version,
-            }));
+            );
+            let (listener_receiver, upstream_receiver) =
+                manager.take_worker_receiver_publications();
+            workspace.published.push(PublishedUpdate::new(
+                handles,
+                listener_receiver,
+                upstream_receiver,
+            ));
         }
-        drop(upstreams);
-        drop(listeners);
-        for reservation in topology.into_iter().rev() {
-            reservation
-                .commit()
-                .map_err(|error| ManagerError::TransactionFailed {
-                    operation: "publish upstream peer IDs",
-                    cause: format!("could not reopen committed upstream topology: {error}"),
-                    journal: Vec::new(),
-                })?;
-        }
-        transactions
-            .commit_all()
-            .map_err(|cause| ManagerError::Reservation {
-                operation: "complete upstream peer-ID transaction",
-                cause,
-            })?;
-        Ok(updates)
+        Ok(PublishedUpstreamPeerIdsV1::new(workspace))
     }
 
-    pub(crate) fn clear_client_flow_group(
-        managers: &[&Self],
-        flow_transaction: &mut ClientFlowReservation<'_>,
-    ) -> Result<ClearedClientFlow, ManagerError> {
-        let mut ordered = managers.to_vec();
-        ordered.sort_unstable_by_key(|manager| manager.socket_slot);
+    pub(crate) fn preflight_client_flow_clear(
+        managers: &mut [Self],
+        manager_indices: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<ClientFlowClearPreflightV1, ManagerError> {
+        let mut ordered = manager_indices.collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|index| managers[*index].socket_slot);
         if ordered.is_empty() {
             return Err(ManagerError::io(
-                "establish shared client flow",
-                io::Error::other("shared-flow transaction requires at least one socket manager"),
+                "clear shared client flow",
+                io::Error::other("shared-flow clear requires at least one socket manager"),
             ));
         }
         if ordered
             .windows(2)
-            .any(|pair| pair[0].socket_slot == pair[1].socket_slot)
+            .any(|pair| managers[pair[0]].socket_slot == managers[pair[1]].socket_slot)
         {
             return Err(ManagerError::io(
                 "clear shared client flow",
                 io::Error::other("duplicate socket slot in shared-flow transaction"),
             ));
         }
-        let transaction_deadline =
-            Instant::now() + crate::net::sock_mgr::transaction_lock::MANAGER_RESERVATION_TIMEOUT;
-        let visibility = flow_transaction
-            .reserve_topology_until(transaction_deadline)
-            .map_err(|error| ManagerError::TransactionFailed {
-                operation: "clear shared client flow",
-                cause: format!("could not reserve flow-topology visibility: {error}"),
-                journal: Vec::new(),
-            })?;
-        let transaction_guards = ManagerTransactionGuardSet::try_collect(
+        for index in &ordered {
+            managers[*index].precheck_receiver_publication(ReceiverRole::Listener)?;
+        }
+        let workspace_capacity = Self::workspace_capacity_for_group(managers)?;
+        // Complete every fallible workspace reservation before creating a
+        // descriptor-bearing replacement. After this point, partial socket
+        // preparation has one explicit consuming retirement terminal.
+        let metadata_changed = reserved_vec(workspace_capacity, "prepare clear metadata flags")?;
+        let may_need_publication =
+            reserved_vec(workspace_capacity, "prepare clear publication flags")?;
+        let capacities = reserved_vec(workspace_capacity, "prepare clear versions")?;
+        let journal = reserved_vec(workspace_capacity, "prepare clear recovery journal")?;
+        let transitioned_states =
+            reserved_vec(workspace_capacity, "prepare clear listener states")?;
+        let was_connected = reserved_vec(workspace_capacity, "prepare clear associations")?;
+        let topology = reserved_vec(workspace_capacity, "prepare clear topology")?;
+        let mut applied_topology =
+            reserved_vec(workspace_capacity, "prepare applied clear topology")?;
+        let mut replacement_publication =
+            reserved_vec(workspace_capacity, "prepare clear replacement publication")?;
+        let mut retired_topology =
+            reserved_vec(workspace_capacity, "prepare clear retired topology")?;
+        let mut bound_topology = reserved_vec(workspace_capacity, "prepare bound clear topology")?;
+        let mut staged_receivers =
+            reserved_vec(workspace_capacity, "prepare clear receiver publication")?;
+        let receiver_retirements =
+            reserved_vec(workspace_capacity, "prepare clear receiver retirements")?;
+        let updates = reserved_vec(workspace_capacity, "prepare clear manager updates")?;
+        let prepared_replacements =
+            reserved_vec(workspace_capacity, "prepare clear replacement sockets")?;
+        // Capacity is not an initialized owner slot. Establish every indexed
+        // destination before the flow/socket gates close, including the applied
+        // lane needed by both successful disconnect and partial-failure finality.
+        applied_topology.resize_with(ordered.len(), || None);
+        replacement_publication.resize_with(ordered.len(), || None);
+        retired_topology.resize_with(ordered.len(), || None);
+        bound_topology.resize_with(ordered.len(), || None);
+        staged_receivers.resize_with(ordered.len(), || None);
+        let prepared_replacements = BoundPreparedListenerReplacementRetirementV1::prepare(
+            managers,
+            &ordered,
+            prepared_replacements,
+        )?;
+        Ok(ClientFlowClearPreflightV1 {
+            ordered,
+            metadata_changed,
+            may_need_publication,
+            capacities,
+            journal,
+            transitioned_states,
+            was_connected,
+            topology,
+            applied_topology,
+            replacement_publication,
+            retired_topology,
+            bound_topology,
+            prepared_replacements: prepared_replacements.into_prepared(),
+            staged_receivers,
+            receiver_retirements,
+            updates,
+        })
+    }
+
+    pub(crate) fn clear_client_flow_group_with_preflight(
+        managers: &mut [Self],
+        preflight: ClientFlowClearPreflightV1,
+        flow_transaction: &mut ClientFlowTransactionV1<'_>,
+        protocol_reset: SequencePairResetPublicationV1<'_>,
+    ) -> Result<ClearedClientFlow, ManagerError> {
+        let visibility = match flow_transaction.reserve_topology() {
+            Ok(visibility) => visibility,
+            Err(_) => {
+                preflight.retire_unpublished()?;
+                return Err(ManagerError::TransactionFailed {
+                    operation: "clear shared client flow",
+                    cause: ManagerFailureMessage::new(ManagerFailureCode::FlowTopologyReservation),
+                    journal: Vec::new(),
+                });
+            }
+        };
+        let ClientFlowClearPreflightV1 {
+            ordered,
+            mut metadata_changed,
+            mut may_need_publication,
+            mut capacities,
+            mut journal,
+            mut transitioned_states,
+            mut was_connected,
+            mut topology,
+            applied_topology,
+            replacement_publication,
+            retired_topology,
+            bound_topology,
+            mut prepared_replacements,
+            staged_receivers,
+            receiver_retirements,
+            updates,
+        } = preflight;
+        for index in &ordered {
+            let state = &managers[*index].client_listen;
+            let changed = state.flow.is_some() || state.listener_flow != SocketLegFlow::empty();
+            metadata_changed.push(changed);
+            may_need_publication.push(changed || state.sock.is_connected());
+        }
+        for (index, changed) in ordered.iter().zip(&may_need_publication) {
+            let capacity = match changed
+                .then(|| managers[*index].precheck_version_capacity())
+                .transpose()
+            {
+                Ok(capacity) => capacity,
+                Err(error) => {
+                    BoundClientFlowClearAcquisitionRollbackV1 {
+                        visibility,
+                        topology: &mut topology,
+                        transitioned_states: &mut transitioned_states,
+                        prepared_replacements: &mut prepared_replacements,
+                    }
+                    .terminalize()?;
+                    return Err(error);
+                }
+            };
+            capacities.push(capacity);
+        }
+        journal.extend(ordered.iter().map(|index| TransactionJournalEntry {
+            socket_slot: managers[*index].socket_slot,
+            leg: TransactionLeg::Listener,
+            transition_attempted: false,
+            transition_completed: false,
+            recovery: RecoveryOutcome::NotRequired,
+            forced_replacement: false,
+            recovery_version: None,
+        }));
+        transitioned_states.extend(
             ordered
                 .iter()
-                .map(|manager| manager.lock_transaction_until(transaction_deadline)),
-        )?;
-        let listener_guards = lock_manager_authorities(
-            ordered.iter().map(|manager| &manager.client_listen),
-            "listener manager",
-        )?;
-        let metadata_changed = listener_guards
-            .iter()
-            .map(|state| state.flow.is_some() || state.listener_flow != SocketLegFlow::empty())
-            .collect::<Vec<_>>();
-        let may_need_publication = listener_guards
-            .iter()
-            .zip(&metadata_changed)
-            .map(|(state, metadata_changed)| *metadata_changed || state.sock.is_connected())
-            .collect::<Vec<_>>();
-        let mut capacities = ordered
-            .iter()
-            .zip(&transaction_guards)
-            .zip(&may_need_publication)
-            .map(|((manager, transaction), changed)| {
-                changed
-                    .then(|| manager.precheck_version_capacity(transaction))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for manager in &ordered {
-            manager.precheck_receiver_publication(ReceiverRole::Listener)?;
-        }
-        let mut journal = ordered
-            .iter()
-            .map(|manager| TransactionJournalEntry {
-                socket_slot: manager.socket_slot,
-                leg: TransactionLeg::Listener,
-                transition_attempted: false,
-                transition_completed: false,
-                recovery: RecoveryOutcome::NotRequired,
-                forced_replacement: false,
-                recovery_version: None,
-            })
-            .collect::<Vec<_>>();
-        let mut transitioned_states = listener_guards
-            .iter()
-            .map(|state| (**state).clone())
-            .collect::<Vec<_>>();
-        let was_connected = transitioned_states
-            .iter()
-            .map(|state| state.sock.is_connected())
-            .collect::<Vec<_>>();
-        drop(listener_guards);
-        let mut topology = Vec::with_capacity(transitioned_states.len());
+                .map(|index| managers[*index].client_listen.clone()),
+        );
+        was_connected.extend(
+            transitioned_states
+                .iter()
+                .map(|state| state.sock.is_connected()),
+        );
         for (state, connected) in transitioned_states.iter().zip(&was_connected) {
             let operation = if *connected {
                 AssociationOperation::Disconnect
@@ -657,7 +735,13 @@ impl SocketManager {
             match state.sock.reserve_topology(operation) {
                 Ok(reservation) => topology.push(Some(reservation)),
                 Err(error) => {
-                    while topology.pop().is_some() {}
+                    BoundClientFlowClearAcquisitionRollbackV1 {
+                        visibility,
+                        topology: &mut topology,
+                        transitioned_states: &mut transitioned_states,
+                        prepared_replacements: &mut prepared_replacements,
+                    }
+                    .terminalize()?;
                     return Err(ManagerError::io(
                         "reserve shared listener clear topology",
                         io::Error::other(error),
@@ -666,279 +750,72 @@ impl SocketManager {
             }
         }
 
-        let mut replacement_publication = std::iter::repeat_with(|| None)
-            .take(ordered.len())
-            .collect::<Vec<Option<TopologyReservation>>>();
-        let mut retired_topology = std::iter::repeat_with(|| None)
-            .take(ordered.len())
-            .collect::<Vec<Option<RetiredTopologyReservation>>>();
-        apply_listener_clear_strategies(
-            &ordered,
-            &mut transitioned_states,
-            &was_connected,
-            &mut topology,
-            &mut retired_topology,
-            &mut journal,
-            &mut replacement_publication,
-        )?;
-        let receiver_changed = retired_topology.iter().any(Option::is_some);
-        let mut staged_receivers = transitioned_states
-            .iter()
-            .zip(&retired_topology)
-            .map(|(state, retired)| {
-                retired
-                    .is_some()
-                    .then(|| crate::net::managed_socket::ManagedReceiver::new(&state.sock))
-            })
-            .collect::<Vec<_>>();
-        let (mut updates, changed_manager_count, required_components) =
-            prepare_clear_publication(&may_need_publication, receiver_changed)?;
-
-        let manager_prepared = match visibility
-            .socket_transitions_applied()
-            .and_then(crate::flow_state::ClientFlowSocketTransitionsApplied::manager_state_prepared)
-        {
-            Ok(prepared) => prepared,
+        let listener_clear = ListenerClearTransactionV1::new(ListenerClearWorkspaceV1 {
+            states: transitioned_states,
+            was_connected,
+            topology,
+            applied_topology,
+            retired_topology,
+            bound_topology,
+            journal,
+            replacements: replacement_publication,
+            prepared_replacements,
+            receiver_retirements,
+        })
+        .execute(managers, &ordered, staged_receivers);
+        let listener_clear = match listener_clear {
+            Ok(listener_clear) => listener_clear,
             Err(error) => {
-                return Err(ManagerError::TransactionFailed {
-                    operation: "clear shared client flow",
-                    cause: format!("could not stage flow-topology transaction: {error}"),
-                    journal,
-                });
+                visibility.return_unapplied().map_err(|rollback| {
+                    publish_process_fatal_static(
+                        "client-flow clear flow acquisition rollback failed",
+                    );
+                    ManagerError::io(
+                        "rollback shared client-flow topology",
+                        io::Error::other(rollback),
+                    )
+                })?;
+                return Err(error);
             }
         };
-        let (visibility, dropped_handshake) =
-            manager_prepared.commit_session_with(ClientFlowReservation::reset)?;
-        let publication = production_group_publication(changed_manager_count, required_components)
-            .map_err(|error| group_publication_failure("initialization", error))?;
+        let changed_manager_count = may_need_publication
+            .iter()
+            .filter(|changed| **changed)
+            .count();
+        let mut updates = updates;
+        if updates.capacity() < changed_manager_count {
+            return Err(ManagerError::transaction_failed(
+                "prepare shared client-flow clear publication",
+                ManagerFailureCode::VersionCapacityMissing,
+                Vec::new(),
+            ));
+        }
 
-        let listener_guards = lock_manager_authorities(
-            ordered.iter().map(|manager| &manager.client_listen),
-            "listener manager",
-        )
-        .map_err(|error| group_publication_failure("listener lock reacquisition", error))?;
-        let upstream_guards = lock_manager_authorities(
-            ordered.iter().map(|manager| &manager.upstream_state),
-            "upstream manager",
-        )
-        .map_err(|error| group_publication_failure("upstream lock reacquisition", error))?;
-        publication
-            .publish_committed(ClearGroupPublication {
-                ordered: &ordered,
-                transitioned_states: &transitioned_states,
-                metadata_changed: &metadata_changed,
-                listener_guards: Some(listener_guards),
-                upstream_guards: Some(upstream_guards),
-                capacities: &mut capacities,
-                transaction_guards: Some(transaction_guards),
-                topology: &mut topology,
-                retired_topology: &mut retired_topology,
-                replacement_publication: &mut replacement_publication,
-                staged_receivers: &mut staged_receivers,
-                journal: &mut journal,
-                updates: &mut updates,
-                visibility: Some(visibility),
-                next_changed_manager: 0,
-            })
-            .map_err(|error| group_publication_failure("committed publication", error))?;
+        let listener_clear = listener_clear.bind_flow_visibility(visibility)?;
+        protocol_reset
+            .bind_transition(listener_clear.drained_flow_transaction())
+            .execute()
+            .map_err(|error| {
+                publish_process_fatal(format_args!(
+                    "clear protocol reset failed after socket transition: {error}"
+                ));
+                ManagerError::io("reset clear protocol resources", error)
+            })?;
+        let publication_output = publish_cleared_group(SocketGroupClearV1 {
+            managers,
+            ordered: &ordered,
+            metadata_changed: &metadata_changed,
+            capacities: &mut capacities,
+            listener_clear: Some(listener_clear),
+            updates: &mut updates,
+            dropped_handshake: None,
+            next_changed_manager: 0,
+        })
+        .map_err(|_| group_publication_failure())?;
+        let dropped_handshake = publication_output.retire_control_plane()?;
         Ok(ClearedClientFlow {
             updates,
             dropped_handshake,
         })
-    }
-
-    pub(crate) fn begin_client_flow_group_transition<'manager, 'reservation, 'flow>(
-        mut prepared: PreparedClientFlowGroup<'manager>,
-        flow_transaction: &'reservation mut ClientFlowReservation<'flow>,
-    ) -> Result<PreparedClientFlowTransition<'manager, 'reservation, 'flow>, ManagerError> {
-        if flow_transaction.is_locked()? {
-            return Err(ManagerError::io(
-                "establish shared client flow",
-                io::Error::other("client flow is already locked"),
-            ));
-        }
-
-        let ordered = &prepared.ordered;
-        let update = prepared.update;
-        let unexpected_association_cause = "listener is not unconnected before shared-flow lock";
-        let transaction_deadline =
-            Instant::now() + crate::net::sock_mgr::transaction_lock::MANAGER_RESERVATION_TIMEOUT;
-        let visibility = flow_transaction
-            .reserve_topology_until(transaction_deadline)
-            .map_err(|error| ManagerError::TransactionFailed {
-                operation: "establish shared client flow",
-                cause: format!("could not reserve flow-topology visibility: {error}"),
-                journal: Vec::new(),
-            })?;
-
-        let transaction_guards = ManagerTransactionGuardSet::try_collect_into(
-            std::mem::take(&mut prepared.transaction_guard_storage),
-            ordered
-                .iter()
-                .map(|manager| manager.lock_transaction_until(transaction_deadline)),
-        )?;
-        if ordered
-            .iter()
-            .zip(&prepared.versions)
-            .any(|(manager, version)| manager.version.current() != *version)
-        {
-            return Err(ManagerError::io(
-                "establish shared client flow",
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "socket manager changed before client-flow transaction reservation",
-                ),
-            ));
-        }
-        let listener_lifecycle = prepared.listener_states[0].policy.listener_lifecycle;
-        if prepared
-            .listener_states
-            .iter()
-            .any(|state| state.policy.listener_lifecycle != listener_lifecycle)
-        {
-            return Err(ManagerError::io(
-                "establish shared client flow",
-                io::Error::other(
-                    "shared-flow transaction participants resolved different listener lifecycles",
-                ),
-            ));
-        }
-        if prepared
-            .listener_states
-            .iter()
-            .zip(&prepared.listener_associations)
-            .any(|(state, association)| state.sock.association() != *association)
-        {
-            return Err(ManagerError::io(
-                "establish shared client flow",
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "listener association changed before client-flow transaction reservation",
-                ),
-            ));
-        }
-        // Policy selects the fast path; this transaction selects its stable owner.
-        let connected_owner_slot = listener_lifecycle
-            .is_some_and(ListenerLockLifecycle::connects_after_lock)
-            .then_some(ordered[0].socket_slot);
-        for (manager, transaction) in ordered.iter().zip(&transaction_guards) {
-            prepared
-                .capacities
-                .push(Some(manager.precheck_version_capacity(transaction)?));
-        }
-        for manager in ordered {
-            manager.precheck_receiver_publication(ReceiverRole::Listener)?;
-        }
-        for state in &prepared.listener_states {
-            match state.sock.reserve_topology(AssociationOperation::Connect) {
-                Ok(reservation) => prepared.topology.push(Some(reservation)),
-                Err(error) => {
-                    while prepared.topology.pop().is_some() {}
-                    return Err(ManagerError::io(
-                        "reserve shared listener topology",
-                        io::Error::other(error),
-                    ));
-                }
-            }
-        }
-
-        let mut failure = None;
-        for (index, manager) in ordered.iter().enumerate() {
-            let socket_slot = manager.socket_slot;
-            let should_connect = connected_owner_slot == Some(socket_slot);
-            if !matches!(
-                prepared.listener_associations[index],
-                crate::net::managed_socket::AssociationState::Unconnected { .. }
-            ) {
-                failure = Some((index, unexpected_association_cause.to_string()));
-                break;
-            }
-            if should_connect {
-                prepared.transition_phases[index] = ClientFlowSocketTransitionPhase::Attempted;
-                prepared.journal[index].transition_attempted = true;
-                let Some(topology) = prepared.topology.get_mut(index).and_then(Option::as_mut)
-                else {
-                    return Err(transaction_failure(
-                        "establish shared client flow",
-                        "listener topology reservation disappeared before connect",
-                        std::mem::take(&mut prepared.journal),
-                    ));
-                };
-                match topology.connect_unconnected(update.client) {
-                    Ok(()) => {
-                        prepared.transition_phases[index] =
-                            ClientFlowSocketTransitionPhase::Completed;
-                        prepared.journal[index].transition_completed = true;
-                    }
-                    Err(error) => {
-                        failure = Some((index, error.to_string()));
-                        break;
-                    }
-                }
-            }
-        }
-
-        if let Some((failed_index, cause)) = failure.take() {
-            return match recover_failed_client_flow_establishment(
-                ordered,
-                &transaction_guards,
-                &prepared.listener_states,
-                &mut prepared.topology,
-                &mut prepared.capacities,
-                &prepared.transition_phases,
-                &mut prepared.journal,
-                failed_index,
-                cause,
-            ) {
-                Err(error) => Err(error),
-                Ok(_) => {
-                    crate::runtime_support::publish_process_fatal(format_args!(
-                        "failed client-flow establishment unexpectedly returned usable state"
-                    ));
-                    Err(ManagerError::Poisoned {
-                        authority: "client-flow establishment recovery",
-                    })
-                }
-            };
-        }
-
-        Ok(PreparedClientFlowTransition {
-            prepared,
-            visibility,
-            transaction_guards,
-        })
-    }
-
-    #[inline]
-    pub(super) fn upstream_socket_local_id_request(
-        proto: SupportedProtocol,
-        source_id_request: IcmpReplyIdRequest,
-        reply_id_request: IcmpReplyIdRequest,
-    ) -> u16 {
-        match proto {
-            SupportedProtocol::UDP => source_id_request.requested_socket_id(),
-            SupportedProtocol::ICMP => reply_id_request.requested_socket_id(),
-        }
-    }
-
-    pub(super) fn normalized_upstream_local_after_getsockname(
-        &self,
-        requested_local_id: u16,
-        remote: LogicalEndpoint,
-        actual_local_addr: SocketAddr,
-        policy: ResolvedSocketPolicy,
-    ) -> LogicalEndpoint {
-        let id = if let Some(icmp_policy) = policy.icmp {
-            choose_upstream_icmp_ids(
-                requested_local_id,
-                remote.id(),
-                actual_local_addr.port(),
-                icmp_policy,
-            )
-            .local_id
-        } else {
-            actual_local_addr.port()
-        };
-        LogicalEndpoint::from_socket_addr_with_id(actual_local_addr, id)
     }
 }

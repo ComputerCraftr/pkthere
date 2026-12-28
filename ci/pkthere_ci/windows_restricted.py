@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import math
 import os
 import subprocess
@@ -13,7 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
-from .command_runner import CommandResult, CommandTimeoutError
+from ci.pkthere_ci.command_runner import CommandResult, CommandTimeoutError
 
 CREATE_NEW_PROCESS_GROUP = 0x0000_0200
 CREATE_UNICODE_ENVIRONMENT = 0x0000_0400
@@ -322,12 +323,10 @@ def _inheritable_standard_handles(
     stdout_file: BinaryIO,
     stderr_file: BinaryIO,
 ) -> tuple[wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE]:
-    import msvcrt
-
     files = (stdin_file, stdout_file, stderr_file)
     for file in files:
         os.set_inheritable(file.fileno(), True)
-    windows_msvcrt = cast(Any, msvcrt)
+    windows_msvcrt = cast(Any, importlib.import_module("msvcrt"))
     get_osfhandle = windows_msvcrt.get_osfhandle
     return (
         wintypes.HANDLE(get_osfhandle(stdin_file.fileno())),

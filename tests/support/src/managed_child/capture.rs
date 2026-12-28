@@ -41,7 +41,7 @@ pub struct OutputCursor {
 impl OutputCursor {
     pub fn take_lines(&mut self, snapshot: &CapturedOutput) -> Vec<String> {
         self.ingest(snapshot);
-        self.complete_lines.drain(..).collect()
+        std::mem::take(&mut self.complete_lines).into()
     }
 
     pub(super) fn next_line(&mut self, snapshot: &CapturedOutput) -> Option<String> {
@@ -73,6 +73,34 @@ impl OutputCursor {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{CapturedOutput, OutputCursor};
+
+    #[test]
+    fn readiness_match_keeps_following_buffered_startup_lines() {
+        let snapshot = CapturedOutput {
+            stdout: concat!(
+                "[INFO] runtime-trace {\"event\":\"runtime-serving\"}\n",
+                "[INFO] Listening on UDP:127.0.0.1:40000, forwarding\n",
+                "[INFO] Workers: 2\n"
+            )
+            .as_bytes()
+            .to_vec(),
+            stdout_closed: true,
+            ..CapturedOutput::default()
+        };
+        let mut cursor = OutputCursor::default();
+
+        let readiness = cursor.next_line(&snapshot).expect("readiness line");
+        assert!(readiness.contains("runtime-serving"));
+        let listening = cursor.next_line(&snapshot).expect("listening line");
+        assert!(listening.contains("Listening on UDP:127.0.0.1:40000"));
+        let following = cursor.next_line(&snapshot).expect("following line");
+        assert!(following.contains("Workers: 2"));
+    }
+}
+
 #[derive(Default)]
 struct StreamCapture {
     bytes: Vec<u8>,
@@ -85,6 +113,8 @@ struct CaptureState {
     stderr: StreamCapture,
     errors: Vec<String>,
     generation: u64,
+    stderr_pause_requested: bool,
+    stderr_paused: bool,
 }
 
 #[derive(Clone, Default)]
@@ -98,7 +128,88 @@ pub(super) enum StreamKind {
     Stderr,
 }
 
+#[must_use]
+pub struct StderrCapturePauseGuard {
+    capture: CaptureBuffer,
+    active: bool,
+}
+
+impl Drop for StderrCapturePauseGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.capture.resume_stderr();
+            self.active = false;
+        }
+    }
+}
+
 impl CaptureBuffer {
+    pub(super) fn pause_stderr(&self, deadline: Instant) -> io::Result<StderrCapturePauseGuard> {
+        let (lock, changed) = &*self.inner;
+        let mut state = lock.lock().expect("managed child capture lock");
+        state.stderr_pause_requested = true;
+        changed.notify_all();
+        while !state.stderr_paused {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                state.stderr_pause_requested = false;
+                changed.notify_all();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "stderr capture thread did not acknowledge suspension",
+                ));
+            }
+            let (next, timeout) = changed
+                .wait_timeout(state, remaining)
+                .expect("wait for stderr capture suspension");
+            state = next;
+            if timeout.timed_out() && !state.stderr_paused {
+                state.stderr_pause_requested = false;
+                changed.notify_all();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "stderr capture thread did not acknowledge suspension",
+                ));
+            }
+        }
+        Ok(StderrCapturePauseGuard {
+            capture: self.clone(),
+            active: true,
+        })
+    }
+
+    fn resume_stderr(&self) {
+        let (lock, changed) = &*self.inner;
+        let mut state = lock.lock().expect("managed child capture lock");
+        state.stderr_pause_requested = false;
+        changed.notify_all();
+        while state.stderr_paused {
+            state = changed
+                .wait(state)
+                .expect("wait for stderr capture resumption");
+        }
+    }
+
+    fn wait_for_read_permission(&self, stream: StreamKind) {
+        if !matches!(stream, StreamKind::Stderr) {
+            return;
+        }
+        let (lock, changed) = &*self.inner;
+        let mut state = lock.lock().expect("managed child capture lock");
+        if !state.stderr_pause_requested {
+            return;
+        }
+        state.stderr_paused = true;
+        changed.notify_all();
+        while state.stderr_pause_requested {
+            state = changed
+                .wait(state)
+                .expect("wait for stderr capture permission");
+        }
+        state.stderr_paused = false;
+        changed.notify_all();
+    }
+
     fn push(&self, stream: StreamKind, bytes: &[u8]) {
         let (lock, changed) = &*self.inner;
         let mut state = lock.lock().expect("managed child capture lock");
@@ -179,6 +290,7 @@ pub(super) fn spawn_capture<R: Read + Send + 'static>(
         .spawn(move || {
             let mut chunk = [0u8; 8192];
             loop {
+                capture.wait_for_read_permission(stream);
                 match reader.read(&mut chunk) {
                     Ok(0) => {
                         capture.close(stream, None);

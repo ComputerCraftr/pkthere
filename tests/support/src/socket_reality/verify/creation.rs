@@ -1,12 +1,10 @@
-use super::implementation::error;
-use super::model::VerificationError;
-use crate::socket_reality::case::{
-    ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation, RealitySocketPath,
-};
-use pkthere_socket_policy::{
+use crate::socket_reality::case::{RealityCase, SocketCreationPath};
+use crate::socket_reality::verify::implementation::error;
+use crate::socket_reality::verify::model::VerificationError;
+use pkthere_socket_policy::v1::{
     IpHeaderMode, Ipv4HeaderAction, ReceiveCaptureScope, ResolvedSocketPolicy, SocketCaptureAction,
-    SocketCreationPlan, SocketRole, listener_socket_creation_policy, listener_socket_setup_policy,
-    listener_worker_socket_policy, socket_post_bind_policy, upstream_socket_creation_policy,
+    SocketCreationPlan, SocketRole, listener_socket_setup_policy, listener_worker_socket_policy,
+    socket_post_bind_policy,
 };
 use socket2::Domain;
 
@@ -44,7 +42,7 @@ pub(super) fn verify_creation_policy(
         ));
     }
     if capture_enabled
-        && (requested.socket_path != RealitySocketPath::WindowsProtocolZeroCapture
+        && (requested.socket_path != SocketCreationPath::WindowsProtocolZeroCapture
             || requested.domain != Domain::IPV4)
     {
         return Err(error(
@@ -71,22 +69,5 @@ pub(super) fn verify_creation_policy(
 }
 
 pub(super) fn production_creation_policy(case: RealityCase) -> SocketCreationPlan {
-    if case.policy_role == SocketRole::Listener {
-        return listener_socket_creation_policy(case.protocol, case.domain);
-    }
-
-    let (remote_id, local_id) = match case.operation {
-        RealityOperation::IcmpDgramFixedId | RealityOperation::IcmpDgramSharedId => {
-            (ICMP_DGRAM_FIXED_ID, ICMP_DGRAM_FIXED_ID)
-        }
-        RealityOperation::RawReceiveEvidence
-        | RealityOperation::RawFourIdForwarding
-        | RealityOperation::SocketDisconnect
-            if case.socket_type == socket2::Type::RAW =>
-        {
-            (0x6111, 0x5222)
-        }
-        _ => (0, 0),
-    };
-    upstream_socket_creation_policy(case.protocol, case.domain, remote_id, local_id, false)
+    case.production_creation_plan()
 }

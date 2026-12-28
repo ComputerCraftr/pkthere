@@ -3,18 +3,35 @@
 mod capture;
 
 use capture::{CaptureBuffer, OutputStream, StreamKind, spawn_capture};
-pub use capture::{CapturedOutput, OutputCursor};
+pub use capture::{CapturedOutput, OutputCursor, StderrCapturePauseGuard};
 
+#[cfg(not(unix))]
+use crate::runtime_io::acknowledge_unavailable_target_input;
 use crate::timing::{
     CAPTURE_DRAIN_WAIT, CHILD_FORCED_REAP_WAIT, CHILD_TERMINATION_GRACE, TEST_POLL_INTERVAL,
 };
-
 use std::fmt;
 use std::io;
+#[cfg(windows)]
+use std::mem::{size_of, zeroed};
+#[cfg(unix)]
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::{Child, Command, ExitStatus, Stdio};
+#[cfg(windows)]
+use std::ptr::null;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::HANDLE;
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessExit {
@@ -26,9 +43,6 @@ pub struct ProcessExit {
 
 impl ProcessExit {
     fn from_status(status: ExitStatus) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-
         Self {
             success: status.success(),
             code: status.code(),
@@ -69,21 +83,21 @@ pub enum ChildHarnessError {
     },
     DeadlineExpired {
         context: String,
-        output: CapturedOutput,
+        output: Box<CapturedOutput>,
     },
     UnexpectedExit {
         context: String,
         exit: ProcessExit,
-        output: CapturedOutput,
+        output: Box<CapturedOutput>,
     },
     TerminationFailed {
         context: String,
         detail: String,
-        output: CapturedOutput,
+        output: Box<CapturedOutput>,
     },
     CaptureIncomplete {
         context: String,
-        output: CapturedOutput,
+        output: Box<CapturedOutput>,
     },
 }
 
@@ -140,6 +154,38 @@ pub struct ChildIdentity {
     pub context: String,
 }
 
+/// Physical ownership for descendants intentionally detached by the child-process fixture.
+///
+/// Keeping this exceptional lifecycle here prevents fixture binaries from gaining direct
+/// `std::process::Child` access.
+#[must_use]
+pub struct DetachedFixtureChildV1 {
+    child: Child,
+}
+
+impl DetachedFixtureChildV1 {
+    pub fn spawn_current(mode: &str) -> io::Result<Self> {
+        let executable = std::env::current_exe()?;
+        let child = Command::new(executable).arg(mode).spawn()?;
+        Ok(Self { child })
+    }
+
+    #[cfg(unix)]
+    pub fn spawn_current_in_new_process_group(mode: &str) -> io::Result<Self> {
+        let executable = std::env::current_exe()?;
+        let mut command = Command::new(executable);
+        command.arg(mode).process_group(0);
+        Ok(Self {
+            child: command.spawn()?,
+        })
+    }
+
+    #[must_use]
+    pub fn detach(self) -> u32 {
+        self.child.id()
+    }
+}
+
 impl ChildIdentity {
     pub fn new(context: impl Into<String>) -> Self {
         Self {
@@ -167,6 +213,7 @@ impl Default for ChildLimits {
     }
 }
 
+#[must_use]
 pub struct ManagedChild {
     child: Option<Child>,
     identity: ChildIdentity,
@@ -179,8 +226,19 @@ pub struct ManagedChild {
 
 // The error deliberately owns complete diagnostic output so a failed lifecycle
 // operation remains self-contained after the process owner is consumed.
-#[allow(clippy::result_large_err)]
 impl ManagedChild {
+    /// Send one actual Unix signal to this owned child, without cleanup escalation.
+    #[cfg(unix)]
+    pub fn send_unix_signal(&self, signal: i32) -> io::Result<()> {
+        let child = self
+            .child
+            .as_ref()
+            .ok_or_else(|| io::Error::other("cannot signal a reaped child"))?;
+        let pid = i32::try_from(child.id()).map_err(|_| io::Error::other("child PID overflow"))?;
+        let signal = nix::sys::signal::Signal::try_from(signal).map_err(io::Error::from)?;
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal).map_err(io::Error::from)
+    }
+
     pub fn spawn(
         command: &mut Command,
         identity: ChildIdentity,
@@ -304,6 +362,10 @@ impl ManagedChild {
         self.capture.generation()
     }
 
+    pub fn pause_stderr_capture(&self, deadline: Instant) -> io::Result<StderrCapturePauseGuard> {
+        self.capture.pause_stderr(deadline)
+    }
+
     pub fn try_status(&mut self) -> Result<Option<ProcessExit>, ChildHarnessError> {
         if let Some(exit) = &self.exit {
             return Ok(Some(exit.clone()));
@@ -345,7 +407,7 @@ impl ManagedChild {
             if !snapshot.capture_errors.is_empty() {
                 return Err(ChildHarnessError::CaptureIncomplete {
                     context: format!("{} while waiting for {event}", self.identity.context),
-                    output: snapshot,
+                    output: Box::new(snapshot),
                 });
             }
             if observed_exit.is_none()
@@ -360,14 +422,14 @@ impl ManagedChild {
                     return Err(ChildHarnessError::UnexpectedExit {
                         context: format!("{} while waiting for {event}", self.identity.context),
                         exit: exit.clone(),
-                        output: self.capture.snapshot(),
+                        output: Box::new(self.capture.snapshot()),
                     });
                 }
             }
             if Instant::now() >= deadline {
                 return Err(ChildHarnessError::DeadlineExpired {
                     context: format!("{}: {event}", self.identity.context),
-                    output: self.capture.snapshot(),
+                    output: Box::new(self.capture.snapshot()),
                 });
             }
             let generation = self.capture.generation();
@@ -403,20 +465,20 @@ impl ManagedChild {
             if !snapshot.capture_errors.is_empty() {
                 return Err(ChildHarnessError::CaptureIncomplete {
                     context: format!("{} while waiting for {event}", self.identity.context),
-                    output: snapshot,
+                    output: Box::new(snapshot),
                 });
             }
             if let Some(exit) = self.try_status()? {
                 return Err(ChildHarnessError::UnexpectedExit {
                     context: format!("{} while waiting for {event}", self.identity.context),
                     exit,
-                    output: self.capture.snapshot(),
+                    output: Box::new(self.capture.snapshot()),
                 });
             }
             if Instant::now() >= deadline {
                 return Err(ChildHarnessError::DeadlineExpired {
                     context: format!("{}: {event}", self.identity.context),
-                    output: self.capture.snapshot(),
+                    output: Box::new(self.capture.snapshot()),
                 });
             }
             self.capture
@@ -434,7 +496,7 @@ impl ManagedChild {
             if !snapshot.capture_errors.is_empty() {
                 return Err(ChildHarnessError::CaptureIncomplete {
                     context: format!("{} while waiting for output", self.identity.context),
-                    output: snapshot,
+                    output: Box::new(snapshot),
                 });
             }
             let current = self.capture.generation();
@@ -445,13 +507,13 @@ impl ManagedChild {
                 return Err(ChildHarnessError::UnexpectedExit {
                     context: format!("{} while waiting for output", self.identity.context),
                     exit,
-                    output: self.capture.snapshot(),
+                    output: Box::new(self.capture.snapshot()),
                 });
             }
             if Instant::now() >= deadline {
                 return Err(ChildHarnessError::DeadlineExpired {
                     context: format!("{} output change", self.identity.context),
-                    output: self.capture.snapshot(),
+                    output: Box::new(self.capture.snapshot()),
                 });
             }
             self.capture
@@ -474,7 +536,7 @@ impl ManagedChild {
         match self.terminate_and_reap(cleanup_deadline) {
             Ok(completed) => Err(ChildHarnessError::DeadlineExpired {
                 context,
-                output: completed.output,
+                output: Box::new(completed.output),
             }),
             Err(error) => Err(error),
         }
@@ -489,7 +551,7 @@ impl ManagedChild {
         }
 
         let mut failures = Vec::new();
-        if let Err(error) = self.signal_tree(TerminationKind::Graceful, deadline) {
+        if let Err(error) = self.signal_tree(TerminationKind::Graceful) {
             failures.push(error.to_string());
         }
         let graceful_deadline = deadline.min(Instant::now() + self.limits.termination_grace);
@@ -497,7 +559,7 @@ impl ManagedChild {
             return self.complete(exit, deadline);
         }
 
-        if let Err(error) = self.signal_tree(TerminationKind::Forced, deadline) {
+        if let Err(error) = self.signal_tree(TerminationKind::Forced) {
             failures.push(error.to_string());
         }
         let forced_deadline = deadline.min(Instant::now() + self.limits.forced_reap_wait);
@@ -513,7 +575,7 @@ impl ManagedChild {
             } else {
                 failures.join("; ")
             },
-            output: self.capture.snapshot(),
+            output: Box::new(self.capture.snapshot()),
         })
     }
 
@@ -548,7 +610,7 @@ impl ManagedChild {
                 self.force_remaining_process_tree();
                 return Err(ChildHarnessError::CaptureIncomplete {
                     context: self.identity.context.clone(),
-                    output,
+                    output: Box::new(output),
                 });
             }
             if output.stdout_closed && output.stderr_closed {
@@ -559,7 +621,7 @@ impl ManagedChild {
                                 "{} because an output reader panicked",
                                 self.identity.context
                             ),
-                            output: self.capture.snapshot(),
+                            output: Box::new(self.capture.snapshot()),
                         });
                     }
                 }
@@ -572,7 +634,7 @@ impl ManagedChild {
                 self.force_remaining_process_tree();
                 return Err(ChildHarnessError::CaptureIncomplete {
                     context: self.identity.context.clone(),
-                    output,
+                    output: Box::new(output),
                 });
             }
             let generation = self.capture.generation();
@@ -592,7 +654,7 @@ impl ManagedChild {
         }
     }
 
-    fn signal_tree(&mut self, kind: TerminationKind, _deadline: Instant) -> io::Result<()> {
+    fn signal_tree(&mut self, kind: TerminationKind) -> io::Result<()> {
         let Some(process_tree) = self.process_tree.as_ref() else {
             return Ok(());
         };
@@ -612,6 +674,15 @@ impl ManagedChild {
 
 impl Drop for ManagedChild {
     fn drop(&mut self) {
+        // A child may have exited since the last harness observation. Reap it
+        // before signaling: on Darwin, signaling an unreaped exited process
+        // group can report EPERM even though no live child remains.
+        if let Err(error) = self.try_status() {
+            eprintln!(
+                "emergency initial reap observation failed for {}: {error}",
+                self.identity.context
+            );
+        }
         if self.child.is_none() {
             let output = self.capture.snapshot();
             if !output.stdout_closed || !output.stderr_closed {
@@ -621,7 +692,7 @@ impl Drop for ManagedChild {
         }
         let deadline =
             Instant::now() + self.limits.termination_grace + self.limits.forced_reap_wait;
-        if let Err(error) = self.signal_tree(TerminationKind::Graceful, deadline) {
+        if let Err(error) = self.signal_tree(TerminationKind::Graceful) {
             eprintln!(
                 "emergency graceful termination failed for {}: {error}",
                 self.identity.context
@@ -638,7 +709,7 @@ impl Drop for ManagedChild {
             }
         };
         if !exited {
-            if let Err(error) = self.signal_tree(TerminationKind::Forced, deadline) {
+            if let Err(error) = self.signal_tree(TerminationKind::Forced) {
                 eprintln!(
                     "emergency forced termination failed for {}: {error}",
                     self.identity.context
@@ -727,15 +798,13 @@ fn abandon_spawned_child(mut child: Child, process_tree: Option<ProcessTree>, co
 
 #[cfg(unix)]
 fn configure_process_tree(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
     command.process_group(0);
 }
 
-#[cfg(windows)]
-fn configure_process_tree(_command: &mut Command) {}
-
-#[cfg(not(any(unix, windows)))]
-fn configure_process_tree(_command: &mut Command) {}
+#[cfg(not(unix))]
+fn configure_process_tree(command: &mut Command) {
+    acknowledge_unavailable_target_input(command);
+}
 
 #[cfg(unix)]
 struct ProcessTree {
@@ -755,6 +824,8 @@ impl ProcessTree {
             TerminationKind::Graceful => libc::SIGTERM,
             TerminationKind::Forced => libc::SIGKILL,
         };
+        // SAFETY: the negative process-group ID targets the group created for
+        // this child, and `signal` is one of the two valid termination values.
         let result = unsafe { libc::kill(-self.process_group, signal) };
         if result == 0 {
             return Ok(());
@@ -770,22 +841,14 @@ impl ProcessTree {
 
 #[cfg(windows)]
 struct ProcessTree {
-    job: std::os::windows::io::OwnedHandle,
+    job: OwnedHandle,
 }
 
 #[cfg(windows)]
 impl ProcessTree {
     fn new(child: &mut Child) -> io::Result<Self> {
-        use std::mem::{size_of, zeroed};
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use std::ptr::null;
-        use windows_sys::Win32::Foundation::HANDLE;
-        use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
-        };
-
+        // SAFETY: both optional name and security-attribute pointers are null;
+        // the returned handle is checked before ownership is constructed.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
             return Err(io::Error::last_os_error());
@@ -794,8 +857,12 @@ impl ProcessTree {
         // the sole conversion into an owning Rust value, and OwnedHandle
         // closes it exactly once on every success and error path.
         let job = unsafe { OwnedHandle::from_raw_handle(job.cast()) };
+        // SAFETY: the Windows structure is plain C data for which all-zero is
+        // a valid initialization before setting the documented limit flags.
         let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `job` is live and `information` remains initialized and
+        // immutably borrowed for the complete synchronous configuration call.
         let configured = unsafe {
             SetInformationJobObject(
                 job.as_raw_handle() as HANDLE,
@@ -804,22 +871,26 @@ impl ProcessTree {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         };
-        let assigned = configured != 0
-            && unsafe {
+        let assigned = configured != 0 && {
+            // SAFETY: both handles are live during this synchronous call; the
+            // job remains owned by `self` after successful assignment.
+            (unsafe {
                 AssignProcessToJobObject(
                     job.as_raw_handle() as HANDLE,
                     child.as_raw_handle() as HANDLE,
                 )
-            } != 0;
+            }) != 0
+        };
         if !assigned {
             return Err(io::Error::last_os_error());
         }
         Ok(Self { job })
     }
 
-    fn terminate(&self, _kind: TerminationKind) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    fn terminate(&self, kind: TerminationKind) -> io::Result<()> {
+        assert!(matches!(kind, TerminationKind::Forced));
+        // SAFETY: `self.job` is a live owned job handle and no pointer
+        // arguments are passed to this synchronous termination call.
         if unsafe { TerminateJobObject(self.job.as_raw_handle() as _, 1) } != 0 {
             Ok(())
         } else {
@@ -833,11 +904,13 @@ struct ProcessTree;
 
 #[cfg(not(any(unix, windows)))]
 impl ProcessTree {
-    fn new(_child: &mut Child) -> io::Result<Self> {
+    fn new(child: &mut Child) -> io::Result<Self> {
+        acknowledge_unavailable_target_input(child);
         Ok(Self)
     }
 
-    fn terminate(&self, _kind: TerminationKind) -> io::Result<()> {
+    fn terminate(&self, kind: TerminationKind) -> io::Result<()> {
+        acknowledge_unavailable_target_input((self, kind));
         Ok(())
     }
 }

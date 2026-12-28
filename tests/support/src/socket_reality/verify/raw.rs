@@ -1,8 +1,9 @@
-use super::implementation::{error, parse_evidence_key};
-use super::model::VerificationError;
+use super::parse_evidence_key;
 use crate::packet_diagnostics::DiagnosticLogIndex;
 use crate::socket_reality::evidence::ForwarderEvidence;
-use pkthere_socket_policy::SocketRole;
+use crate::socket_reality::verify::implementation::error;
+use crate::socket_reality::verify::model::VerificationError;
+use pkthere_socket_policy::v1::SocketRole;
 use serde_json::Value;
 use socket2::Domain;
 use std::net::SocketAddr;

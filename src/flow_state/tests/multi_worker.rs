@@ -1,48 +1,76 @@
-use super::super::FlowRuntimeState;
-use super::{activate_upstream_session, pending_client_lock, reserve_data_send};
+use super::{pending_client_lock, reserve_data_send};
+use crate::allocation_test_support::count_allocations;
 use crate::cli::SupportedProtocol;
+use crate::cli::WorkerFlowMode::SingleFlow;
 use crate::diagnostics::PacketTraceId;
+use crate::flow_state::ControlTransactionKeyV1;
+use crate::flow_state::FlowMutationError;
+use crate::flow_state::FlowReaderLane;
+use crate::flow_state::FlowRuntimeStateV1;
+use crate::flow_state::PacketFlowSnapshot;
+use crate::flow_state::PendingIcmpClientLock;
+use crate::flow_state::PendingIcmpClientLockMismatch;
+use crate::flow_state::RecoveryPayloadSendTaskV1;
+use crate::flow_state::RxCandidateReplyOwnerV1;
+use crate::flow_state::publish_control_observation_fixture_v1;
+use crate::flow_state::test_support::activate_upstream_session;
+use crate::net::framing_shim::IcmpTunnelControl::SessionActivated as SessionActivatedControl;
 use crate::net::framing_shim::{SessionActivated, SessionId, SessionKey};
-use crate::net::icmp_sequence::{
-    DataSequenceEvidenceState, SharedIcmpSequenceState, activate_receive_session,
-    register_receive_candidate,
-};
+use crate::net::icmp_sequence::{IcmpSequenceArenaOwnerV1, activate_receive_session_for_test};
+use crate::net::payload::IcmpPayloadMeta;
 use crate::net::payload::PayloadEvent;
-use std::sync::{Arc, Barrier};
-use std::thread;
+use crate::runtime_support::FailureClass::RetryableContention;
+use crate::worker_support::ScriptedCandidateAckSendHarnessV1;
+use crate::worker_support::ScriptedControlSendHarnessV1;
+use crate::worker_support::ScriptedRecoveryPayloadSendHarnessV1;
 use std::time::{Duration, Instant};
 
 fn promote_ready_with_replay(
-    state: &FlowRuntimeState,
+    state: &FlowRuntimeStateV1,
     session_id: SessionId,
-    drain_until: Instant,
-    sequence_state: &SharedIcmpSequenceState,
-    sequence_cache: &mut crate::net::icmp_sequence::IcmpSequenceCache,
-) -> Result<bool, super::super::PendingIcmpClientLockMismatch> {
-    let transition = state.reserve_client_flow();
-    match state.promote_ready_icmp_client_session_with_replay_under(
-        &transition,
-        session_id,
-        drain_until,
-        sequence_state,
-        sequence_cache,
-    ) {
-        Ok(promoted) => Ok(promoted),
-        Err(super::super::FlowMutationError::Operation(error)) => Err(error),
-        Err(super::super::FlowMutationError::Authority(error)) => {
+    sequence_state: &IcmpSequenceArenaOwnerV1,
+) -> Result<bool, PendingIcmpClientLockMismatch> {
+    let candidate = published_packet_snapshot(state, Some(session_id))?
+        .into_rx_promotable_candidate()
+        .ok_or(PendingIcmpClientLockMismatch)?;
+    let worker_sequences = sequence_state.worker_shared();
+    match candidate.execute_control_plane(state, &worker_sequences) {
+        Ok(promoted) => Ok(promoted.is_some()),
+        Err(FlowMutationError::Operation(error)) => Err(error),
+        Err(FlowMutationError::Authority(error)) if error.class() == RetryableContention => {
+            Err(PendingIcmpClientLockMismatch)
+        }
+        Err(FlowMutationError::Authority(error)) => {
             panic!("test ready-session promotion lost flow authority: {error}")
         }
     }
 }
 
+fn published_packet_snapshot(
+    state: &FlowRuntimeStateV1,
+    session_id: Option<SessionId>,
+) -> Result<PacketFlowSnapshot, PendingIcmpClientLockMismatch> {
+    let lane = session_id
+        .map(|session| usize::try_from(session.get() % 16).expect("test flow lane"))
+        .unwrap_or_default();
+    let permit = state
+        .try_topology_read(FlowReaderLane::new(lane))
+        .map_err(|_| PendingIcmpClientLockMismatch)?;
+    let snapshot = state
+        .admission_snapshot_with_read(&permit)
+        .map(|snapshot| snapshot.for_packet(session_id))
+        .map_err(|_| PendingIcmpClientLockMismatch);
+    permit.release();
+    snapshot
+}
+
 #[test]
 fn admission_snapshot_never_mixes_pending_and_active_flow_state() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let pending = pending_client_lock();
     state
         .set_pending_icmp_client_lock(
             pending,
-            1,
             PacketTraceId {
                 worker_id: 0,
                 c2u: true,
@@ -52,7 +80,7 @@ fn admission_snapshot_never_mixes_pending_and_active_flow_state() {
         )
         .expect("install pending flow");
 
-    let pending_snapshot = state.admission_snapshot(Instant::now());
+    let pending_snapshot = state.admission_snapshot();
     assert!(!pending_snapshot.locked);
     assert_eq!(pending_snapshot.client_flow, None);
     assert_eq!(pending_snapshot.pending_icmp_client_lock, Some(pending));
@@ -62,7 +90,7 @@ fn admission_snapshot_never_mixes_pending_and_active_flow_state() {
         .reserve_client_flow()
         .publish_locked(pending.flow_key)
         .expect("publish pending flow");
-    let active_snapshot = state.admission_snapshot(Instant::now());
+    let active_snapshot = state.admission_snapshot();
     assert!(active_snapshot.locked);
     assert_eq!(active_snapshot.client_flow, Some(pending.flow_key));
     assert_eq!(active_snapshot.pending_icmp_client_lock, None);
@@ -72,119 +100,21 @@ fn admission_snapshot_never_mixes_pending_and_active_flow_state() {
     );
 }
 
-#[test]
-fn competing_receive_promotions_keep_flow_and_replay_authorities_aligned() {
-    let state = Arc::new(FlowRuntimeState::new());
-    let sequence_state = Arc::new(SharedIcmpSequenceState::new());
-    let initial = pending_client_lock();
-    let initial_session = initial.session_id().expect("initial receive session");
-    state
-        .set_pending_icmp_client_lock(
-            initial,
-            1,
-            crate::diagnostics::PacketTraceId {
-                worker_id: 0,
-                c2u: true,
-                packet_id: 1,
-            },
-            0,
-        )
-        .expect("install initial receive session");
-    state
-        .reserve_client_flow()
-        .publish_locked(initial.flow_key)
-        .expect("publish initial flow");
-    activate_receive_session(
-        &sequence_state,
-        &mut sequence_state.cache(),
-        initial_session,
-    );
-
-    let mut candidates = Vec::new();
-    for (offset, raw_session) in [99_u64, 101].into_iter().enumerate() {
-        let session_id = SessionId::new(raw_session).expect("candidate session");
-        let session_key = SessionKey::for_tests_with(
-            session_id,
-            u32::try_from(offset + 1).expect("candidate ordinal"),
-        );
-        let candidate = super::pending_client_lock_with_session(initial, session_key);
-        state
-            .set_pending_icmp_client_lock(
-                candidate,
-                2,
-                crate::diagnostics::PacketTraceId {
-                    worker_id: offset + 1,
-                    c2u: true,
-                    packet_id: u64::try_from(offset + 2).expect("packet ID"),
-                },
-                u16::try_from(offset + 1).expect("ACK sequence"),
-            )
-            .expect("install receive candidate");
-        state
-            .mark_client_candidate_acknowledged(session_key, Instant::now())
-            .expect("mark candidate ready");
-        register_receive_candidate(&sequence_state, session_id)
-            .expect("register candidate replay state");
-        candidates.push(session_id);
-    }
-
-    let barrier = Arc::new(Barrier::new(candidates.len()));
-    let mut workers = Vec::new();
-    for session_id in candidates {
-        let state = Arc::clone(&state);
-        let sequence_state = Arc::clone(&sequence_state);
-        let barrier = Arc::clone(&barrier);
-        workers.push(thread::spawn(move || {
-            let mut cache = sequence_state.cache();
-            barrier.wait();
-            promote_ready_with_replay(
-                &state,
-                session_id,
-                Instant::now() + Duration::from_secs(1),
-                &sequence_state,
-                &mut cache,
-            )
-        }));
-    }
-    let mut successful_promotions = 0;
-    for worker in workers {
-        if worker
-            .join()
-            .expect("promotion worker did not panic")
-            .is_ok()
-        {
-            successful_promotions += 1;
-        }
-    }
-    assert!(
-        successful_promotions >= 1,
-        "at least one competing candidate must become authoritative"
-    );
-
-    assert_eq!(
-        state.client_receive_session_id(),
-        sequence_state.receive_session_id_for_tests(),
-        "flow admission and replay authority must commit the same receive session"
-    );
-    assert_eq!(
-        state.client_receive_session_id(),
-        SessionId::new(101),
-        "the highest ready ordinal is the only possible final promotion"
-    );
-}
-
 fn active_receive_state_with_candidate(
     candidate_session: SessionId,
-) -> (FlowRuntimeState, SharedIcmpSequenceState, SessionKey) {
-    let state = FlowRuntimeState::new();
-    let sequence_state = SharedIcmpSequenceState::new();
+) -> (
+    FlowRuntimeStateV1,
+    IcmpSequenceArenaOwnerV1,
+    PendingIcmpClientLock,
+) {
+    let state = FlowRuntimeStateV1::new();
+    let sequence_state = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&state);
     let initial = pending_client_lock();
     let initial_session = initial.session_id().expect("initial session");
     state
         .set_pending_icmp_client_lock(
             initial,
-            1,
-            crate::diagnostics::PacketTraceId {
+            PacketTraceId {
                 worker_id: 0,
                 c2u: true,
                 packet_id: 1,
@@ -196,17 +126,13 @@ fn active_receive_state_with_candidate(
         .reserve_client_flow()
         .publish_locked(initial.flow_key)
         .expect("publish initial flow");
-    activate_receive_session(
-        &sequence_state,
-        &mut sequence_state.cache(),
-        initial_session,
-    );
+    activate_receive_session_for_test(&sequence_state, initial_session);
     let candidate_key = SessionKey::for_tests_with(candidate_session, 1);
+    let candidate = super::pending_client_lock_with_session(initial, candidate_key);
     state
         .set_pending_icmp_client_lock(
-            super::pending_client_lock_with_session(initial, candidate_key),
-            2,
-            crate::diagnostics::PacketTraceId {
+            candidate,
+            PacketTraceId {
                 worker_id: 1,
                 c2u: true,
                 packet_id: 2,
@@ -214,38 +140,98 @@ fn active_receive_state_with_candidate(
             1,
         )
         .expect("install reserve candidate");
-    register_receive_candidate(&sequence_state, candidate_session)
-        .expect("register reserve replay state");
-    (state, sequence_state, candidate_key)
+    (state, sequence_state, candidate)
+}
+
+#[test]
+fn receive_promotion_evidence_is_issued_only_for_the_exact_candidate_snapshot() {
+    let candidate_session = SessionId::new(103).expect("candidate session");
+    let (state, sequences, candidate) = active_receive_state_with_candidate(candidate_session);
+    state
+        .admit_and_ack_client_candidate_for_test(&sequences, candidate, Instant::now())
+        .expect("mark exact candidate promotable");
+
+    let snapshot = state.admission_snapshot();
+    assert!(
+        published_packet_snapshot(&state, Some(candidate_session))
+            .expect("read candidate publication")
+            .into_rx_promotable_candidate()
+            .is_some(),
+        "the immutable candidate classification must issue promotion evidence",
+    );
+    assert!(
+        published_packet_snapshot(&state, snapshot.client_receive_session_id)
+            .expect("read active publication")
+            .into_rx_promotable_candidate()
+            .is_none(),
+        "an already-active session cannot manufacture candidate evidence",
+    );
+    assert!(
+        published_packet_snapshot(&state, SessionId::new(107))
+            .expect("read unknown-session publication")
+            .into_rx_promotable_candidate()
+            .is_none(),
+        "an unknown session cannot manufacture candidate evidence",
+    );
+}
+
+fn begin_candidate_ack_for_test(
+    state: &FlowRuntimeStateV1,
+    sequence_state: &IcmpSequenceArenaOwnerV1,
+    candidate: PendingIcmpClientLock,
+    packet_id: u64,
+) -> RxCandidateReplyOwnerV1 {
+    let observed_at = Instant::now();
+    state
+        .begin_rx_candidate_for_test(
+            sequence_state,
+            candidate,
+            PacketTraceId {
+                worker_id: 1,
+                c2u: true,
+                packet_id,
+            },
+            u16::try_from(packet_id).expect("ACK sequence"),
+            observed_at,
+        )
+        .expect("admit candidate ACK receive")
+        .reply_owner
+}
+
+fn complete_candidate_ack_for_test(
+    state: &FlowRuntimeStateV1,
+    sequence_state: &IcmpSequenceArenaOwnerV1,
+    owner: RxCandidateReplyOwnerV1,
+    completion: ScriptedCandidateAckSendHarnessV1,
+) {
+    let completion = owner
+        .complete_control_plane(state, &sequence_state.worker_shared(), completion.execute())
+        .expect("candidate ACK completion");
+    assert!(matches!(
+        completion,
+        super::super::RxCandidateCompletionV1::Complete
+    ));
 }
 
 #[test]
 fn first_data_may_promote_while_the_ack_syscall_is_still_in_flight() {
     let candidate_session = SessionId::new(111).expect("candidate session");
-    let (state, sequence_state, candidate_key) =
-        active_receive_state_with_candidate(candidate_session);
-    let ack_lease = state
-        .begin_client_candidate_ack_send(candidate_key, Instant::now())
-        .expect("begin ACK send")
-        .expect("new candidate needs an ACK lease");
+    let (state, sequence_state, candidate) = active_receive_state_with_candidate(candidate_session);
+    let ack_attempt = begin_candidate_ack_for_test(&state, &sequence_state, candidate, 3);
 
-    let mut cache = sequence_state.cache();
     assert_eq!(
-        promote_ready_with_replay(
-            &state,
-            candidate_session,
-            Instant::now() + Duration::from_secs(1),
-            &sequence_state,
-            &mut cache,
-        ),
+        promote_ready_with_replay(&state, candidate_session, &sequence_state),
         Ok(true),
         "peer data proves that an ACK reached it before the local syscall returned"
     );
-    state
-        .complete_client_candidate_ack_send(ack_lease, false)
-        .expect("a promoted candidate wins over the late local send result");
+    complete_candidate_ack_for_test(
+        &state,
+        &sequence_state,
+        ack_attempt,
+        ScriptedCandidateAckSendHarnessV1::drop_send(),
+    );
     assert_eq!(
-        state.client_receive_session_id(),
+        crate::flow_state::client_receive_session_id_for_test(&state),
         sequence_state.receive_session_id_for_tests()
     );
 }
@@ -253,39 +239,31 @@ fn first_data_may_promote_while_the_ack_syscall_is_still_in_flight() {
 #[test]
 fn one_successful_duplicate_ack_prevents_another_worker_from_rolling_back_readiness() {
     let candidate_session = SessionId::new(113).expect("candidate session");
-    let (state, sequence_state, candidate_key) =
-        active_receive_state_with_candidate(candidate_session);
-    let first = state
-        .begin_client_candidate_ack_send(candidate_key, Instant::now())
-        .expect("begin first ACK")
-        .expect("first ACK lease");
-    let second = state
-        .begin_client_candidate_ack_send(candidate_key, Instant::now())
-        .expect("begin duplicate ACK")
-        .expect("duplicate ACK lease");
+    let (state, sequence_state, candidate) = active_receive_state_with_candidate(candidate_session);
+    let first = begin_candidate_ack_for_test(&state, &sequence_state, candidate, 3);
+    let second = begin_candidate_ack_for_test(&state, &sequence_state, candidate, 4);
 
-    state
-        .complete_client_candidate_ack_send(second, true)
-        .expect("duplicate ACK succeeds");
-    state
-        .complete_client_candidate_ack_send(first, false)
-        .expect("later failure cannot undo an observed ACK success");
-    let mut cache = sequence_state.cache();
+    complete_candidate_ack_for_test(
+        &state,
+        &sequence_state,
+        second,
+        ScriptedCandidateAckSendHarnessV1::pass(),
+    );
+    complete_candidate_ack_for_test(
+        &state,
+        &sequence_state,
+        first,
+        ScriptedCandidateAckSendHarnessV1::drop_send(),
+    );
     assert_eq!(
-        promote_ready_with_replay(
-            &state,
-            candidate_session,
-            Instant::now() + Duration::from_secs(1),
-            &sequence_state,
-            &mut cache,
-        ),
+        promote_ready_with_replay(&state, candidate_session, &sequence_state),
         Ok(true)
     );
 }
 
 #[test]
 fn reset_during_recovery_send_waits_for_payload_ownership_to_return() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     activate_upstream_session(&state, 47);
     let session = SessionId::new(47).expect("active session");
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"timeout-race");
@@ -293,48 +271,71 @@ fn reset_during_recovery_send_waits_for_payload_ownership_to_return() {
     assert!(
         state
             .retain_first_upstream_recovery_payload(
-                session,
-                7,
                 &event,
                 None,
-                now,
-                now + Duration::from_secs(5),
+                (now, now + Duration::from_secs(5)),
+                crate::flow_state::RecoveryInitialSendCompletionV1::scripted_failed(session, 7),
             )
             .owns_recovery()
     );
-    state
-        .record_upstream_recovery_send_result(session, 7, false, now)
-        .expect("record failed first send");
-    let lease = state
-        .lease_due_upstream_recovery_payload(now + Duration::from_secs(1))
+    let attempt = state
+        .take_due_upstream_recovery_payload_send_at_for_test(now + Duration::from_secs(1))
         .expect("recovery state remains coherent")
         .expect("retry lease");
-    state
-        .prepare_upstream_recovery_payload_send(&lease.token, 8)
-        .expect("publish in-flight retry sequence");
     assert_eq!(state.reset(), None);
-    let completion = state
-        .complete_upstream_recovery_payload_send(lease, true, now + Duration::from_secs(1))
+    let completion = ScriptedRecoveryPayloadSendHarnessV1::pass()
+        .execute(&state, attempt)
         .expect("return ownership after timeout");
-    assert!(completion.timeout_requested);
-    assert_eq!(completion.pending_reset, None);
+    assert!(completion.timeout_requested_for_test());
+    assert_eq!(completion.pending_reset_for_test(), None);
     assert!(
         !state
             .observe_upstream_session_activated(
-                SessionActivated::new(
-                    SessionKey::initial(session).expect("retired session key"),
-                    8,
+                crate::flow_state::SessionActivationSequenceEvidenceV1::from_sequence_for_test(
+                    &IcmpSequenceArenaOwnerV1::new().worker_capability(),
+                    SessionActivated::new(
+                        SessionKey::initial(session).expect("retired session key"),
+                        8,
+                    ),
+                    now + Duration::from_secs(1),
                 ),
-                now + Duration::from_secs(1),
-                DataSequenceEvidenceState::Sent,
+                &IcmpSequenceArenaOwnerV1::new().worker_capability(),
             )
             .expect("production recognition transition remains coherent after reset")
     );
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-recovery-recoverypayloadsendtask-drop|drop"]
+fn armed_recovery_payload_task_drop_is_fixed_and_retains_the_exact_custody_lease() {
+    let state = FlowRuntimeStateV1::new();
+    activate_upstream_session(&state, 48);
+    let session = SessionId::new(48).expect("active session");
+    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"armed-recovery");
+    let now = Instant::now();
+    assert!(
+        state
+            .retain_first_upstream_recovery_payload(
+                &event,
+                None,
+                (now, now + Duration::from_secs(5)),
+                crate::flow_state::RecoveryInitialSendCompletionV1::scripted_failed(session, 7),
+            )
+            .owns_recovery()
+    );
+    let owner: RecoveryPayloadSendTaskV1 = state
+        .take_due_upstream_recovery_payload_send_at_for_test(now + Duration::from_secs(1))
+        .expect("recovery state remains coherent")
+        .expect("retry lease");
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(state.reset(), None, "armed Drop retained custody in flight");
+}
+
+#[test]
 fn maintenance_timeout_cannot_destroy_an_in_flight_recovery_lease() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     activate_upstream_session(&state, 49);
     let session = SessionId::new(49).expect("active session");
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"maintenance-race");
@@ -342,130 +343,148 @@ fn maintenance_timeout_cannot_destroy_an_in_flight_recovery_lease() {
     assert!(
         state
             .retain_first_upstream_recovery_payload(
-                session,
-                7,
                 &event,
                 None,
-                now,
-                now + Duration::from_secs(1),
+                (now, now + Duration::from_secs(1)),
+                crate::flow_state::RecoveryInitialSendCompletionV1::scripted_failed(session, 7),
             )
             .owns_recovery()
     );
-    state
-        .record_upstream_recovery_send_result(session, 7, false, now)
-        .expect("schedule payload retry");
-    let lease = state
-        .lease_due_upstream_recovery_payload(now + Duration::from_millis(20))
+    let attempt = state
+        .take_due_upstream_recovery_payload_send_at_for_test(now + Duration::from_millis(20))
         .expect("recovery state remains coherent")
         .expect("lease retry");
-    state
-        .prepare_upstream_recovery_payload_send(&lease.token, 8)
-        .expect("record leased sequence");
 
+    let mut control_transport = ScriptedControlSendHarnessV1::at(now, 0);
     state
-        .maintain_upstream_session_pool_until(
+        .begin_tx_pool_maintenance_for_model(
             2002,
             now + Duration::from_secs(2),
             now + Duration::from_secs(3),
         )
+        .execute(&mut control_transport)
         .expect("run maintenance after recovery deadline");
-    let completion = state
-        .complete_upstream_recovery_payload_send(lease, true, now + Duration::from_secs(2))
+    let completion = ScriptedRecoveryPayloadSendHarnessV1::pass()
+        .execute(&state, attempt)
         .expect("leased worker retains ownership until completion");
-    assert!(completion.timeout_requested);
+    assert!(completion.timeout_requested_for_test());
 }
 
 #[test]
 fn pre_deadline_activation_observation_survives_concurrent_maintenance() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     activate_upstream_session(&state, 51);
-    let sequences = SharedIcmpSequenceState::new();
+    let sequences = IcmpSequenceArenaOwnerV1::new();
     let session = SessionId::new(51).expect("active session");
     let key = state
-        .sessions
-        .lock()
-        .unwrap()
-        .upstream_pool
-        .upstream_active_key
+        .session_pool_snapshot()
+        .pool
+        .upstream_transmit_session_key
         .expect("active key");
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"activation-race");
     let observed_at = Instant::now();
     let deadline = observed_at + Duration::from_secs(1);
-    assert!(state.retain_first_upstream_recovery_payload(
-        session,
-        7,
-        &event,
-        None,
-        observed_at,
-        deadline,
-    )
-    .owns_recovery());
-    let mut sequence_cache = sequences.cache();
+    assert!(
+        state
+            .retain_first_upstream_recovery_payload(
+                &event,
+                None,
+                (observed_at, deadline),
+                crate::flow_state::RecoveryInitialSendCompletionV1::scripted_sent(session, 7),
+            )
+            .owns_recovery()
+    );
+    let mut sequence_cache = sequences.worker_capability();
     assert_eq!(
-        reserve_data_send(&sequences, &mut sequence_cache, session, 7).complete(true),
+        reserve_data_send(&sequences, &mut sequence_cache, session, 7).complete_success(),
         None
     );
-    state
-        .record_upstream_recovery_send_result(session, 7, true, observed_at)
-        .expect("record local send result");
-
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), false)
-        .expect("reserve activation control")
-        .observe(observed_at)
-        .finish(Some(crate::flow_state::ControlTransactionKey::new(
+    let observation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        false,
+        observed_at,
+        Some(ControlTransactionKeyV1::new(
             state.flow_epoch(),
             false,
             None,
-            crate::net::payload::IcmpPayloadMeta::new_control(
+            IcmpPayloadMeta::new_control(
                 1,
                 1,
                 7,
-                crate::net::framing_shim::IcmpTunnelControl::SessionActivated(
-                    SessionActivated::new(key, 7),
-                ),
+                SessionActivatedControl(SessionActivated::new(key, 7)),
             ),
-        )))
-        .expect("announce exact activation control")
-        .expect("activation needs a control observation");
+        )),
+    )
+    .expect("announce exact activation control")
+    .expect("activation needs a control observation");
+    let mut control_transport = ScriptedControlSendHarnessV1::at(deadline, 0);
     state
-        .maintain_upstream_session_pool_until(
+        .begin_tx_pool_maintenance_for_model(
             2002,
             deadline + Duration::from_secs(1),
             deadline + Duration::from_secs(2),
         )
+        .execute(&mut control_transport)
         .expect("maintenance cannot reclaim observed activation state");
     assert_eq!(
         state.observe_upstream_session_activated(
-            SessionActivated::new(key, 7),
-            observed_at,
-            crate::net::icmp_sequence::DataSequenceEvidenceState::Sent,
+            crate::flow_state::SessionActivationSequenceEvidenceV1::from_sequence_for_test(
+                &sequence_cache,
+                SessionActivated::new(key, 7),
+                observed_at,
+            ),
+            &sequence_cache,
         ),
         Ok(true)
     );
-    drop(observation);
+    observation
+        .release_unhandled()
+        .expect("release activation observation");
 }
 
 #[test]
 fn separate_flow_observation_uses_direction_lane_not_global_worker_id() {
-    let state = FlowRuntimeState::with_session_pool_size_and_reader_lanes(1, 4);
-    let c2u_lane =
-        crate::flow_state::FlowReaderLane::for_worker(4, crate::cli::WorkerFlowMode::SingleFlow);
-    let u2c_lane =
-        crate::flow_state::FlowReaderLane::for_worker(5, crate::cli::WorkerFlowMode::SingleFlow);
+    let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 4);
+    let c2u_lane = FlowReaderLane::for_worker(4, SingleFlow);
+    let u2c_lane = FlowReaderLane::for_worker(5, SingleFlow);
 
     assert_eq!(c2u_lane.index(), 0);
     assert_eq!(u2c_lane.index(), 1);
 
-    let c2u = state
-        .reserve_control_observation(c2u_lane.index(), state.flow_epoch(), true)
-        .expect("third pair C2U uses its flow-local direction lane");
-    let u2c = state
-        .reserve_control_observation(u2c_lane.index(), state.flow_epoch(), false)
-        .expect("third pair U2C uses its flow-local direction lane");
+    let session = SessionId::new(909).expect("observation session");
+    let meta = IcmpPayloadMeta::new(1, 1, 0, session, None);
+    let c2u = publish_control_observation_fixture_v1(
+        &state,
+        c2u_lane.index(),
+        true,
+        Instant::now(),
+        Some(ControlTransactionKeyV1::new(
+            state.flow_epoch(),
+            true,
+            None,
+            meta,
+        )),
+    )
+    .expect("third pair C2U uses its flow-local direction lane")
+    .expect("C2U observation guard");
+    let u2c = publish_control_observation_fixture_v1(
+        &state,
+        u2c_lane.index(),
+        false,
+        Instant::now(),
+        Some(ControlTransactionKeyV1::new(
+            state.flow_epoch(),
+            false,
+            None,
+            meta,
+        )),
+    )
+    .expect("third pair U2C uses its flow-local direction lane")
+    .expect("U2C observation guard");
 
     assert_eq!(state.control_observation_count_for_tests(), 2);
-    drop(c2u);
-    drop(u2c);
+    c2u.release_unhandled().expect("release C2U observation");
+    u2c.release_unhandled().expect("release U2C observation");
     assert_eq!(state.control_observation_count_for_tests(), 0);
 }

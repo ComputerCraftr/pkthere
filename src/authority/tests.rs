@@ -1,18 +1,52 @@
 use super::{
-    AuditDirection, AuditedOperationScope, AuthorityCondvar, AuthorityId, AuthorityInstance,
-    AuthorityMutex, AuthorityOnceLock, AuthorityScope, OperationId, WorkerAuditIdentity,
-    WorkerAuditRegistry, acquisition_count_for_test, allocation_violation_count_for_test, audit,
-    operation_count_for_test, shared_rmw_count_for_test, tags, validate_catalog,
-    wait_count_for_test,
+    AuditedOperationScope, AuthorityId, AuthorityInstance, AuthorityMutex, AuthorityOnceLock,
+    AuthorityScope, OperationId, acquisition_count_for_test, allocation_violation_count_for_test,
+    audit, operation_count_for_test, shared_rmw_count_for_test, tags, validate_catalog,
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use crate::allocation_test_support::count_allocations;
+use crate::authority::AtomicProtocolId;
+use crate::authority::AuditDirection;
+use crate::authority::AuthorityAtomic;
+use crate::authority::WorkerAuditRegistry;
+use crate::authority::scopes::reset_scope_abandonments_for_test;
+use crate::authority::synchronization::reset_authority_mutex_abandonments_for_test;
+use crate::authority::worker_audit::RegisteredAuditWorker;
+use crate::authority::worker_audit::RunningAuditWorker;
+use crate::authority::{
+    ATOMIC_PROTOCOL_RECORDS, RECORDS, SHARED_RMW_RECORDS, SharedRmwDisposition,
+};
+use crate::flow_state::FlowReaderLane;
+use crate::flow_state::FlowTopologyV1;
+use crate::net::managed_socket::ManagedSocket;
+use crate::net::managed_socket::PreparedWorkerSocketIoOwnerV1;
+use std::panic::catch_unwind;
+
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+
+mod worker_observability;
+mod worker_record_validation;
 
 #[test]
 fn authority_catalog_is_complete_and_acyclic() {
     assert_eq!(validate_catalog(), Ok(()));
+}
+
+#[test]
+fn constant_time_packet_audit_projection_matches_every_reviewed_fact() {
+    for (index, authority) in RECORDS.iter().enumerate() {
+        assert_eq!(authority.id as usize, index, "authority ordinal projection");
+        for (index, protocol) in ATOMIC_PROTOCOL_RECORDS.iter().enumerate() {
+            assert_eq!(protocol.id as usize, index, "protocol ordinal projection");
+            let expected = SHARED_RMW_RECORDS.iter().any(|record| {
+                record.authority == authority.id
+                    && record.protocol == protocol.id
+                    && record.stable_path
+                    && record.disposition == SharedRmwDisposition::Approved
+            });
+            let actual = audit::STABLE_RMW_MASKS[index] & (1 << authority.id as usize) != 0;
+            assert_eq!(actual, expected, "{:?}/{:?}", authority.id, protocol.id);
+        }
+    }
 }
 
 #[test]
@@ -24,15 +58,16 @@ fn audit_counts_wrapper_acquisitions_and_shared_rmws() {
         (),
         AuthorityInstance::singleton(AuthorityId::Diagnostic),
     );
-    drop(mutex.lock().expect("diagnostic authority"));
-    let counter = super::AuthorityAtomic::<tags::DiagnosticCounter, AtomicU64>::new_u64(
+    mutex
+        .lock()
+        .expect("diagnostic authority")
+        .terminal_release();
+    let counter = AuthorityAtomic::<tags::DiagnosticCounter, AtomicU64>::new_u64(
         0,
-        super::AtomicProtocolId::DiagnosticCounter,
+        AtomicProtocolId::DiagnosticCounter,
     );
     assert_eq!(
-        counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            value.checked_add(1)
-        }),
+        counter.checked_add(1, Ordering::Relaxed, Ordering::Relaxed),
         Ok(0)
     );
     assert_eq!(
@@ -47,26 +82,42 @@ fn audit_counts_wrapper_acquisitions_and_shared_rmws() {
 }
 
 #[test]
-fn once_publication_records_only_initialization_attempts() {
+fn control_plane_rmw_is_not_misclassified_as_a_serving_worker_violation() {
+    let generation = AuthorityAtomic::<tags::Activity, AtomicU64>::new_u64(
+        0,
+        AtomicProtocolId::ActivityPublication,
+    );
+    assert_eq!(
+        generation.checked_add(1, Ordering::AcqRel, Ordering::Acquire),
+        Ok(0)
+    );
+    assert!(
+        !audit::failed(),
+        "control-plane publication must not inherit serving-worker RMW restrictions"
+    );
+}
+
+#[test]
+fn once_publication_records_only_explicit_initialization_attempts() {
     let before = shared_rmw_count_for_test(AuthorityId::DiagnosticCounter);
     let publication = AuthorityOnceLock::<tags::DiagnosticCounter, u64>::new();
-    assert_eq!(*publication.get_or_init(|| 17), 17);
-    assert_eq!(*publication.get_or_init(|| 23), 17);
+    assert!(publication.set(17).is_ok());
+    assert_eq!(publication.get(), Some(&17));
+    assert_eq!(publication.set(23), Err(23));
     assert_eq!(
         shared_rmw_count_for_test(AuthorityId::DiagnosticCounter),
-        before + 1
+        before + 2
     );
 }
 
 #[test]
 fn stable_flow_and_worker_socket_lanes_use_only_lane_local_ownership_rmws() {
     let flow_rmws = shared_rmw_count_for_test(AuthorityId::FlowRead);
-    let coordinator = crate::flow_state::FlowTopologyCoordinator::with_reader_lanes(1);
-    drop(
-        coordinator
-            .try_read_lane(crate::flow_state::FlowReaderLane::new(0))
-            .expect("claim the production flow reader lane"),
-    );
+    let coordinator = FlowTopologyV1::with_reader_lanes(1);
+    coordinator
+        .try_read_lane(FlowReaderLane::new(0))
+        .expect("claim the production flow reader lane")
+        .release();
     assert_eq!(
         shared_rmw_count_for_test(AuthorityId::FlowRead),
         flow_rmws + 2,
@@ -89,9 +140,9 @@ fn stable_flow_and_worker_socket_lanes_use_only_lane_local_ownership_rmws() {
         .expect("worker-lane local address")
         .as_socket()
         .expect("worker-lane socket address");
-    let socket = crate::net::managed_socket::ManagedSocket::from_unconnected(
+    let socket = ManagedSocket::from_unconnected(
         raw,
-        pkthere_socket_policy::PeerVerification::RequirePeerAddr,
+        pkthere_socket_policy::v1::PeerVerification::RequirePeerAddr,
         local,
     )
     .expect("construct production managed socket");
@@ -99,43 +150,24 @@ fn stable_flow_and_worker_socket_lanes_use_only_lane_local_ownership_rmws() {
         .configure_worker_io_lanes(1)
         .expect("configure one production worker lane");
     socket
-        .bind_authority_identity(pkthere_socket_policy::SocketRole::Listener, 0, 1, false)
+        .bind_authority_identity(pkthere_socket_policy::v1::SocketRole::Listener, 0, 1, false)
         .expect("bind production socket authority identity");
-    let mut descriptor_cache = crate::net::managed_socket::WorkerDescriptorCache::for_worker(0);
-    descriptor_cache
-        .reconcile(&socket)
-        .expect("reconcile the worker-owned descriptor cache");
-    drop(
-        socket
-            .acquire_send_lease(&mut descriptor_cache)
-            .expect("warm the worker-owned descriptor cache"),
-    );
+    let mut socket_io_owner = PreparedWorkerSocketIoOwnerV1::prepare(&socket, 0)
+        .expect("prepare the worker-owned descriptor capability")
+        .activate();
+    socket_io_owner
+        .acquire_send_lease()
+        .expect("activate the worker-owned descriptor capability")
+        .release();
     let socket_rmws = shared_rmw_count_for_test(AuthorityId::SocketIo);
-    drop(
-        socket
-            .acquire_send_lease(&mut descriptor_cache)
-            .expect("claim production worker send lane"),
-    );
+    socket_io_owner
+        .acquire_send_lease()
+        .expect("claim production worker send lane")
+        .release();
     assert_eq!(
         shared_rmw_count_for_test(AuthorityId::SocketIo),
         socket_rmws + 2,
         "a socket I/O lease must perform only its lane-local claim and release CAS operations"
-    );
-}
-
-#[test]
-fn control_observation_begin_and_clear_use_only_lane_local_ownership_rmws() {
-    let state = crate::flow_state::FlowRuntimeState::with_session_pool_size_and_reader_lanes(1, 1);
-    let before = shared_rmw_count_for_test(AuthorityId::ControlObservation);
-    drop(
-        state
-            .reserve_control_observation(0, state.flow_epoch(), true)
-            .expect("claim the production single-writer observation lane"),
-    );
-    assert_eq!(
-        shared_rmw_count_for_test(AuthorityId::ControlObservation),
-        before + 2,
-        "an observation lease must perform only its lane-local claim and release CAS operations"
     );
 }
 
@@ -145,9 +177,32 @@ fn audit_rejects_same_instance_reacquisition() {
         (),
         AuthorityInstance::singleton(AuthorityId::WaitCoordination),
     );
-    let _first = mutex.lock().expect("first authority");
+    let first = mutex.lock().expect("first authority");
     assert!(mutex.lock().is_err());
     assert!(audit::failed());
+    first.terminal_release();
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-synchronization-authoritymutexguard-drop|drop"]
+fn authority_mutex_armed_drop_uses_test_local_abandonment_evidence() {
+    std::thread::spawn(|| {
+        reset_authority_mutex_abandonments_for_test();
+        let mutex = AuthorityMutex::<tags::Diagnostic, _>::new(
+            (),
+            AuthorityInstance::singleton(AuthorityId::Diagnostic),
+        );
+        let guard: super::AuthorityMutexGuard<'_, tags::Diagnostic, ()> =
+            mutex.lock().expect("claim authority mutex");
+        let ((), allocations) = count_allocations(|| drop(guard));
+        assert_eq!(allocations, 0);
+        assert_eq!(
+            super::synchronization::authority_mutex_abandonments_for_test(),
+            1
+        );
+    })
+    .join()
+    .expect("join authority-mutex abandonment actor");
 }
 
 #[test]
@@ -157,7 +212,7 @@ fn test_try_lock_validates_before_touching_the_raw_mutex() {
             (),
             AuthorityInstance::singleton(AuthorityId::WaitCoordination),
         );
-        let _first = mutex.lock().expect("first authority");
+        let first = mutex.lock().expect("first authority");
         assert!(matches!(
             mutex.try_lock(),
             Err(super::AuthorityTryLockError::Authority(_))
@@ -166,6 +221,7 @@ fn test_try_lock_validates_before_touching_the_raw_mutex() {
             audit::failed(),
             "the test-only probe must not bypass the authority stack"
         );
+        first.terminal_release();
     })
     .join()
     .expect("join pre-lock validation test");
@@ -192,12 +248,12 @@ fn diagnostic_reinitialization_validates_before_touching_the_raw_mutex() {
         },
     );
     assert!(matches!(
-        diagnostic.try_lock_reinitializing(|| 0),
+        diagnostic.try_lock_reinitializing_default(),
         Err(super::AuthorityTryLockError::Authority(
             super::AuthorityError::AcquisitionConflict { .. }
         ))
     ));
-    drop(protocol);
+    protocol.terminal_release();
 }
 
 trait HiddenOperationBoundary {
@@ -217,7 +273,8 @@ fn hidden_helper_a() -> Result<(), super::AuthorityError> {
 }
 
 fn hidden_helper_b() -> Result<(), super::AuthorityError> {
-    AuditedOperationScope::enter(OperationId::SocketSend).map(drop)
+    AuditedOperationScope::enter(OperationId::SocketSend)
+        .map(AuditedOperationScope::terminal_release)
 }
 
 fn socket_io_scope() -> super::AuthorityScope<tags::SocketIo> {
@@ -237,7 +294,7 @@ fn transitive_trait_helper_cannot_hide_a_forbidden_operation() {
         (),
         AuthorityInstance::singleton(AuthorityId::ManagerState),
     );
-    let _manager = manager.lock().expect("manager authority");
+    let manager_guard = manager.lock().expect("manager authority");
     assert_eq!(
         HiddenSocketSend.invoke(),
         Err(super::AuthorityError::OperationConflict {
@@ -245,9 +302,11 @@ fn transitive_trait_helper_cannot_hide_a_forbidden_operation() {
             held: AuthorityId::ManagerState,
         })
     );
+    manager_guard.terminal_release();
 }
 
 #[test]
+#[doc = "pkthere-evidence|authority-logging-reservation-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native|authority::tests::negative_smoke_logging_is_rejected_under_flow_and_manager_authorities"]
 fn negative_smoke_logging_is_rejected_under_flow_and_manager_authorities() {
     let flow_read = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
         id: AuthorityId::FlowRead,
@@ -264,7 +323,7 @@ fn negative_smoke_logging_is_rejected_under_flow_and_manager_authorities() {
             held: AuthorityId::FlowRead,
         })
     );
-    drop(flow_read);
+    flow_read.terminal_release();
 
     let flow_reservation = AuthorityScope::<tags::FlowReservation>::enter(
         AuthorityInstance::singleton(AuthorityId::FlowReservation),
@@ -277,7 +336,7 @@ fn negative_smoke_logging_is_rejected_under_flow_and_manager_authorities() {
             held: AuthorityId::FlowReservation,
         })
     );
-    drop(flow_reservation);
+    flow_reservation.terminal_release();
 
     let manager = AuthorityScope::<tags::ManagerTransaction>::enter(AuthorityInstance::singleton(
         AuthorityId::ManagerTransaction,
@@ -290,13 +349,15 @@ fn negative_smoke_logging_is_rejected_under_flow_and_manager_authorities() {
             held: AuthorityId::ManagerTransaction,
         })
     );
-    drop(manager);
+    manager.terminal_release();
     assert!(audit::failed());
 }
 
 #[test]
-fn logging_macro_scope_ends_before_flow_authority_acquisition() {
-    crate::log_debug!(true, "authority logging scope lifetime regression probe");
+fn logging_operation_scope_ends_before_flow_authority_acquisition() {
+    let logging = AuditedOperationScope::enter(OperationId::Logging)
+        .expect("logging operation may start without a held authority");
+    logging.terminal_release();
     let flow_read = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
         id: AuthorityId::FlowRead,
         flow: 74,
@@ -305,7 +366,7 @@ fn logging_macro_scope_ends_before_flow_authority_acquisition() {
         session: 0,
     })
     .expect("logging operation must end before the next flow authority");
-    drop(flow_read);
+    flow_read.terminal_release();
 }
 
 #[test]
@@ -320,72 +381,14 @@ fn packet_operation_requires_socket_io_authority() {
 }
 
 #[test]
-fn condition_wait_releases_and_reacquires_audited_authority() {
-    let mutex = AuthorityMutex::<tags::WaitCoordination, _>::new(
-        (),
-        AuthorityInstance::singleton(AuthorityId::WaitCoordination),
-    );
-    let waits = wait_count_for_test(super::WaitId::FifoReservation);
-    let condvar = AuthorityCondvar::<tags::WaitCoordination>::new(super::WaitId::FifoReservation);
-    let guard = mutex.lock().expect("coordination guard");
-    let (guard, timed_out) = condvar
-        .wait_until(guard, Instant::now() + Duration::from_millis(1))
-        .expect("bounded audited wait");
-    assert!(timed_out);
-    drop(guard);
-    assert_eq!(
-        wait_count_for_test(super::WaitId::FifoReservation),
-        waits + 1
-    );
-}
-
-#[test]
-fn condition_wait_rechecks_after_a_spurious_notification() {
-    let mutex = std::sync::Arc::new(AuthorityMutex::<tags::WaitCoordination, _>::new(
-        false,
-        AuthorityInstance::singleton(AuthorityId::WaitCoordination),
-    ));
-    let condvar = std::sync::Arc::new(AuthorityCondvar::<tags::WaitCoordination>::new(
-        super::WaitId::FifoReservation,
-    ));
-    std::thread::scope(|scope| {
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
-        let waiter_mutex = std::sync::Arc::clone(&mutex);
-        let waiter_condvar = std::sync::Arc::clone(&condvar);
-        let waiter = scope.spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            let mut guard = waiter_mutex.lock().expect("wait predicate authority");
-            let mut wake_count = 0_u8;
-            ready_tx.send(()).expect("announce predicate wait");
-            while !*guard {
-                let waited = waiter_condvar
-                    .wait_until(guard, deadline)
-                    .expect("reacquire after notification");
-                guard = waited.0;
-                wake_count = wake_count.checked_add(1).expect("bounded wake count");
-                assert!(!waited.1, "predicate was not allowed to reach its deadline");
-            }
-            wake_count
-        });
-        ready_rx.recv().expect("waiter reached predicate loop");
-        condvar.notify_all();
-        {
-            let mut guard = mutex.lock().expect("publish wait predicate");
-            *guard = true;
-        }
-        condvar.notify_all();
-        assert!(waiter.join().expect("join predicate waiter") >= 1);
-    });
-}
-
-#[test]
 fn implicit_allocator_scope_rejects_an_authoritative_guard() {
     let mutex = AuthorityMutex::<tags::WaitCoordination, _>::new(
         (),
         AuthorityInstance::singleton(AuthorityId::WaitCoordination),
     );
-    let _guard = mutex.lock().expect("coordination guard");
+    let guard = mutex.lock().expect("coordination guard");
     assert!(AuditedOperationScope::enter(OperationId::Allocator).is_err());
+    guard.terminal_release();
 }
 
 #[test]
@@ -396,11 +399,12 @@ fn actual_allocator_boundary_observes_held_authority() {
             (),
             AuthorityInstance::singleton(AuthorityId::WaitCoordination),
         );
-        let _guard = mutex.lock().expect("coordination guard");
+        let guard = mutex.lock().expect("coordination guard");
         let allocated = Box::new(std::hint::black_box(7_u64));
         std::hint::black_box(&allocated);
         assert!(audit::failed());
         assert_eq!(allocation_violation_count_for_test(), before + 1);
+        guard.terminal_release();
     })
     .join()
     .expect("allocator audit thread");
@@ -411,7 +415,7 @@ fn operation_scopes_are_counted_at_the_transitive_boundary() {
     let before = operation_count_for_test(OperationId::SocketSend);
     let socket_io = socket_io_scope();
     hidden_helper_a().expect("socket operation with I/O authority");
-    drop(socket_io);
+    socket_io.terminal_release();
     assert_eq!(
         operation_count_for_test(OperationId::SocketSend),
         before + 1
@@ -422,14 +426,12 @@ fn operation_scopes_are_counted_at_the_transitive_boundary() {
 fn wake_socket_operations_do_not_claim_packet_io_authority() {
     let send_before = operation_count_for_test(OperationId::WakeSocketSend);
     let receive_before = operation_count_for_test(OperationId::WakeSocketReceive);
-    drop(
-        AuditedOperationScope::enter(OperationId::WakeSocketSend)
-            .expect("wake send is not packet I/O"),
-    );
-    drop(
-        AuditedOperationScope::enter(OperationId::WakeSocketReceive)
-            .expect("wake receive is not packet I/O"),
-    );
+    AuditedOperationScope::enter(OperationId::WakeSocketSend)
+        .expect("wake send is not packet I/O")
+        .terminal_release();
+    AuditedOperationScope::enter(OperationId::WakeSocketReceive)
+        .expect("wake receive is not packet I/O")
+        .terminal_release();
     assert_eq!(
         operation_count_for_test(OperationId::WakeSocketSend),
         send_before + 1
@@ -450,14 +452,13 @@ fn audited_operation_scopes_require_lifo_release() {
             AuditedOperationScope::enter(OperationId::JsonSerialization).expect("inner operation");
         // SAFETY: this deliberately violates the audited LIFO protocol in an
         // isolated test thread. ManuallyDrop prevents a second outer drop.
-        unsafe {
-            std::mem::ManuallyDrop::drop(&mut outer);
-        }
+        let outer = unsafe { std::mem::ManuallyDrop::take(&mut outer) };
+        outer.terminal_release();
         assert!(
             audit::failed(),
             "out-of-order operation release must fail audit"
         );
-        drop(inner);
+        inner.terminal_release();
     })
     .join()
     .expect("join operation-order audit thread");
@@ -486,50 +487,22 @@ fn out_of_order_authority_release_does_not_leave_a_ghost_owner() {
         .expect("socket authority");
         // SAFETY: this intentionally exercises the audit-only non-LIFO release
         // path. ManuallyDrop prevents a second release of the flow authority.
-        unsafe {
-            std::mem::ManuallyDrop::drop(&mut flow);
-        }
+        let flow = unsafe { std::mem::ManuallyDrop::take(&mut flow) };
+        flow.terminal_release();
         assert!(
             audit::failed(),
             "the release-order violation must be retained"
         );
-        drop(socket);
+        socket.terminal_release();
 
         let manager = AuthorityScope::<tags::ManagerTransaction>::enter(
             AuthorityInstance::singleton(AuthorityId::ManagerTransaction),
         )
         .expect("a physically released flow authority must not remain as a ghost owner");
-        drop(manager);
+        manager.terminal_release();
     })
     .join()
     .expect("join authority release audit thread");
-}
-
-#[test]
-fn wait_contract_rejects_a_missing_retained_authority() {
-    let mutex = AuthorityMutex::<tags::WaitCoordination, _>::new(
-        (),
-        AuthorityInstance {
-            id: AuthorityId::WaitCoordination,
-            flow: 91,
-            direction: 0,
-            kind: 0,
-            session: 0,
-        },
-    );
-    let condvar = AuthorityCondvar::<tags::WaitCoordination>::new(super::WaitId::FlowReadersDrain);
-    assert_eq!(
-        condvar
-            .wait_until(
-                mutex.lock().expect("coordination guard"),
-                Instant::now() + Duration::from_millis(1),
-            )
-            .map(drop),
-        Err(super::AuthorityError::MissingRetainedWaitAuthority {
-            wait: super::WaitId::FlowReadersDrain,
-            required: AuthorityId::FlowWrite,
-        })
-    );
 }
 
 #[test]
@@ -558,9 +531,9 @@ fn canonical_send_order_accepts_flow_socket_protocol_and_rejects_inversion() {
         session: 11,
     })
     .expect("protocol authority after socket");
-    drop(protocol);
-    drop(socket);
-    drop(flow);
+    protocol.terminal_release();
+    socket.terminal_release();
+    flow.terminal_release();
 
     let protocol = AuthorityScope::<tags::ProtocolTransmit>::enter(AuthorityInstance {
         id: AuthorityId::ProtocolTransmit,
@@ -580,10 +553,11 @@ fn canonical_send_order_accepts_flow_socket_protocol_and_rejects_inversion() {
         })
         .is_err()
     );
-    drop(protocol);
+    protocol.terminal_release();
 }
 
 #[test]
+#[doc = "pkthere-evidence|authority-order-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native|authority::tests::negative_smoke_reversed_send_order_is_rejected_by_authority_graph"]
 fn negative_smoke_reversed_send_order_is_rejected_by_authority_graph() {
     let protocol_instance = AuthorityInstance {
         id: AuthorityId::ProtocolTransmit,
@@ -610,7 +584,7 @@ fn negative_smoke_reversed_send_order_is_rejected_by_authority_graph() {
         audit::failed(),
         "reversed socket-after-protocol acquisition must trip the audit failure latch"
     );
-    drop(protocol);
+    protocol.terminal_release();
 }
 
 #[test]
@@ -633,12 +607,14 @@ fn one_thread_cannot_cohold_two_directional_protocol_instances() {
         })
         .is_err()
     );
-    drop(first);
+    first.terminal_release();
 }
 
 #[test]
-fn unwind_releases_the_exact_audit_instance_without_panicking() {
+#[doc = "pkthere-evidence|authority-unwind-abandonment|AUTH-UNWIND-001|production-core|native|authority::tests::unwind_retains_the_exact_audit_instance_and_excludes_successor"]
+fn unwind_retains_the_exact_audit_instance_and_excludes_successor() {
     std::thread::spawn(|| {
+        reset_scope_abandonments_for_test();
         let instance = AuthorityInstance {
             id: AuthorityId::ProtocolTransmit,
             flow: 12,
@@ -646,204 +622,118 @@ fn unwind_releases_the_exact_audit_instance_without_panicking() {
             kind: 0,
             session: 6,
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = catch_unwind(|| {
             let _scope = AuthorityScope::<tags::ProtocolTransmit>::enter(instance)
                 .expect("protocol authority");
             panic!("exercise audited unwind cleanup");
-        }));
+        });
         assert!(outcome.is_err());
-        let scope = AuthorityScope::<tags::ProtocolTransmit>::enter(instance)
-            .expect("audit instance must be available after unwind");
-        drop(scope);
+        assert_eq!(super::scopes::scope_abandonments_for_test(), [1, 0, 0]);
+        assert!(AuthorityScope::<tags::ProtocolTransmit>::enter(instance).is_err());
     })
     .join()
     .expect("audit unwind thread");
 }
 
 #[test]
-fn every_registered_worker_seals_an_exact_directional_record() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 4,
-        direction: AuditDirection::UpstreamToClient,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        audit::record_pipeline_stage(false, 2);
-        audit::record_pipeline_stage(false, 6);
-        audit::record_pipeline_stage(false, 7);
-        worker_registry.seal(0).expect("seal worker");
-    })
-    .join()
-    .expect("worker audit thread");
-    let records = registry.records().expect("terminal worker records");
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].identity, identity);
-    assert_eq!(records[0].receive_stage_count(), 1);
-    assert_eq!(records[0].send_stage_count(), 1);
-    assert_eq!(records[0].completed_packet_count(), 1);
-    assert_eq!(records[0].forbidden_authority_acquisition_count(), 0);
-    assert_eq!(records[0].forbidden_shared_rmw_count(), 0);
-}
-
-fn validate_worker_records(registry: &WorkerAuditRegistry) -> Result<(), &'static str> {
-    registry
-        .records()?
-        .iter()
-        .try_for_each(|record| record.validate())
-}
-
-#[test]
-fn non_main_worker_allocation_under_packet_authority_fails_aggregation() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 2,
-        direction: AuditDirection::ClientToUpstream,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        let authority = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
-            id: AuthorityId::FlowRead,
-            flow: 2,
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-scopes-authorityscope-drop|drop"]
+fn armed_authority_scope_drop_allocates_nothing_and_retains_authority() {
+    std::thread::spawn(|| {
+        reset_scope_abandonments_for_test();
+        let instance = AuthorityInstance {
+            id: AuthorityId::ProtocolTransmit,
+            flow: 13,
             direction: 0,
             kind: 0,
-            session: 0,
-        })
-        .expect("flow read authority");
-        let allocated = Vec::<u8>::with_capacity(16);
-        drop(allocated);
-        drop(authority);
-        worker_registry.seal(0).expect("seal worker");
+            session: 7,
+        };
+        let scope: AuthorityScope<tags::ProtocolTransmit> =
+            AuthorityScope::enter(instance).expect("protocol authority");
+        let ((), allocations) = count_allocations(|| {
+            drop(scope);
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(super::scopes::scope_abandonments_for_test(), [1, 0, 0]);
+        assert!(AuthorityScope::<tags::ProtocolTransmit>::enter(instance).is_err());
     })
     .join()
-    .expect("worker audit thread");
-    assert_eq!(
-        validate_worker_records(&registry),
-        Err("worker audit record contains an authority violation")
-    );
+    .expect("join scope allocation actor");
 }
 
 #[test]
-fn non_main_worker_rejects_uncataloged_atomic_ordering() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 5,
-        direction: AuditDirection::UpstreamToClient,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        let counter = super::AuthorityAtomic::<tags::DiagnosticCounter, AtomicU64>::new_u64(
-            0,
-            super::AtomicProtocolId::DiagnosticCounter,
-        );
-        let result = counter.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
-        assert_eq!(result, Ok(0));
-        worker_registry.seal(0).expect("seal worker");
-    })
-    .join()
-    .expect("worker audit thread");
-    assert_eq!(
-        validate_worker_records(&registry),
-        Err("worker audit record contains an authority violation")
-    );
-}
+#[doc = "pkthere-evidence|operation-scope-abandonment|AUTH-UNWIND-001|production-core|native|authority::tests::armed_operation_and_poll_wait_drops_publish_only_fixed_local_evidence"]
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-scopes-auditedoperationscope-drop|drop"]
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-scopes-auditedpollwait-drop|drop"]
+fn armed_operation_and_poll_wait_drops_publish_only_fixed_local_evidence() {
+    std::thread::spawn(|| {
+        reset_scope_abandonments_for_test();
 
-#[test]
-fn non_main_worker_rejects_atomic_protocol_from_another_authority() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 7,
-        direction: AuditDirection::ClientToUpstream,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        let counter = super::AuthorityAtomic::<tags::DiagnosticCounter, AtomicU64>::new_u64(
-            0,
-            super::AtomicProtocolId::ShutdownPublication,
-        );
-        assert_eq!(counter.load(Ordering::Acquire), 0);
-        worker_registry.seal(0).expect("seal worker");
-    })
-    .join()
-    .expect("worker audit thread");
-    assert_eq!(
-        validate_worker_records(&registry),
-        Err("worker audit record contains an authority violation")
-    );
-}
+        let operation: AuditedOperationScope =
+            AuditedOperationScope::enter(OperationId::DiagnosticRender)
+                .expect("enter diagnostic operation");
+        let ((), operation_allocations) = count_allocations(|| drop(operation));
+        assert_eq!(operation_allocations, 0);
+        assert_eq!(super::scopes::scope_abandonments_for_test(), [0, 0, 1]);
 
-#[test]
-fn non_main_worker_payload_copy_under_packet_authority_fails_aggregation() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 6,
-        direction: AuditDirection::ClientToUpstream,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        let authority = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
-            id: AuthorityId::FlowRead,
-            flow: 6,
-            direction: 0,
-            kind: 0,
-            session: 0,
-        })
-        .expect("flow read authority");
-        audit::record_payload_copy();
-        drop(authority);
-        worker_registry.seal(0).expect("seal worker");
-    })
-    .join()
-    .expect("worker audit thread");
-    assert_eq!(
-        validate_worker_records(&registry),
-        Err("worker audit record contains an authority violation")
-    );
-}
-
-#[test]
-fn non_main_worker_refcount_upgrade_under_packet_authority_fails_exactly() {
-    let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
-    let identity = WorkerAuditIdentity {
-        worker: 7,
-        direction: AuditDirection::UpstreamToClient,
-    };
-    registry.register(0, identity).expect("register worker");
-    let worker_registry = Arc::clone(&registry);
-    std::thread::spawn(move || {
-        worker_registry.begin(0, identity).expect("begin worker");
-        let authority = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
-            id: AuthorityId::FlowRead,
-            flow: 7,
-            direction: 1,
-            kind: 0,
-            session: 0,
-        })
-        .expect("flow read authority");
+        let poll_operation = AuditedOperationScope::enter(OperationId::AllowedShutdownWait)
+            .expect("enter shutdown poll operation");
+        let poll_wait: super::AuditedPollWait = poll_operation.begin_poll_wait();
+        let ((), poll_allocations) = count_allocations(|| drop(poll_wait));
+        assert_eq!(poll_allocations, 0);
         assert_eq!(
-            AuditedOperationScope::enter(OperationId::RefcountUpgrade).map(drop),
-            Err(super::AuthorityError::OperationConflict {
-                operation: OperationId::RefcountUpgrade,
-                held: AuthorityId::FlowRead,
-            })
+            super::scopes::scope_abandonments_for_test(),
+            [0, 1, 1],
+            "the poll guard retains its operation token and emits only its fixed abandonment kind"
         );
-        drop(authority);
-        worker_registry.seal(0).expect("seal worker");
     })
     .join()
-    .expect("worker audit thread");
-    assert_eq!(
-        validate_worker_records(&registry),
-        Err("worker audit record contains an authority violation")
-    );
+    .expect("join scope-abandonment actor");
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-worker-audit-registeredauditworker-drop|drop"]
+fn registered_audit_worker_armed_drop_allocates_nothing_and_retains_slot() {
+    std::thread::spawn(|| {
+        let registry = WorkerAuditRegistry::new(1).expect("worker audit registry");
+        let identity = super::WorkerAuditIdentity {
+            worker: 71,
+            direction: AuditDirection::ClientToUpstream,
+        };
+        let registered: RegisteredAuditWorker = registry
+            .register(0, identity)
+            .expect("register audit owner");
+        let ((), allocations) = count_allocations(|| drop(registered));
+        assert_eq!(allocations, 0);
+        assert!(matches!(
+            registry.records(),
+            Err("registered worker audit slot was abandoned before terminal publication")
+        ));
+    })
+    .join()
+    .expect("join registered-audit allocation actor");
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-authority-worker-audit-runningauditworker-drop|drop"]
+fn running_audit_worker_armed_drop_allocates_nothing_and_retains_slot() {
+    std::thread::spawn(|| {
+        let registry = WorkerAuditRegistry::new(1).expect("worker audit registry");
+        let identity = super::WorkerAuditIdentity {
+            worker: 72,
+            direction: AuditDirection::UpstreamToClient,
+        };
+        let running: RunningAuditWorker = registry
+            .register(0, identity)
+            .expect("register audit owner")
+            .begin()
+            .expect("begin audit owner");
+        let ((), allocations) = count_allocations(|| drop(running));
+        assert_eq!(allocations, 0);
+        assert!(matches!(
+            registry.records(),
+            Err("registered worker audit slot was abandoned before terminal publication")
+        ));
+    })
+    .join()
+    .expect("join running-audit allocation actor");
 }

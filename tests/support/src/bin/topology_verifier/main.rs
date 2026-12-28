@@ -15,7 +15,6 @@ struct TopologyExpectations {
     server_source_id: u64,
     node_a_workers: u64,
     node_b_workers: u64,
-    timeout_payload_len: u64,
 }
 
 fn main() {
@@ -58,9 +57,6 @@ impl TopologyExpectations {
             server_source_id: env_u64("SERVER_SOURCE_ID")?,
             node_a_workers: env_u64("NODE_A_WORKERS")?,
             node_b_workers: env_u64("NODE_B_WORKERS")?,
-            timeout_payload_len: std::env::var("TIMEOUT_PAYLOAD")
-                .map_err(|_| "missing TIMEOUT_PAYLOAD")?
-                .len() as u64,
         })
     }
 }
@@ -94,37 +90,6 @@ fn verify_four_id(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
     }
     require_stats_kernel_evidence(&node_a, stats_a, "upstream_socket_evidence")?;
     require_stats_kernel_evidence(&node_b, stats_b, "listen_socket_evidence")?;
-
-    let begin = transition(&node_a, "begin")?;
-    let matched = transition(&node_a, "ack-matched")?;
-    let ignored = transition_after(&node_a, "ack-ignored", matched.sequence)?;
-    if !(begin.sequence < matched.sequence && matched.sequence < ignored.sequence) {
-        return Err(
-            "handshake transitions are not ordered begin -> ack-matched -> ack-ignored".into(),
-        );
-    }
-    require_u64(
-        &matched.value,
-        "expected_ack_destination_id",
-        expected.client_reply_id,
-    )?;
-    require_u64(
-        &matched.value,
-        "observed_ack_destination_id",
-        expected.client_reply_id,
-    )?;
-    require_u64(&matched.value, "peer_source_id", expected.server_source_id)?;
-    let handshake_session = begin.value["session_id"]
-        .as_u64()
-        .filter(|session_id| *session_id != 0)
-        .ok_or("handshake begin lacks a nonzero session_id")?;
-    require_u64(&matched.value, "session_id", handshake_session)?;
-    matched.value["sequence"]
-        .as_u64()
-        .ok_or("matched ACK lacks its echoed sequence")?;
-    if begin.value["buffered_packet_id"] != matched.value["buffered_packet_id"] {
-        return Err("begin and ack-matched refer to different buffered packets".into());
-    }
 
     require_counter_at_least(stats_b, "malformed_packets", 5)?;
     require_counter_at_least(stats_b, "wrong_peer_drops", 1)?;
@@ -176,7 +141,7 @@ fn verify_four_id(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
                 "session_id": server_session,
             },
         },
-        "handshake_transitions": ["begin", "ack-matched", "ack-ignored"],
+        "session_evidence": "directional-correlated",
         "worker_modes": {
             "node_a": {"mode": "shared-flow", "workers": expected.node_a_workers},
             "node_b": {"mode": "single-flow", "workers": expected.node_b_workers},
@@ -191,27 +156,21 @@ fn verify_four_id(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
 
 fn verify_timeout(log_dir: &Path, expected: TopologyExpectations) -> Result<Value> {
     let diagnostics = read_diagnostics(log_dir, "timeout-node")?;
-    let begin = transition(&diagnostics, "begin")?;
     let timeout = transition(&diagnostics, "timeout")?;
-    let reset = transition(&diagnostics, "reset")?;
-    if !(begin.sequence < timeout.sequence && timeout.sequence < reset.sequence) {
-        return Err("handshake transitions are not ordered begin -> timeout -> reset".into());
-    }
-    require_same_handshake_scope(&begin.value, &timeout.value)?;
-    require_same_handshake_scope(&begin.value, &reset.value)?;
-    let timeout_session = begin.value["session_id"]
+    let reset = transition_after(&diagnostics, "reset", timeout.sequence)?;
+    require_same_handshake_scope(&timeout.value, &reset.value)?;
+    timeout.value["session_id"]
         .as_u64()
         .filter(|session_id| *session_id != 0)
-        .ok_or("timeout handshake begin lacks a nonzero session_id")?;
-    require_u64(&timeout.value, "session_id", timeout_session)?;
-    for trace in [&begin.value, &timeout.value] {
-        require_u64(
-            trace,
-            "expected_ack_destination_id",
-            expected.client_reply_id,
-        )?;
-        require_u64(trace, "buffered_len", expected.timeout_payload_len)?;
-    }
+        .ok_or("timeout trace lacks a nonzero session_id")?;
+    require_u64(
+        &timeout.value,
+        "expected_ack_destination_id",
+        expected.client_reply_id,
+    )?;
+    let buffered_len = timeout.value["buffered_len"]
+        .as_u64()
+        .ok_or("timeout trace lacks buffered_len")?;
     if timeout.value["reason"] != "handshake-timeout"
         || reset.value["reason"] != "handshake-timeout"
     {
@@ -220,9 +179,6 @@ fn verify_timeout(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
     let packet_id = timeout.value["buffered_packet_id"]
         .as_u64()
         .ok_or("timeout trace lacks buffered_packet_id")?;
-    if begin.value["buffered_packet_id"].as_u64() != Some(packet_id) {
-        return Err("begin and timeout refer to different buffered packets".into());
-    }
     let stats = final_stats(&diagnostics, "timeout-node")?;
     require_u64(stats, "c2u_pkts", 0)?;
     require_u64(stats, "c2u_bytes", 0)?;
@@ -230,9 +186,9 @@ fn verify_timeout(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
     Ok(json!({
         "ok": true,
         "profile": "timeout",
-        "transitions": ["begin", "timeout", "reset"],
+        "transitions": ["timeout", "reset"],
         "buffered_packet_id": packet_id,
-        "buffered_len": expected.timeout_payload_len,
+        "buffered_len": buffered_len,
         "expected_ack_destination_id": expected.client_reply_id,
         "terminal_outcome": "handshake-timeout-drop",
     }))

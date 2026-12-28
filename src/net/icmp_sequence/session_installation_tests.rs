@@ -1,0 +1,380 @@
+//! Actual observed ACK requests enter the production preparation operation.
+//! Fault injection below changes only the proposed owner/key, not its core.
+use super::{
+    PendingReadySessionAckV1, SequenceControlCoreV1, TxHandshakeAckPublicationV1,
+    UpstreamHandshakeCommitRequestV1,
+};
+use crate::allocation_test_support::{count_allocations, count_deallocations};
+use crate::app_runtime::SequenceControlWorkspaceDimensionV1;
+use crate::cli::IcmpReplyIdRequest::Default;
+use crate::cli::SupportedProtocol::UDP;
+use crate::flow_state::{FlowRuntimeStateV1, TxHandshakeAckExecutionV1, send_due_control_at};
+use crate::flow_state::{TxPoolMaintenanceAttemptV1, activate_upstream_session};
+use crate::net::framing_shim::{SessionId, SessionKey};
+use crate::net::icmp_sequence::send_completion::TransmitSessionStatus::Active;
+use crate::net::icmp_sequence::{
+    IcmpSequenceArenaOwnerV1, IcmpSequenceRxLifecycleV1, IcmpSequenceTxLifecycleV1,
+    SequenceResetDirectionV1, WorkerIcmpSequenceCapabilityV1, execute_sequence_pair_reset_v1,
+    replay_owner_pair_for_test,
+};
+use crate::net::packet_transaction::admission_test_support::test_config;
+use crate::net::packet_transaction::test_support::unused_manager;
+use crate::net::packet_transaction::{ScriptedControlAttemptV1, ScriptedControlSendHarnessV1};
+use crate::net::payload::{BufferedPayload, PayloadEvent};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+fn observed_request(flow: &FlowRuntimeStateV1) -> UpstreamHandshakeCommitRequestV1 {
+    flow.begin_upstream_reply_id_handshake(
+        2_002,
+        79,
+        1,
+        BufferedPayload::from_event(&PayloadEvent::user_payload_plain(UDP, b"install"), None),
+    )
+    .assert_started_for_test();
+    let TxHandshakeAckExecutionV1::Observed(observation) =
+        send_due_control_at(flow, Instant::now())
+            .observe_peer_response()
+            .unwrap()
+    else {
+        panic!("actual peer ACK was not observed");
+    };
+    let TxHandshakeAckPublicationV1::Matched(request) = observation.into_publication() else {
+        panic!("actual ACK did not retain its matched request");
+    };
+    request
+}
+
+fn assert_unprepared(arena: &IcmpSequenceArenaOwnerV1) {
+    assert!(
+        arena
+            .tx
+            .transmit_windows
+            .iter()
+            .all(|window| window.session_id().is_none())
+    );
+    assert!(
+        arena
+            .rx
+            .receive_windows
+            .iter()
+            .all(|window| window.session_id().is_none())
+    );
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|matched-request-foreign-owner-rejection-v1"]
+fn actual_matched_request_rejects_foreign_directional_owners_before_preparation() {
+    for foreign_tx in [false, true] {
+        let (flow, arena) = replay_owner_pair_for_test();
+        let (_, foreign) = replay_owner_pair_for_test();
+        let request = observed_request(&flow);
+        let (tx, rx) = arena.directional_owners_for_test();
+        let (other_tx, other_rx) = foreign.directional_owners_for_test();
+        let mut lifecycle = IcmpSequenceTxLifecycleV1::new();
+        let ((result, allocations), frees) = count_deallocations(|| {
+            count_allocations(|| {
+                request.prepare_sequence(
+                    &flow,
+                    None,
+                    &mut lifecycle,
+                    if foreign_tx { &other_tx } else { &tx },
+                    if foreign_tx { &rx } else { &other_rx },
+                )
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!((allocations, frees), (0, 0));
+        assert_unprepared(&arena);
+        assert_unprepared(&foreign);
+    }
+}
+
+#[test]
+fn actual_matched_request_checks_full_key_not_only_numerical_session() {
+    let (flow, arena) = replay_owner_pair_for_test();
+    let mut request = observed_request(&flow);
+    let key = request.session_key;
+    // Private-domain fault injection: a caller cannot construct this request.
+    request.session_key =
+        SessionKey::new(key.pool_generation(), key.ordinal() + 1, key.session_id()).unwrap();
+    let (tx, rx) = arena.directional_owners_for_test();
+    let mut lifecycle = IcmpSequenceTxLifecycleV1::new();
+    assert!(
+        request
+            .prepare_sequence(&flow, None, &mut lifecycle, &tx, &rx)
+            .is_err()
+    );
+    assert_unprepared(&arena);
+}
+
+#[test]
+fn actual_reset_rejects_stale_lifecycle_before_new_matched_preparation() {
+    let (flow, arena) = replay_owner_pair_for_test();
+    let other = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+    let (tx, rx) = arena.directional_owners_for_test();
+    let (other_tx, other_rx) = other.directional_owners_for_test();
+    let mut current = IcmpSequenceTxLifecycleV1::new();
+    let mut current_rx = IcmpSequenceRxLifecycleV1::new();
+    let mut other_lifecycle = IcmpSequenceTxLifecycleV1::new();
+    let mut other_receive = IcmpSequenceRxLifecycleV1::new();
+    let transition = flow.reserve_client_flow();
+    execute_sequence_pair_reset_v1(
+        &transition,
+        SequenceResetDirectionV1::new(&tx, &rx, &mut current, &mut current_rx),
+        None,
+        SequenceResetDirectionV1::new(
+            &other_tx,
+            &other_rx,
+            &mut other_lifecycle,
+            &mut other_receive,
+        ),
+    )
+    .unwrap();
+    transition.cancel_unpublished().unwrap();
+    assert_eq!(tx.tx.generation.load(Ordering::Acquire), 2);
+    let request = observed_request(&flow);
+    let mut stale = IcmpSequenceTxLifecycleV1::new();
+    assert!(
+        request
+            .prepare_sequence(&flow, None, &mut stale, &tx, &rx)
+            .is_err()
+    );
+    assert_unprepared(&arena);
+}
+
+#[test]
+fn prepared_matched_request_retry_preserves_its_original_authority() {
+    let (flow, arena) = replay_owner_pair_for_test();
+    let request = observed_request(&flow);
+    let key = request.session_key;
+    let (tx, rx) = arena.directional_owners_for_test();
+    let mut lifecycle = IcmpSequenceTxLifecycleV1::new();
+    let request = request
+        .prepare_sequence(&flow, None, &mut lifecycle, &tx, &rx)
+        .unwrap()
+        .cancel_for_retry();
+    assert_eq!(request.session_key, key);
+    let request = request
+        .prepare_sequence(&flow, None, &mut lifecycle, &tx, &rx)
+        .unwrap()
+        .cancel_for_retry();
+    request.rollback(&flow).unwrap();
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|prepared-matched-request-test-drop-v1"]
+fn abandoned_prepared_matched_request_retains_unpublished_window() {
+    let (flow, arena) = replay_owner_pair_for_test();
+    let request = observed_request(&flow);
+    let key = request.session_key;
+    let (tx, rx) = arena.directional_owners_for_test();
+    let mut lifecycle = IcmpSequenceTxLifecycleV1::new();
+    let prepared = request
+        .prepare_sequence(&flow, None, &mut lifecycle, &tx, &rx)
+        .unwrap();
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(prepared)));
+    assert_eq!((allocations, frees), (0, 0));
+    let retained = tx
+        .tx
+        .transmit_windows
+        .iter()
+        .find(|window| window.session_id() == Some(key.session_id()))
+        .unwrap();
+    assert!(!retained.is_published());
+    // This test observes retention; cfg(test) does not execute the production
+    // emergency latch and therefore gives no notification/deadline credit.
+}
+
+impl WorkerIcmpSequenceCapabilityV1 {
+    pub(crate) fn assert_installed_pair_for_test(&self, transmit: SessionId, receive: SessionId) {
+        assert!(
+            self.tx
+                .transmit_windows
+                .iter()
+                .any(|window| { window.session_id() == Some(transmit) && window.is_published() })
+        );
+        assert_eq!(
+            self.rx.active_session.load(Ordering::Acquire),
+            receive.get()
+        );
+    }
+}
+
+fn ready_core(flow: &FlowRuntimeStateV1) -> SequenceControlCoreV1 {
+    SequenceControlCoreV1::from_workspace(
+        SequenceControlWorkspaceDimensionV1::for_test(2, 1),
+        vec![
+            IcmpSequenceArenaOwnerV1::new_for_flow_for_test(flow),
+            IcmpSequenceArenaOwnerV1::new_for_flow_for_test(flow),
+        ],
+        vec![[0, 1]],
+    )
+    .unwrap()
+}
+
+fn actual_pending_ready(
+    flow: &FlowRuntimeStateV1,
+    core: &mut SequenceControlCoreV1,
+) -> PendingReadySessionAckV1 {
+    activate_upstream_session(flow, 17);
+    let manager = unused_manager("127.0.0.1:43212".parse().unwrap());
+    let cfg = test_config(Default);
+    let TxPoolMaintenanceAttemptV1::Completed(installation) = core
+        .reserve_tx_maintenance(0, flow, &manager, &cfg)
+        .unwrap()
+        .execute()
+        .unwrap()
+    else {
+        panic!("actual ready preparation was not completed");
+    };
+    assert!(matches!(
+        installation.install().unwrap(),
+        super::TxPoolMaintenanceInstallationOutcomeV1::Installed {
+            candidate_added: 1,
+            ..
+        }
+    ));
+    // This transaction sampled the production clock during preparation. Do
+    // not execute its control with a scripted clock captured before setup:
+    // preemption during setup can exceed an entire retry interval.
+    let mut transport = ScriptedControlSendHarnessV1::at_for_flow(flow, Instant::now(), 0);
+    transport
+        .advance(pkthere_runtime_profile::IcmpReadyPublicationProtocolV1::retry_backoff())
+        .unwrap();
+    let ScriptedControlAttemptV1::Sent(exchange) = transport.execute_due(flow).unwrap() else {
+        panic!("actual ready control was not sent");
+    };
+    let TxHandshakeAckExecutionV1::Observed(observed) = exchange
+        .into_owned_peer_response()
+        .unwrap()
+        .execute_handshake_ack(flow)
+    else {
+        panic!("actual ready ACK was not observed");
+    };
+    let TxHandshakeAckPublicationV1::ReserveReady(receipt) = observed.into_publication() else {
+        panic!("actual ready ACK did not retain its pending cause");
+    };
+    receipt
+}
+
+fn ready_count(flow: &FlowRuntimeStateV1) -> usize {
+    let pool = crate::runtime_support::lock_authority_or_shutdown(
+        &flow.session_pool_tx,
+        "ready receipt test",
+    );
+    let count = pool.pool.upstream_ready_sessions.len();
+    pool.terminal_release();
+    count
+}
+
+fn active_control_count(core: &SequenceControlCoreV1) -> usize {
+    core.tx_arenas[1]
+        .tx
+        .transmit_windows
+        .iter()
+        .filter(|window| window.status() == Active && window.session_id().is_some())
+        .count()
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|pending-ready-receipt-publication-finality-v1"]
+fn actual_pending_ready_receipt_retires_before_usable_publication_without_allocation() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let mut core = ready_core(&flow);
+    let receipt = actual_pending_ready(&flow, &mut core);
+    assert_eq!((ready_count(&flow), active_control_count(&core)), (0, 1));
+    let bound = core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow());
+    let (result, allocations) = count_allocations(|| bound.execute());
+    result.unwrap();
+    assert_eq!(allocations, 0);
+    assert_eq!((ready_count(&flow), active_control_count(&core)), (1, 0));
+    flow.try_reserve_client_flow()
+        .unwrap()
+        .cancel_unpublished()
+        .unwrap();
+}
+
+fn stale_pending_key<const WEAK: bool>() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let mut core = ready_core(&flow);
+    let mut receipt = actual_pending_ready(&flow, &mut core);
+    let key = receipt.session_key;
+    // Private-domain fault injection preserves numerical identity and the
+    // actual pending pool/window. Only the receipt's full ordinal is stale.
+    receipt.session_key =
+        SessionKey::new(key.pool_generation(), key.ordinal() + 1, key.session_id()).unwrap();
+    let bound = core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow());
+    let (result, allocations) = count_allocations(|| {
+        if WEAK {
+            bound.execute_without_full_key_for_test()
+        } else {
+            bound.execute()
+        }
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(result.is_ok(), WEAK);
+    flow.try_reserve_client_flow()
+        .expect("rejected receipt released actual flow writer")
+        .cancel_unpublished()
+        .unwrap();
+    assert_eq!(active_control_count(&core), usize::from(!WEAK));
+    assert_eq!(
+        ready_count(&flow),
+        0,
+        "stale ready ACK published another pending full key"
+    );
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|stale-ready-receipt-cancellation-v1"]
+fn stale_pending_ready_receipt_cancels_without_retiring_or_publishing() {
+    stale_pending_key::<false>();
+}
+
+#[test]
+#[should_panic(expected = "stale ready ACK published another pending full key")]
+#[doc = "pkthere-allocation-supplement|weakened-ready-receipt-full-key-control-v1"]
+fn weakened_ready_receipt_without_full_key_check_publishes_other_pending_key() {
+    stale_pending_key::<true>();
+}
+
+#[test]
+fn foreign_ready_core_rejection_releases_original_flow_writer() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let other = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let mut core = ready_core(&flow);
+    let mut foreign = ready_core(&other);
+    let receipt = actual_pending_ready(&flow, &mut core);
+    assert!(
+        foreign
+            .bind_pending_ready_ack(0, receipt, flow.reserve_client_flow())
+            .execute()
+            .is_err()
+    );
+    flow.try_reserve_client_flow()
+        .unwrap()
+        .cancel_unpublished()
+        .unwrap();
+    assert_eq!(
+        (
+            ready_count(&flow),
+            active_control_count(&core),
+            active_control_count(&foreign)
+        ),
+        (0, 1, 0)
+    );
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|ready-publication-test-drop-v1"]
+fn abandoned_ready_publication_retains_writer_and_pending_candidate() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let mut core = ready_core(&flow);
+    let receipt = actual_pending_ready(&flow, &mut core);
+    let bound = core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow());
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(bound)));
+    assert_eq!((allocations, frees), (0, 0));
+    assert!(flow.try_reserve_client_flow().is_err());
+    assert_eq!((ready_count(&flow), active_control_count(&core)), (0, 1));
+}

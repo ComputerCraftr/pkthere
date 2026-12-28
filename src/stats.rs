@@ -1,82 +1,441 @@
-use crate::flow_state::FlowRuntimeState;
-use crate::net::icmp_sequence::{SequenceRejectionCounters, SharedIcmpSequenceState};
-use crate::net::sock_mgr::SocketManager;
-use crate::runtime_support::{RuntimeFailure, ShutdownController};
+use crate::app_runtime::StatsWorkspaceDimensionV1;
+use crate::atomic_core::ReceiveFrontierReservationV1;
+use crate::atomic_core::ReceivedFrontierPacketV1;
+pub(crate) use crate::atomic_core::StatsLatencyCompletionEvidenceV1;
+use crate::atomic_core::deferred_spsc_workspace_bytes_v1;
+use crate::atomic_core::ordered_latency_workspace_bytes_v1;
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::stats_emergency_failure_code;
+use crate::control_plane::PendingControlWakeProducerV1;
+use crate::deferred_observability::StatsOutputProducerV1;
+use crate::flow_state::FlowRuntimeStateV1;
+use crate::net::icmp_sequence::{IcmpSequenceObservationV1, SequenceRejectionCounters};
+use crate::net::sock_mgr::SocketObservationConsumerV1;
+#[cfg(test)]
+use crate::runtime_support::acknowledge_unavailable_target_input;
+#[cfg(test)]
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::runtime_support::{RuntimeFailure, ShutdownControllerV1};
 use std::io;
-use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
-use std::sync::atomic::Ordering as AtomOrdering;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const EWMA_LN_BETA: f64 = -std::f64::consts::LN_2 / 200_000.0;
-const STATS_MERGE_EVENTS: u16 = 256;
-const STATS_MERGE_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) const STATS_FINAL_FLUSH_DEADLINE: Duration = Duration::from_millis(500);
+pub(crate) const STATS_LATENCY_QUEUE_CAPACITY_V1: usize = publication::STATS_LATENCY_QUEUE_CAPACITY;
 
-mod sink_trait;
-pub(crate) use sink_trait::StatsSink;
+/// Exact backend-derived facts for one forwarded packet. The record remains
+/// opaque outside the statistics authority domain so its direction and timing
+/// cannot be split into caller-recombinable terminal inputs.
+#[must_use = "forwarded packet statistics must complete their exact receive frontier"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct ForwardedPacketStatsEvidenceV1 {
+    c2u: bool,
+    payload_len: u64,
+    attempted_at: Instant,
+    completed_at: Instant,
+}
 
-mod rejection;
+impl ForwardedPacketStatsEvidenceV1 {
+    pub(crate) const fn from_backend_send(
+        c2u: bool,
+        payload_len: u64,
+        attempted_at: Instant,
+        completed_at: Instant,
+    ) -> Self {
+        Self {
+            c2u,
+            payload_len,
+            attempted_at,
+            completed_at,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn modeled(
+        c2u: bool,
+        payload_len: u64,
+        attempted_at: Instant,
+        completed_at: Instant,
+    ) -> Self {
+        Self::from_backend_send(c2u, payload_len, attempted_at, completed_at)
+    }
+}
+
+mod rejection {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PacketRejectionCategory {
+        IpMissingHeader,
+        IpInvalidVersion,
+        IpTruncatedHeader,
+        IpDeclaredLengthInvalid,
+        IpCaptureTruncated,
+        IpFragmented,
+        IpReservedFlag,
+        IpExtensionChain,
+        IpRoutingUnsupported,
+        IpJumbogramUnsupported,
+        IpSourceMismatch,
+        IpDestinationMismatch,
+        UnrelatedIpProtocol,
+        IcmpMalformed,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum ErrorCategory {
+        Receive,
+        UserSend,
+        ControlSend,
+        Admission,
+        Topology,
+        MalformedPacket,
+        WrongPeer,
+        WrongSource,
+        HandshakeInvalid,
+        Replay,
+        IcmpAbuseBudget,
+        StaleSession,
+        StaleAuthority,
+        InvariantFailure,
+    }
+}
 use rejection::ErrorCategory;
 pub(crate) use rejection::PacketRejectionCategory;
 mod render;
+#[cfg(test)]
+pub(crate) use render::diagnostic_sessions_for_test;
 #[cfg(all(test, not(miri)))]
-mod render_tests;
+mod render_tests {
+    use crate::flow_state::FlowRuntimeStateV1;
+    use crate::stats::render::capture_diagnostic_flow;
+    use crate::worker_support::test_support::{udp_socket, unused_manager};
 
-mod diagnostic_capture;
-#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
-mod diagnostic_capture_loom;
+    #[test]
+    fn production_diagnostic_capture_releases_flow_before_manager_revalidation() {
+        let upstream = udp_socket()
+            .local_addr()
+            .expect("upstream test address")
+            .as_socket()
+            .expect("upstream test IP address");
+        let manager = unused_manager(upstream);
+        let flow = FlowRuntimeStateV1::new();
+
+        let observation = manager
+            .try_snapshot_state()
+            .expect("initial manager snapshot");
+        let snapshot = capture_diagnostic_flow(&observation, &flow)
+            .expect("capture diagnostics through the production transaction");
+        assert!(!snapshot.locked);
+    }
+}
 
 mod publication;
-pub(crate) use publication::StatsAggregatorBootstrap;
 use publication::{EnabledStats, StatsRuntime};
-
+pub(crate) use publication::{StatsAggregatorBootstrap, StatsRecorderBootstrapV1};
 mod finality_core;
-use finality_core::StatsPublication;
+use finality_core::StatsPublicationV1;
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 mod finality_core_loom;
 
 mod aggregator;
 use aggregator::StatsAggregator;
+mod deadline;
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+mod deadline_loom {
+    use crate::stats::deadline::StatsDeadlineOwnerV1;
+    use std::time::{Duration, Instant};
 
+    #[test]
+    #[doc = "pkthere-evidence|stats-independent-render-deadline|STATS-DEADLINE-INDEPENDENCE-001|production-core|loom|stats::deadline_loom::production_stats_deadline_skips_late_periods_without_cadence_input"]
+    fn production_stats_deadline_skips_late_periods_without_cadence_input() {
+        loom::model(|| {
+            loom::thread::spawn(|| {
+                let start = Instant::now();
+                let mut owner = StatsDeadlineOwnerV1::new(start, Duration::from_secs(10))
+                    .expect("stats deadline owner");
+                assert!(
+                    owner
+                        .observe(start + Duration::from_secs(35))
+                        .expect("late render")
+                );
+                assert_eq!(owner.next_deadline(), Ok(start + Duration::from_secs(40)));
+            })
+            .join()
+            .expect("stats deadline actor");
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "weakened stats deadline replayed a missed render period")]
+    #[doc = "pkthere-evidence|stats-independent-render-deadline-weakened|STATS-DEADLINE-INDEPENDENCE-001|negative-control|loom|stats::deadline_loom::weakened_stats_deadline_without_skip_replays_a_missed_render_period"]
+    fn weakened_stats_deadline_without_skip_replays_a_missed_render_period() {
+        loom::model(|| {
+            let start = Instant::now();
+            let owner = StatsDeadlineOwnerV1::new(start, Duration::from_secs(10))
+                .expect("stats deadline owner");
+            let late = start + Duration::from_secs(35);
+            assert!(owner.weakened_observe_without_skip_for_model(late).unwrap());
+            assert!(
+                !owner.weakened_observe_without_skip_for_model(late).unwrap(),
+                "weakened stats deadline replayed a missed render period"
+            );
+        });
+    }
+}
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+mod ordered_frontier_loom;
+mod ordered_latency;
+
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
 pub(crate) struct Stats {
     runtime: StatsRuntime,
 }
 
-pub(crate) struct StatsRecorder {
-    runtime: RecorderRuntime,
+pub(crate) const fn workspace_bytes_v1(producer_count: usize, enabled: bool) -> usize {
+    if !enabled {
+        return std::mem::size_of::<Stats>();
+    }
+    let publication = deferred_spsc_workspace_bytes_v1::<
+        StatsPublicationV1<Snapshot>,
+        { publication::STATS_PUBLICATION_QUEUE_CAPACITY },
+    >(true);
+    let latency = ordered_latency_workspace_bytes_v1::<
+        Instant,
+        { publication::STATS_LATENCY_QUEUE_CAPACITY },
+    >();
+    std::mem::size_of::<Stats>()
+        .saturating_add(publication::workspace_outer_bytes_v1(producer_count))
+        .saturating_add(
+            producer_count.saturating_mul(
+                publication
+                    .saturating_add(latency)
+                    .saturating_add(std::mem::size_of::<StatsRecorder>())
+                    .saturating_add(std::mem::size_of::<EnabledRecorder>()),
+            ),
+        )
+        .saturating_add(ordered_latency::collector_workspace_bytes_v1(
+            producer_count,
+        ))
 }
 
+#[must_use = "statistics runtime and its unique producer/consumer bootstrap endpoints must be installed"]
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
+pub(crate) struct StatsBootstrapV1 {
+    pub(crate) stats: Stats,
+    pub(crate) recorders: StatsRecorderBootstrapV1,
+    pub(crate) aggregator: Option<StatsAggregatorBootstrap>,
+}
+
+#[must_use]
+#[doc = "pkthere-semantic-classification|lifecycle-finality-owner"]
+pub(crate) struct StatsRecorder {
+    runtime: Option<ManuallyDrop<RecorderRuntime>>,
+    armed: bool,
+}
+
+#[must_use = "a receive reservation must be canceled or completed by the receiving worker"]
+#[doc = "pkthere-semantic-classification|packet-finality-owner"]
+pub(crate) enum StatsReceiveReservationV1 {
+    Disabled,
+    Tracked(ReceiveFrontierReservationV1<Instant, { publication::STATS_LATENCY_QUEUE_CAPACITY }>),
+}
+
+#[must_use = "a received packet must be completed by send accounting or explicitly excluded"]
+#[doc = "pkthere-semantic-classification|packet-finality-owner"]
+pub(crate) enum StatsReceivedPacketV1 {
+    Disabled { received_at: Instant },
+    Tracked(ReceivedFrontierPacketV1<Instant, { publication::STATS_LATENCY_QUEUE_CAPACITY }>),
+}
+
+#[must_use = "bound received-stats exclusion must terminalize exactly once"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+pub(crate) struct BoundStatsPacketExclusionV1<'recorder> {
+    received: ManuallyDrop<Option<StatsReceivedPacketV1>>,
+    recorder: &'recorder mut StatsRecorder,
+    armed: bool,
+}
+
+#[must_use = "latency completion permit must mint its exact packet-bound evidence"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct StatsLatencyCompletionPermitV1 {
+    private: (),
+}
+
+impl StatsLatencyCompletionPermitV1 {
+    fn mint() -> Self {
+        Self { private: () }
+    }
+
+    pub(crate) fn consume(self) {
+        let Self { private } = self;
+        let () = private;
+    }
+}
+
+enum StatsPacketCompletionErrorV1 {
+    ClockRegression,
+    FrontierCorrupted,
+}
+
+impl StatsReceivedPacketV1 {
+    pub(crate) const fn received_at(&self) -> Instant {
+        match self {
+            Self::Disabled { received_at } => *received_at,
+            Self::Tracked(received) => received.received_at(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(received_at: Instant) -> Self {
+        Self::Disabled { received_at }
+    }
+
+    pub(crate) fn bind_exclusion(
+        self,
+        recorder: &mut StatsRecorder,
+    ) -> BoundStatsPacketExclusionV1<'_> {
+        BoundStatsPacketExclusionV1 {
+            received: ManuallyDrop::new(Some(self)),
+            recorder,
+            armed: true,
+        }
+    }
+}
+
+fn record_bound_stats_exclusion_abandonment_v1() {
+    #[cfg(not(test))]
+    latch_emergency_failure_code(stats_emergency_failure_code(34));
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) struct TestStatsRuntimeV1 {
+    stats: Stats,
+    recorders: StatsRecorderBootstrapV1,
+    aggregator: StatsAggregatorBootstrap,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestStatsRuntimeV1 {
+    type Target = Stats;
+
+    fn deref(&self) -> &Self::Target {
+        &self.stats
+    }
+}
+
+#[cfg(test)]
+impl TestStatsRuntimeV1 {
+    pub(crate) fn recorder(&mut self, producer_index: usize) -> StatsRecorder {
+        self.stats
+            .take_recorder(&mut self.recorders, producer_index)
+            .unwrap_or_else(|_| {
+                fatal_invariant_or_shutdown_static("test stats recorder index must be configured")
+            })
+    }
+
+    /// Closes every modeled endpoint before releasing the shared cores. Tests
+    /// that exercise normal finality must not rely on the production
+    /// abandonment Drops, which intentionally retain physical queue owners.
+    pub(crate) fn terminal_release(self) {
+        let Self {
+            stats,
+            recorders,
+            aggregator,
+        } = self;
+        recorders.terminal_release_for_test();
+        for consumer in aggregator.consumers {
+            consumer.close();
+        }
+        for consumer in aggregator.latency_consumers {
+            consumer.terminal_release();
+        }
+        stats.terminal_release();
+    }
+
+    fn load_snapshot(&mut self) -> Snapshot {
+        let StatsRuntime::Enabled(shared) = &self.stats.runtime else {
+            return Snapshot::default();
+        };
+        let mut snapshot = Snapshot::default();
+        let mut last_sequences = vec![0; shared.producers.len()];
+        tests::drain_for_test(
+            shared,
+            &mut self.aggregator.consumers,
+            &mut snapshot,
+            &mut last_sequences,
+        );
+        snapshot
+    }
+
+    /// Authority-free test projection from the real drained stats lanes.
+    /// This cannot mint protocol evidence or feed a runtime decision.
+    pub(crate) fn invariant_failures_for_test(&mut self) -> u64 {
+        self.load_snapshot().admission.invariant_failures
+    }
+
+    fn final_flush_incomplete(&self) -> bool {
+        self.stats.final_flush_incomplete()
+    }
+}
+
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
 pub(crate) struct StatsPrinterInputs {
-    pub(crate) sock_mgrs: Vec<Arc<SocketManager>>,
-    pub(crate) flow_states: Vec<Arc<FlowRuntimeState>>,
-    pub(crate) sequence_states: Vec<Arc<SharedIcmpSequenceState>>,
+    pub(crate) socket_observations: SocketObservationConsumerV1,
+    pub(crate) control_wake: PendingControlWakeProducerV1,
+    pub(crate) flow_states: Vec<Arc<FlowRuntimeStateV1>>,
+    pub(crate) sequence_states: Vec<IcmpSequenceObservationV1>,
     pub(crate) start: Instant,
     pub(crate) every_secs: u64,
-    pub(crate) shutdown: Arc<ShutdownController>,
+    pub(crate) shutdown: Arc<ShutdownControllerV1>,
+    pub(crate) output: StatsOutputProducerV1,
 }
 
+impl StatsPrinterInputs {
+    pub(crate) fn terminal_release(self) {
+        let Self {
+            socket_observations,
+            control_wake,
+            flow_states,
+            sequence_states,
+            start: _,
+            every_secs: _,
+            shutdown,
+            output,
+        } = self;
+        socket_observations.terminal_release();
+        control_wake.terminal_release();
+        drop(flow_states);
+        drop(sequence_states);
+        drop(shutdown);
+        output.terminal_release();
+    }
+}
+
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
 enum RecorderRuntime {
     Disabled,
     Enabled(Box<EnabledRecorder>),
 }
 
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
 struct EnabledRecorder {
-    producer_index: usize,
-    shared: Arc<EnabledStats>,
-    producer: Arc<publication::StatsProducer>,
+    producer: publication::ClaimedStatsProducerV1,
     local: RecorderState,
 }
 
+#[doc = "pkthere-semantic-classification|registered-authority-owner"]
 struct RecorderState {
     active: Snapshot,
     unpublished: Option<(u64, Snapshot)>,
     events: u16,
     last_merge: Instant,
-    next_sequence: u64,
-    last_queued_sequence: u64,
-    queued_flush_generation: u64,
-    pending_flush_marker: Option<(u64, u64)>,
+    pending_flush_marker: Option<StatsPublicationV1<Snapshot>>,
     sequence_exhausted: bool,
 }
 
@@ -153,6 +512,7 @@ struct Snapshot {
     control: ControlSnapshot,
     admission: AdmissionSnapshot,
     network: NetworkRejectionSnapshot,
+    latency_reservation_drops: u64,
     accounting_overflowed: bool,
 }
 
@@ -254,6 +614,20 @@ impl NetworkRejectionSnapshot {
 }
 
 impl Stats {
+    pub(crate) fn terminal_release(self) {
+        match self.runtime {
+            StatsRuntime::Disabled => {}
+            StatsRuntime::Enabled(shared) => match Arc::try_unwrap(shared) {
+                Ok(enabled) => enabled.terminal_release(),
+                Err(shared) => {
+                    std::mem::forget(shared);
+                    #[cfg(not(test))]
+                    latch_emergency_failure_code(stats_emergency_failure_code(4));
+                }
+            },
+        }
+    }
+
     #[inline]
     const fn average_ns(sum: u128, packets: u64) -> u64 {
         match sum.checked_div(packets as u128) {
@@ -294,136 +668,142 @@ impl Stats {
         }
     }
 
-    pub(crate) fn bootstrap(
-        producer_count: usize,
-        enabled: bool,
-    ) -> io::Result<(Self, Option<StatsAggregatorBootstrap>)> {
+    #[cfg(test)]
+    fn bootstrap_inner(producer_count: usize, enabled: bool) -> io::Result<StatsBootstrapV1> {
         if enabled {
-            let (shared, aggregator) = EnabledStats::new(producer_count)?;
-            Ok((
-                Self {
+            let publication::EnabledStatsBootstrapV1 {
+                shared,
+                recorders,
+                aggregator,
+            } = EnabledStats::bootstrap(producer_count)?;
+            Ok(StatsBootstrapV1 {
+                stats: Self {
                     runtime: StatsRuntime::Enabled(shared),
                 },
-                Some(aggregator),
-            ))
+                recorders,
+                aggregator: Some(aggregator),
+            })
         } else {
-            Ok((
-                Self {
+            Ok(StatsBootstrapV1 {
+                stats: Self {
                     runtime: StatsRuntime::Disabled,
                 },
-                None,
-            ))
+                recorders: StatsRecorderBootstrapV1::disabled(),
+                aggregator: None,
+            })
+        }
+    }
+
+    pub(crate) fn bootstrap_from_workspace(
+        producer_count: StatsWorkspaceDimensionV1,
+        enabled: bool,
+    ) -> io::Result<StatsBootstrapV1> {
+        if enabled {
+            let publication::EnabledStatsBootstrapV1 {
+                shared,
+                recorders,
+                aggregator,
+            } = EnabledStats::bootstrap_from_workspace(producer_count)?;
+            Ok(StatsBootstrapV1 {
+                stats: Self {
+                    runtime: StatsRuntime::Enabled(shared),
+                },
+                recorders,
+                aggregator: Some(aggregator),
+            })
+        } else {
+            Ok(StatsBootstrapV1 {
+                stats: Self {
+                    runtime: StatsRuntime::Disabled,
+                },
+                recorders: StatsRecorderBootstrapV1::disabled(),
+                aggregator: None,
+            })
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn new(producer_count: usize, enabled: bool) -> io::Result<Self> {
-        Self::bootstrap(producer_count, enabled).map(|(stats, _aggregator)| stats)
+    pub(crate) fn bootstrap(producer_count: usize, enabled: bool) -> io::Result<StatsBootstrapV1> {
+        Self::bootstrap_inner(producer_count, enabled)
     }
 
     #[cfg(test)]
-    pub(crate) fn with_worker_shards(worker_threads: usize) -> Self {
-        Self::new(worker_threads, true).expect("create test stats runtime")
+    pub(crate) fn new(producer_count: usize, enabled: bool) -> io::Result<Self> {
+        if enabled {
+            return Err(io::Error::other(
+                "enabled test statistics require explicit recorder bootstrap ownership",
+            ));
+        }
+        Self::bootstrap(producer_count, false).map(|bootstrap| bootstrap.stats)
     }
 
-    pub(crate) fn try_recorder(
+    #[cfg(test)]
+    pub(crate) fn with_worker_shards(worker_threads: usize) -> TestStatsRuntimeV1 {
+        let StatsBootstrapV1 {
+            stats,
+            recorders,
+            aggregator,
+        } = Self::bootstrap(worker_threads, true).expect("create test stats runtime");
+        TestStatsRuntimeV1 {
+            stats,
+            recorders,
+            aggregator: aggregator.expect("enabled test stats aggregator"),
+        }
+    }
+
+    pub(crate) fn take_recorder(
         &self,
+        bootstrap: &mut StatsRecorderBootstrapV1,
         producer_index: usize,
     ) -> Result<StatsRecorder, RuntimeFailure> {
         let runtime = match &self.runtime {
             StatsRuntime::Disabled => RecorderRuntime::Disabled,
-            StatsRuntime::Enabled(shared) => {
-                let producer = shared.claim_producer(producer_index)?;
+            StatsRuntime::Enabled(_) => {
+                let producer = bootstrap.take(producer_index)?;
                 RecorderRuntime::Enabled(Box::new(EnabledRecorder {
-                    producer_index,
-                    shared: Arc::clone(shared),
                     producer,
                     local: RecorderState {
                         active: Snapshot::default(),
                         unpublished: None,
                         events: 0,
                         last_merge: Instant::now(),
-                        next_sequence: 1,
-                        last_queued_sequence: 0,
-                        queued_flush_generation: 0,
                         pending_flush_marker: None,
                         sequence_exhausted: false,
                     },
                 }))
             }
         };
-        Ok(StatsRecorder { runtime })
+        Ok(StatsRecorder {
+            runtime: Some(ManuallyDrop::new(runtime)),
+            armed: true,
+        })
     }
 
     #[cfg(test)]
-    pub(crate) fn recorder(&self, producer_index: usize) -> StatsRecorder {
-        self.try_recorder(producer_index)
-            .expect("test stats recorder index must be configured")
-    }
-
-    pub(crate) fn request_final_flush(&self, deadline: Instant) {
-        let _snapshot = self.request_final_flush_inner(deadline);
-    }
-
-    #[cfg(test)]
-    fn request_final_flush_for_test(&self, deadline: Instant) -> Snapshot {
-        self.request_final_flush_inner(deadline)
-    }
-
-    fn request_final_flush_inner(&self, deadline: Instant) -> Snapshot {
-        #[cfg(test)]
-        let mut test_snapshot = Snapshot::default();
-        let StatsRuntime::Enabled(shared) = &self.runtime else {
-            return Snapshot::default();
-        };
-        #[cfg(test)]
-        let mut test_last_sequences = vec![0; shared.producers.len()];
-        let generation = shared.begin_final_flush();
-        while Instant::now() < deadline {
-            #[cfg(test)]
-            tests::drain_for_test(shared, &mut test_snapshot, &mut test_last_sequences);
-            if shared
-                .all_live_producers_acknowledged(generation)
-                .unwrap_or(false)
-            {
-                let abandoned = shared.abandoned_producers.load(AtomOrdering::Acquire);
-                shared
-                    .final_flush_incomplete
-                    .store(abandoned != 0, AtomOrdering::Release);
-                #[cfg(test)]
-                return test_snapshot;
-                #[cfg(not(test))]
-                return Snapshot::default();
-            }
-            crate::authority::audited_thread_sleep(Duration::from_millis(1));
+    pub(crate) fn try_recorder(
+        &self,
+        producer_index: usize,
+    ) -> Result<StatsRecorder, RuntimeFailure> {
+        acknowledge_unavailable_target_input(producer_index);
+        match &self.runtime {
+            StatsRuntime::Disabled => Ok(StatsRecorder {
+                runtime: Some(ManuallyDrop::new(RecorderRuntime::Disabled)),
+                armed: true,
+            }),
+            StatsRuntime::Enabled(_) => Err(RuntimeFailure::fatal_static(
+                "enabled stats recorder requires its unique startup endpoint",
+            )),
         }
-        shared
-            .final_flush_incomplete
-            .store(true, AtomOrdering::Release);
-        #[cfg(test)]
-        return test_snapshot;
-        #[cfg(not(test))]
-        Snapshot::default()
-    }
-
-    #[cfg(test)]
-    fn load_snapshot(&self) -> Snapshot {
-        let StatsRuntime::Enabled(shared) = &self.runtime else {
-            return Snapshot::default();
-        };
-        let mut snapshot = Snapshot::default();
-        let mut last_sequences = vec![0; shared.producers.len()];
-        tests::drain_for_test(shared, &mut snapshot, &mut last_sequences);
-        snapshot
     }
 
     #[cfg(test)]
     fn final_flush_incomplete(&self) -> bool {
         match &self.runtime {
             StatsRuntime::Disabled => false,
-            StatsRuntime::Enabled(shared) => {
-                shared.final_flush_incomplete.load(AtomOrdering::Acquire)
-            }
+            StatsRuntime::Enabled(shared) => shared
+                .lifecycle
+                .final_flush_incomplete
+                .load(Ordering::Acquire),
         }
     }
 
@@ -434,6 +814,11 @@ impl Stats {
 
     fn merge_snapshot(acc: &mut Snapshot, snap: Snapshot) {
         acc.accounting_overflowed |= snap.accounting_overflowed;
+        Self::add_u64(
+            &mut acc.latency_reservation_drops,
+            snap.latency_reservation_drops,
+            &mut acc.accounting_overflowed,
+        );
         acc.c2u.merge(snap.c2u, &mut acc.accounting_overflowed);
         acc.u2c.merge(snap.u2c, &mut acc.accounting_overflowed);
         acc.control
@@ -445,18 +830,18 @@ impl Stats {
     }
 
     fn sequence_rejection_snapshot(
-        states: &[Arc<SharedIcmpSequenceState>],
+        states: &[IcmpSequenceObservationV1],
     ) -> (SequenceRejectionCounters, bool) {
-        let mut unique = Vec::<*const SharedIcmpSequenceState>::new();
+        let mut unique = Vec::<u64>::new();
         let mut overflowed = false;
         let counters = states
             .iter()
             .filter_map(|state| {
-                let ptr = Arc::as_ptr(state);
-                if unique.contains(&ptr) {
+                let identity = state.identity();
+                if unique.contains(&identity) {
                     None
                 } else {
-                    unique.push(ptr);
+                    unique.push(identity);
                     Some(state.rejection_counters())
                 }
             })
@@ -472,71 +857,103 @@ impl Stats {
         (counters, overflowed)
     }
 
-    #[inline]
-    fn ewma_compute(prev_ns: u64, sample_avg_ns: u64, sample_count: u64) -> u64 {
-        if sample_count == 0 {
-            return prev_ns;
-        }
-        if prev_ns == 0 {
-            return sample_avg_ns;
-        }
-        let k = sample_count as f64;
-        let x = EWMA_LN_BETA * k;
-        let one_minus_beta_k = -x.exp_m1();
-        let beta_k = 1.0 - one_minus_beta_k;
-
-        let prev_f = prev_ns as f64;
-        let samp_f = sample_avg_ns as f64;
-        let newf = beta_k * prev_f + one_minus_beta_k * samp_f;
-
-        if !newf.is_finite() {
-            return prev_ns;
-        }
-        let r = newf.max(0.0).round();
-        if r >= (u64::MAX as f64) {
-            u64::MAX
-        } else {
-            r as u64
-        }
-    }
-
-    #[inline]
-    pub(super) fn safe_println(s: &str) {
-        log_info!("{}", s);
-        let _flush = crate::authority::audited_operation(crate::authority::OperationId::StatsFlush);
-        if std::io::stdout().flush().is_err() {
-            // Stats output is best-effort; logging already handles broken stdout.
-        }
-    }
-
     pub fn run_stats_printer(
-        self: Arc<Self>,
-        aggregator: StatsAggregatorBootstrap,
-        inputs: StatsPrinterInputs,
+        self: &Arc<Self>,
+        aggregator: ManuallyDrop<StatsAggregatorBootstrap>,
+        inputs: ManuallyDrop<StatsPrinterInputs>,
     ) -> Result<(), RuntimeFailure> {
         let StatsRuntime::Enabled(shared) = &self.runtime else {
-            return Err(RuntimeFailure::fatal(format_args!(
-                "stats aggregator started while statistics are disabled"
-            )));
+            return StatsAggregator::reject_prepared(
+                aggregator,
+                inputs,
+                RuntimeFailure::fatal_static(
+                    "stats aggregator started while statistics are disabled",
+                ),
+            )
+            .and_then(crate::stats::aggregator::PreparedStatsServingV1::execute);
         };
-        StatsAggregator::new(Arc::clone(shared), aggregator, inputs.start)?.run(
-            inputs.sock_mgrs,
-            inputs.flow_states,
-            inputs.sequence_states,
-            inputs.every_secs,
-            inputs.shutdown,
-        )
+        StatsAggregator::prepare(shared, aggregator, inputs)?.execute()
+    }
+
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn panic_during_stats_printer_initialization_for_test(
+        self: &Arc<Self>,
+        aggregator: ManuallyDrop<StatsAggregatorBootstrap>,
+        inputs: ManuallyDrop<StatsPrinterInputs>,
+    ) -> ! {
+        let StatsRuntime::Enabled(shared) = &self.runtime else {
+            let _retained = ManuallyDrop::new((aggregator, inputs));
+            panic!("populated statistics initialization requires enabled statistics");
+        };
+        StatsAggregator::panic_during_initialization_for_test(shared, aggregator, inputs)
+    }
+
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn panic_after_stats_printer_initialization_for_test(
+        self: &Arc<Self>,
+        aggregator: ManuallyDrop<StatsAggregatorBootstrap>,
+        inputs: ManuallyDrop<StatsPrinterInputs>,
+    ) -> ! {
+        let StatsRuntime::Enabled(shared) = &self.runtime else {
+            let _retained = ManuallyDrop::new((aggregator, inputs));
+            panic!("populated statistics initialization requires enabled statistics");
+        };
+        let prepared = StatsAggregator::prepare(shared, aggregator, inputs)
+            .unwrap_or_else(|error| panic!("populated statistics initialization failed: {error}"));
+        let _retained = ManuallyDrop::new(prepared);
+        panic!("injected panic after populated statistics initialization");
     }
 }
 
 mod accounting;
 use accounting::{
-    record_categorical_error_snapshot, record_drop_error_snapshot, record_drop_oversize_snapshot,
-    record_handshake_snapshot, record_packet_rejection_snapshot, record_send_snapshot,
-    record_spurious_readiness_snapshot,
+    record_categorical_error_snapshot, record_drop_oversize_snapshot, record_handshake_snapshot,
+    record_packet_rejection_snapshot, record_send_snapshot, record_spurious_readiness_snapshot,
 };
 
 mod recorder;
+
+#[cfg(test)]
+mod test_support {
+    use super::StatsRecorder;
+    use crate::net::session::PacketSendFinalityV1;
+    use crate::stats::StatsReceivedPacketV1;
+    use std::time::Instant;
+
+    pub(super) fn send_add(
+        recorder: &mut StatsRecorder,
+        c2u: bool,
+        bytes: u64,
+        received: super::StatsReceivedPacketV1,
+        attempted_at: Instant,
+        completed_at: Instant,
+    ) {
+        received
+            .bind_send_completion(
+                recorder,
+                PacketSendFinalityV1::modeled_forwarded(c2u, bytes, attempted_at, completed_at),
+            )
+            .terminalize();
+    }
+
+    pub(super) fn record_send_at(
+        recorder: &mut StatsRecorder,
+        c2u: bool,
+        bytes: u64,
+        received_at: Instant,
+        attempted_at: Instant,
+        completed_at: Instant,
+    ) {
+        send_add(
+            recorder,
+            c2u,
+            bytes,
+            StatsReceivedPacketV1::for_test(received_at),
+            attempted_at,
+            completed_at,
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests;

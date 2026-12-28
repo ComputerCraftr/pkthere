@@ -1,10 +1,11 @@
-use super::direct::InstrumentedSocket;
-use super::direct_icmp::loopback;
-use super::icmp_dgram::{
-    EchoReplyExpectation, ICMP_SEQUENCE, build_correlated_echo, next_nonce,
-    observe as observe_icmp_dgram,
-};
+use crate::socket_reality::case::ConnectionScenario::DirectConnected;
+use crate::socket_reality::case::icmp_dgram_probe_checksum_mode;
 use crate::socket_reality::case::{ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation};
+use crate::socket_reality::collect::direct::InstrumentedSocket;
+use crate::socket_reality::collect::direct_icmp::loopback;
+use crate::socket_reality::collect::icmp_dgram::{
+    EchoReplyExpectation, ICMP_SEQUENCE, build_correlated_echo, next_nonce, observe,
+};
 use crate::socket_reality::evidence::{
     DirectSocketEvidence, IcmpDgramCollectionOutcome, IcmpDgramSharedIdEvidence, ProbeSocketId,
 };
@@ -72,7 +73,7 @@ pub(super) fn collect(case: &RealityCase) -> io::Result<IcmpDgramSharedIdEvidenc
                 ICMP_DGRAM_FIXED_ID,
                 sequence,
                 &payload_nonce,
-                crate::socket_reality::case::icmp_dgram_probe_checksum_mode(case.domain),
+                icmp_dgram_probe_checksum_mode(case.domain),
             ));
             EchoReplyExpectation {
                 peer: local,
@@ -97,7 +98,7 @@ pub(super) fn collect(case: &RealityCase) -> io::Result<IcmpDgramSharedIdEvidenc
                     continue;
                 }
                 if let Some(outcome) =
-                    observe_icmp_dgram(case.domain, &received, expectation, &mut noise[index])
+                    observe(case.domain, &received, expectation, &mut noise[index])
                 {
                     complete[index] = matches!(outcome, IcmpDgramCollectionOutcome::ReplyObserved);
                     outcomes[index] = outcome;
@@ -129,8 +130,7 @@ fn require_case(case: &RealityCase) -> io::Result<()> {
     if case.operation == RealityOperation::IcmpDgramSharedId
         && case.protocol == SupportedProtocol::ICMP
         && case.socket_type == Type::DGRAM
-        && case.connection_scenario
-            == crate::socket_reality::case::ConnectionScenario::DirectConnected
+        && case.connection_scenario == DirectConnected
     {
         Ok(())
     } else {

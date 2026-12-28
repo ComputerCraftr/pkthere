@@ -1,20 +1,36 @@
 # Source layout policy
 
-Repository policy derives one null-delimited inventory from the tracked Git
-index. It governs Rust, Python, shell files, and extensionless scripts whose
-shebang selects a supported Python or shell interpreter. Generated outputs,
-local evidence, and ignored artifacts are not release source.
+- Repository scope comes from the captured Git candidate tree, not a checked-in
+  source list or live filesystem hash inventory. Nonignored worktree additions,
+  modifications, deletions and modes are included; worktree content wins over
+  partial staging.
+- Governed sources include Rust, Python, shell, and extensionless scripts whose
+  shebang selects a supported interpreter.
+- Generated outputs, local evidence, and ignored artifacts are not release
+  source.
 
-Every governed file is limited to 1,000 physical lines. Rust functions are
-limited to 300 physical lines and structs to 24 fields. There is no minimum
-file size and no module-count target; cohesion and sibling fan-out remain code
-review concerns.
+The same mechanical limits apply to production, crates, tests, support code,
+repository tooling, CI Python, and Docker harnesses:
 
-Rust modules use ordinary module resolution, stay within their Cargo-owned
-source root, and use no more than two module directories below that root.
-`lib.rs` and `mod.rs` are semantic facades: documentation, attributes,
-bodyless module declarations, imports/re-exports, `extern crate`, and type
-aliases are permitted; implementation-bearing items are rejected.
+- at most 1,000 physical lines per source file;
+- at most 300 physical lines per function and 24 fields per Rust struct;
+- at most two source-module directories below an owned source root;
+- at most 24 direct source files and 12 source-bearing child directories;
+- non-facade files require at least 40 non-comment lines.
+
+Entrypoints and facades are recognized from Cargo/Python structure rather than
+path allowlists. A domain that cannot fit these limits must become a cohesive
+sibling domain or workspace tool/crate instead of another nested directory.
+
+Rust modules use ordinary module resolution and remain inside their Cargo-owned
+source root. Analysis runs only on an isolated archive of that tree. The canonical
+inventory must equal its Rust blobs, and the Python AST/import inventory must
+equal its Python blobs. Orphaned,
+unreachable, duplicated, or independently scanned source fails policy.
+
+Imports are module-level and exact. Rust bodies use imported names instead of
+long project-qualified paths; Python uses sorted absolute project imports.
+Wildcards, local imports, and source-path inventories are prohibited.
 
 ## Move procedure
 

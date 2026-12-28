@@ -1,15 +1,19 @@
+use crate::deferred_observability::SocketTransitionActionV1;
+use crate::deferred_observability::SocketTransitionActionV1::MetadataUpdated;
+use crate::deferred_observability::SocketTransitionActionV1::ReconnectedInPlace;
+use crate::deferred_observability::SocketTransitionActionV1::Replaced;
+use crate::deferred_observability::SocketTransitionActionV1::ReplacedCrossFamily;
 use crate::endpoint::LogicalEndpoint;
 use crate::flow_key::{ClientFlowKey, SocketLegFlow};
 use crate::net::managed_socket::ManagedSocket;
 use crate::net::packet_headers::ReceiveParserKernel;
 use crate::net::socket::family_changed;
-use pkthere_socket_policy::{ResolvedSocketPolicy, SocketEvidenceKey};
+use pkthere_socket_policy::v1::{ResolvedSocketPolicy, SocketEvidenceKey};
 use socket2::Type;
 use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ListenerMetadata {
     pub(crate) listen_local_filter: LogicalEndpoint,
     pub(crate) listen_local_kernel_addr: SocketAddr,
@@ -21,7 +25,7 @@ pub(crate) struct ListenerMetadata {
     pub(crate) parser: ReceiveParserKernel,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct UpstreamMetadata {
     pub(crate) upstream_remote_filter: LogicalEndpoint,
     pub(crate) upstream_local_filter: LogicalEndpoint,
@@ -36,7 +40,7 @@ pub(crate) struct UpstreamMetadata {
 #[derive(Clone)]
 pub(super) struct ClientListenState {
     pub(super) sock: ManagedSocket,
-    pub(super) metadata: Arc<ListenerMetadata>,
+    pub(super) metadata: ListenerMetadata,
 }
 
 impl Deref for ClientListenState {
@@ -49,14 +53,20 @@ impl Deref for ClientListenState {
 
 impl DerefMut for ClientListenState {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.metadata)
+        &mut self.metadata
+    }
+}
+
+impl ClientListenState {
+    pub(super) fn terminal_release(self) {
+        self.sock.terminal_release();
     }
 }
 
 #[derive(Clone)]
 pub(super) struct UpstreamState {
     pub(super) sock: ManagedSocket,
-    pub(super) metadata: Arc<UpstreamMetadata>,
+    pub(super) metadata: UpstreamMetadata,
 }
 
 impl Deref for UpstreamState {
@@ -69,7 +79,13 @@ impl Deref for UpstreamState {
 
 impl DerefMut for UpstreamState {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.metadata)
+        &mut self.metadata
+    }
+}
+
+impl UpstreamState {
+    pub(super) fn terminal_release(self) {
+        self.sock.terminal_release();
     }
 }
 
@@ -95,6 +111,27 @@ impl SocketUpdateKind {
             Self::ReconnectedInPlace => "reconnected-in-place",
             Self::Replaced => "replaced",
             Self::ReplacedCrossFamily => "replaced-cross-family",
+        }
+    }
+
+    pub(crate) const fn from_diagnostic_code(value: u64) -> Option<Self> {
+        match value {
+            value if value == Self::Unchanged as u64 => Some(Self::Unchanged),
+            value if value == Self::MetadataUpdated as u64 => Some(Self::MetadataUpdated),
+            value if value == Self::ReconnectedInPlace as u64 => Some(Self::ReconnectedInPlace),
+            value if value == Self::Replaced as u64 => Some(Self::Replaced),
+            value if value == Self::ReplacedCrossFamily as u64 => Some(Self::ReplacedCrossFamily),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn diagnostic_action(self) -> Option<SocketTransitionActionV1> {
+        match self {
+            Self::Unchanged => None,
+            Self::MetadataUpdated => Some(MetadataUpdated),
+            Self::ReconnectedInPlace => Some(ReconnectedInPlace),
+            Self::Replaced => Some(Replaced),
+            Self::ReplacedCrossFamily => Some(ReplacedCrossFamily),
         }
     }
 }
@@ -161,7 +198,7 @@ pub(super) fn decide_upstream_endpoint_update(
     if !upstream_connected {
         if matches!(
             policy.reuse.reresolve_mode,
-            pkthere_socket_policy::SocketReresolveMode::MetadataOnlyWhenUnconnected
+            pkthere_socket_policy::v1::SocketReresolveMode::MetadataOnlyWhenUnconnected
         ) {
             (fresh, ReresolveAction::UpdateMetadataOnly)
         } else {

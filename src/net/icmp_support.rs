@@ -1,50 +1,45 @@
+use crate::authority::OperationId::SocketBind;
+use crate::authority::OperationId::SocketLocalInspection;
+use crate::authority::audited_operation;
 #[cfg(not(miri))]
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicU16, Ordering as AtomOrdering};
 
-use pkthere_socket_policy::{IcmpWildcardIdPolicy, ResolvedIcmpSocketPolicy};
+use pkthere_socket_policy::v1::{IcmpWildcardIdPolicy, ResolvedIcmpSocketPolicy};
 
-static FALLBACK_ICMP_ID: crate::authority::AuthorityAtomic<
-    crate::authority::tags::IdentityAllocation,
-    AtomicU16,
-> = crate::authority::AuthorityAtomic::new_u16(
-    49152,
-    crate::authority::AtomicProtocolId::IdentityGeneration,
-);
+const FALLBACK_ICMP_ID_BASE_V1: u16 = 49_152;
 
-fn next_nonzero_icmp_id() -> u16 {
+fn next_nonzero_icmp_id_excluding(excluded: Option<u16>) -> u16 {
     #[cfg(not(miri))]
     {
         let socket = {
-            let _operation =
-                crate::authority::audited_operation(crate::authority::OperationId::SocketBind);
-            UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            let operation = audited_operation(SocketBind);
+            let result = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+            operation.terminal_release();
+            result
         };
         if let Ok(sock) = socket {
             let local = {
-                let _operation = crate::authority::audited_operation(
-                    crate::authority::OperationId::SocketLocalInspection,
-                );
-                sock.local_addr()
+                let operation = audited_operation(SocketLocalInspection);
+                let result = sock.local_addr();
+                operation.terminal_release();
+                result
             };
             if let Ok(addr) = local {
                 let id = addr.port();
-                if id != 0 {
+                if id != 0 && Some(id) != excluded {
                     return id;
                 }
             }
         }
     }
 
-    // Independent fallback ID allocator: no peer or socket metadata is
-    // published through this counter, and zero is explicitly skipped.
-    match FALLBACK_ICMP_ID.try_update(AtomOrdering::AcqRel, AtomOrdering::Acquire, |id| {
-        id.checked_add(1)
-    }) {
-        Ok(id) if id != 0 => id,
-        Ok(_) | Err(_) => crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
-            "fallback ICMP identifier allocator exhausted"
-        )),
+    // Socket identity already scopes ICMP correlation. The fallback therefore
+    // needs pairwise local/remote exclusion, not a process-global allocator.
+    // Keep the derivation deterministic so concurrent construction cannot race.
+    if Some(FALLBACK_ICMP_ID_BASE_V1) != excluded {
+        FALLBACK_ICMP_ID_BASE_V1
+    } else {
+        FALLBACK_ICMP_ID_BASE_V1 + 1
     }
 }
 
@@ -96,14 +91,17 @@ pub(crate) fn choose_upstream_icmp_ids(
                     ignored_kernel_id,
                 };
             }
-            let id = next_nonzero_icmp_id();
+            let id = next_nonzero_icmp_id_excluding(None);
             (id, IcmpIdSource::Generated)
         } else if req_local_id != 0 {
             (req_local_id, IcmpIdSource::Requested)
         } else if req_remote_id != 0 {
             (req_remote_id, IcmpIdSource::Collapsed)
         } else {
-            (next_nonzero_icmp_id(), IcmpIdSource::Generated)
+            (
+                next_nonzero_icmp_id_excluding(None),
+                IcmpIdSource::Generated,
+            )
         };
 
         return ChosenIcmpIds {
@@ -125,12 +123,18 @@ pub(crate) fn choose_upstream_icmp_ids(
     let (remote, remote_source) = if req_remote_id != 0 {
         (req_remote_id, IcmpIdSource::Requested)
     } else {
-        (next_nonzero_icmp_id(), IcmpIdSource::Generated)
+        (
+            next_nonzero_icmp_id_excluding(None),
+            IcmpIdSource::Generated,
+        )
     };
     let (local, local_source) = if req_local_id != 0 {
         (req_local_id, IcmpIdSource::Requested)
     } else {
-        (next_nonzero_icmp_id(), IcmpIdSource::Generated)
+        (
+            next_nonzero_icmp_id_excluding(Some(remote)),
+            IcmpIdSource::Generated,
+        )
     };
 
     ChosenIcmpIds {

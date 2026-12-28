@@ -1,14 +1,16 @@
-use crate::fixtures::{
-    INDEPENDENT_IDS_PAYLOAD, MULTIHOP_NODE_TIMEOUT_SECS, REALITY_RELOCK_TIMEOUT_SECS, localhost_ip,
-};
+use crate::fixtures::{INDEPENDENT_IDS_PAYLOAD, localhost_ip};
 use crate::forwarder::{
     ForwarderConfig, ForwarderSession, launch_forwarder, launch_forwarder_with_extra_args,
 };
-use crate::matrix::bind_client_or_skip;
+use crate::matrix::bind_required_client;
 use crate::network::{localhost_addr, render_icmp_arg, spawn_udp_echo_server, udp_listen_arg};
 use crate::packet_diagnostics::{DiagnosticKind, parse_diagnostic_line};
 use crate::runtime_asserts::wait_for_session_stats_matching;
+use crate::socket_reality::case::ConnectionScenario::DirectUnconnected;
 use crate::socket_reality::case::RealityCase;
+use crate::socket_reality::case::RealityOperation::ListenerRebind;
+use crate::socket_reality::case::RealityOperation::ListenerRelock;
+use crate::socket_reality::case::RealityOperation::UpstreamReconnect;
 use crate::socket_reality::evidence::{
     CallResult, ClientReceiveEvidence, ExitStatusEvidence, ForwarderEvidence,
     ForwarderLifecycleEvidence, ForwarderProcessEvidence,
@@ -17,41 +19,45 @@ use crate::socket_reality::witness::{
     ClientSendObservation, UdpWitness, client_send_observation, parse_probe_id, probe_payload,
 };
 use crate::timing::{
-    CLIENT_WAIT_MS, DRAIN_WAIT_MS, MAX_WAIT_SECS, RETRY_RECV_WAIT_MS, STATS_WAIT_MS,
-    TEST_RETRY_INTERVAL,
+    CHILD_FORCED_REAP_WAIT, CHILD_TERMINATION_GRACE, CLIENT_WAIT, DRAIN_WAIT, HARNESS_EVENT_WAIT,
+    MULTIHOP_NODE_TIMEOUT_SECS, REALITY_RELOCK_TIMEOUT_SECS, RETRY_RECEIVE_WAIT,
+    STATS_OBSERVATION_WAIT, TEST_RETRY_INTERVAL,
 };
-use pkthere_socket_policy::SocketRole;
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 const CLIENT_SOURCE_ID: u16 = 40000;
 const CLIENT_REPLY_ID: u16 = 40001;
 const SERVER_LISTEN_ID: u16 = 9999;
 const SERVER_SOURCE_ID: u16 = 7777;
-const NEGATIVE_WINDOW: Duration = DRAIN_WAIT_MS;
 static NEXT_LIFECYCLE_FILE: AtomicU64 = AtomicU64::new(1);
 
 pub fn collect_raw_four_id(case: &RealityCase) -> io::Result<ForwarderEvidence> {
     if !matches!(case.domain, Domain::IPV4 | Domain::IPV6)
         || case.protocol != SupportedProtocol::ICMP
         || case.socket_type != Type::RAW
-        || case.connection_scenario
-            != crate::socket_reality::case::ConnectionScenario::DirectUnconnected
+        || case.connection_scenario != DirectUnconnected
     {
         return Err(io::Error::other(format!(
             "RAW four-ID collector does not support case {case:?}"
         )));
     }
 
-    let client = bind_client_or_skip(case.domain)
-        .ok_or_else(|| io::Error::other("UDP client bind unavailable for RAW reality domain"))?;
+    let client = bind_required_client(case.domain);
     let echo_server = spawn_udp_echo_server(case.domain)?;
     let udp_upstream = echo_server.address();
     let local_ip = localhost_ip(case.domain);
@@ -75,7 +81,7 @@ pub fn collect_raw_four_id(case: &RealityCase) -> io::Result<ForwarderEvidence> 
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "drops", "handles", "handshake"],
+        debug_logs: &["packet-dump", "drops", "sockets", "handshake"],
         diagnostic_label: Some("socket-reality-raw-b"),
         icmp_handshake_timeout_secs: None,
     });
@@ -99,7 +105,7 @@ pub fn collect_raw_four_id(case: &RealityCase) -> io::Result<ForwarderEvidence> 
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "drops", "handles", "handshake"],
+        debug_logs: &["packet-dump", "drops", "sockets", "handshake"],
         diagnostic_label: Some("socket-reality-raw-a"),
         icmp_handshake_timeout_secs: None,
     });
@@ -120,8 +126,8 @@ pub fn collect_raw_four_id(case: &RealityCase) -> io::Result<ForwarderEvidence> 
 }
 
 fn collect_four_id_client_reply(client: &UdpSocket) -> io::Result<CallResult<Vec<u8>>> {
-    client.set_read_timeout(Some(RETRY_RECV_WAIT_MS))?;
-    let deadline = Instant::now() + CLIENT_WAIT_MS;
+    client.set_read_timeout(Some(RETRY_RECEIVE_WAIT))?;
+    let deadline = Instant::now() + CLIENT_WAIT;
     loop {
         client.send(INDEPENDENT_IDS_PAYLOAD)?;
         let mut received = vec![0u8; 2048];
@@ -140,15 +146,9 @@ fn collect_four_id_client_reply(client: &UdpSocket) -> io::Result<CallResult<Vec
 
 pub fn collect_lifecycle(case: &RealityCase) -> io::Result<ForwarderLifecycleEvidence> {
     match case.operation {
-        crate::socket_reality::case::RealityOperation::UpstreamReconnect => {
-            collect_upstream_reconnect(case)
-        }
-        crate::socket_reality::case::RealityOperation::ListenerRelock => {
-            collect_listener_relock(case)
-        }
-        crate::socket_reality::case::RealityOperation::ListenerRebind => {
-            collect_listener_rebind(case)
-        }
+        UpstreamReconnect => collect_upstream_reconnect(case),
+        ListenerRelock => collect_listener_relock(case),
+        ListenerRebind => collect_listener_rebind(case),
         _ => Err(io::Error::other(format!(
             "lifecycle collector does not execute {case:?}"
         ))),
@@ -196,7 +196,7 @@ fn collect_upstream_reconnect(case: &RealityCase) -> io::Result<ForwarderLifecyc
         started,
         (&mut sends, &mut receives),
     )?;
-    thread::sleep(NEGATIVE_WINDOW);
+    thread::sleep(DRAIN_WAIT);
     let command_arguments = session.command_arguments().to_vec();
     let process = capture_process(&mut session, "lifecycle-forwarder", command_arguments)?;
     fs::remove_file(&resolver_path).ok();
@@ -207,7 +207,7 @@ fn collect_upstream_reconnect(case: &RealityCase) -> io::Result<ForwarderLifecyc
         client_sends: sends,
         client_receives: receives,
         endpoint_observations: observations,
-        negative_observation_window: NEGATIVE_WINDOW,
+        negative_observation_window: DRAIN_WAIT,
     })
 }
 
@@ -256,7 +256,7 @@ fn collect_listener_rebind(case: &RealityCase) -> io::Result<ForwarderLifecycleE
         (&mut sends, &mut receives),
     )?;
     send_probe_without_reply(&client_a, listen_a, 13, 3, started, &mut sends);
-    thread::sleep(NEGATIVE_WINDOW);
+    thread::sleep(DRAIN_WAIT);
     let command_arguments = session.command_arguments().to_vec();
     let process = capture_process(&mut session, "lifecycle-forwarder", command_arguments)?;
     fs::remove_file(&resolver_path).ok();
@@ -265,7 +265,7 @@ fn collect_listener_rebind(case: &RealityCase) -> io::Result<ForwarderLifecycleE
         client_sends: sends,
         client_receives: receives,
         endpoint_observations: upstream.observations(),
-        negative_observation_window: NEGATIVE_WINDOW,
+        negative_observation_window: DRAIN_WAIT,
     })
 }
 
@@ -313,7 +313,7 @@ fn collect_listener_relock(case: &RealityCase) -> io::Result<ForwarderLifecycleE
         (&mut sends, &mut receives),
     )?;
     let client_b_key = client_b.local_addr()?.to_string();
-    let stats = wait_for_session_stats_matching(&mut session, STATS_WAIT_MS, |stats| {
+    let stats = wait_for_session_stats_matching(&mut session, STATS_OBSERVATION_WAIT, |stats| {
         stats["worker_flows"].as_array().is_some_and(|flows| {
             flows.iter().any(|flow| {
                 flow["locked"].as_bool() == Some(true)
@@ -327,7 +327,7 @@ fn collect_listener_relock(case: &RealityCase) -> io::Result<ForwarderLifecycleE
             stats.failure_details()
         )));
     }
-    thread::sleep(NEGATIVE_WINDOW);
+    thread::sleep(DRAIN_WAIT);
     let command_arguments = session.command_arguments().to_vec();
     let process = capture_process(&mut session, "lifecycle-forwarder", command_arguments)?;
     Ok(ForwarderLifecycleEvidence {
@@ -335,7 +335,7 @@ fn collect_listener_relock(case: &RealityCase) -> io::Result<ForwarderLifecycleE
         client_sends: sends,
         client_receives: receives,
         endpoint_observations: upstream.observations(),
-        negative_observation_window: NEGATIVE_WINDOW,
+        negative_observation_window: DRAIN_WAIT,
     })
 }
 
@@ -361,7 +361,7 @@ fn udp_forwarder_config(
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "drops", "handles"],
+        debug_logs: &["packet-dump", "drops", "sockets"],
         diagnostic_label: Some("socket-reality-lifecycle"),
         icmp_handshake_timeout_secs: None,
     }
@@ -398,7 +398,7 @@ fn configured_client(destination: SocketAddr) -> io::Result<UdpSocket> {
 
 fn configured_unconnected_client(domain: Domain) -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind(localhost_addr(domain, 0))?;
-    socket.set_read_timeout(Some(RETRY_RECV_WAIT_MS))?;
+    socket.set_read_timeout(Some(RETRY_RECEIVE_WAIT))?;
     Ok(socket)
 }
 
@@ -466,7 +466,7 @@ fn send_probe_until_reply(
     ),
 ) -> io::Result<()> {
     let (sends, receives) = evidence;
-    let deadline = Instant::now() + CLIENT_WAIT_MS;
+    let deadline = Instant::now() + CLIENT_WAIT;
     let mut attempt = 0;
     while Instant::now() < deadline {
         let matched = send_probe(
@@ -488,7 +488,7 @@ fn send_probe_until_reply(
         io::ErrorKind::TimedOut,
         format!(
             "lifecycle probe {probe_id} did not receive a reply from {destination} within {:?}\n{}",
-            CLIENT_WAIT_MS,
+            CLIENT_WAIT,
             session.diagnostic_snapshot(100),
         ),
     ))
@@ -564,17 +564,14 @@ fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let destination: Vec<u16> = destination
         .as_os_str()
         .encode_wide()
         .chain(Some(0))
         .collect();
+    // SAFETY: both UTF-16 buffers are NUL-terminated and remain alive for the
+    // complete synchronous replacement call.
     let result = unsafe {
         MoveFileExW(
             source.as_ptr(),
@@ -599,8 +596,8 @@ fn wait_for_resolver_revision(session: &mut ForwarderSession, revision: u64) -> 
 }
 
 fn wait_for_flow_clear_commit(session: &mut ForwarderSession) -> io::Result<()> {
-    session.wait_for_stderr_line(
-        Instant::now() + MAX_WAIT_SECS,
+    let result = session.wait_for_stderr_line(
+        Instant::now() + HARNESS_EVENT_WAIT,
         "socket-reality flow-clear commit",
         |line| {
             let (kind, value) = parse_diagnostic_line(line).ok().flatten()?;
@@ -609,7 +606,13 @@ fn wait_for_flow_clear_commit(session: &mut ForwarderSession) -> io::Result<()> 
                 && value["event"] == "flow-clear-committed")
                 .then_some(())
         },
-    )
+    );
+    result.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{error}\n{}", session.diagnostic_snapshot(100)),
+        )
+    })
 }
 
 fn wait_for_output(
@@ -618,7 +621,7 @@ fn wait_for_output(
 ) -> io::Result<()> {
     let result = session
         .wait_for_output(
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "socket-reality lifecycle evidence",
             |output| predicate(&output.stderr_lossy()),
         )
@@ -654,11 +657,8 @@ fn capture_process(
     label: &str,
     command_arguments: Vec<String>,
 ) -> io::Result<ForwarderProcessEvidence> {
-    let completed = session.terminate(
-        Instant::now()
-            + crate::timing::CHILD_TERMINATION_GRACE
-            + crate::timing::CHILD_FORCED_REAP_WAIT,
-    )?;
+    let completed =
+        session.terminate(Instant::now() + CHILD_TERMINATION_GRACE + CHILD_FORCED_REAP_WAIT)?;
     let status = Some(ExitStatusEvidence::from(completed.exit.clone()));
     let stdout = completed.output.stdout_lossy();
     let stderr = completed.output.stderr_lossy();

@@ -1,5 +1,5 @@
 x-alpine-service: &alpine-service
-  image: pkthere-alpine-reality
+  image: ${PKTHERE_REALITY_IMAGE:?set PKTHERE_REALITY_IMAGE to the candidate-bound image}
   init: true
   user: "0:0"
   cap_drop: ["ALL"]
@@ -29,7 +29,7 @@ services:
     profiles: ["topology"]
     depends_on: [echo]
     command: ["node-b"]
-    cap_add: ["NET_RAW", "SETUID", "SETGID"]
+    cap_add: ["NET_RAW", "SETPCAP", "SETUID", "SETGID"]
     networks:
       reality-net:
         ipv4_address: ${NODE_B_IP}
@@ -39,7 +39,7 @@ services:
     profiles: ["topology"]
     depends_on: [node-b]
     command: ["node-a"]
-    cap_add: ["NET_RAW", "SETUID", "SETGID"]
+    cap_add: ["NET_RAW", "SETPCAP", "SETUID", "SETGID"]
     networks:
       reality-net:
         ipv4_address: ${NODE_A_IP}
@@ -77,7 +77,7 @@ services:
     profiles: ["timeout"]
     depends_on: [blackhole]
     command: ["timeout-node"]
-    cap_add: ["NET_RAW", "SETUID", "SETGID"]
+    cap_add: ["NET_RAW", "SETPCAP", "SETUID", "SETGID"]
     networks:
       reality-net:
         ipv4_address: ${TIMEOUT_NODE_IP}

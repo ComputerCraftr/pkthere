@@ -2,100 +2,117 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import shlex
-import shutil
 import subprocess
-import sys
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from ci.pkthere_ci.cargo import (
-    cargo_executables,
-    resolve_test_executable,
+from ci.pkthere_ci.candidate_plan import (
+    candidate_execution_is_claimed,
+    candidate_plan_path,
+    execution_owner_platforms,
+    load_catalog,
+    local_execution_operation_ids,
+    require_isolated_candidate_root,
 )
+from ci.pkthere_ci.cargo import cargo_benchmark_targets, cargo_executables
 from ci.pkthere_ci.ci_commands import (
-    AUTHORITY_PROFILE_NAME,
+    REPOSITORY_POLICY_FEATURE,
+    WORKSPACE_TARGETS,
     CommandSpec,
     QualityInventory,
     aarch64_musl_commands,
     alpine_build_commands,
     alpine_runtime_commands,
     authority_build_arguments,
-    authority_stress_build_arguments,
-    authority_test_command,
+    authority_evidence_build_arguments,
     miri_setup_commands,
     msrv_commands,
     quality_bootstrap_commands,
     quality_commands,
-    release_stress_commands,
     workspace_test_command,
 )
-from ci.pkthere_ci.ci_tool_versions import load_ci_tool_versions
-from ci.pkthere_ci.command_runner import (
-    CommandResult,
-    CommandRunner,
-    CommandTimeoutError,
-    console_output,
-    exception_details,
-    report_failure,
+from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
+from ci.pkthere_ci.evidence.allocation_registry import (
+    allocation_evidence_outcomes,
+    bind_allocation_evidence_tests,
+    load_allocation_evidence_records,
+    require_exact_allocation_evidence_execution,
 )
-from ci.pkthere_ci.evidence_types import ArtifactIdentity
+from ci.pkthere_ci.evidence.records import regenerate_repository_records
+from ci.pkthere_ci.evidence.registry import authority_evidence_records
+from ci.pkthere_ci.evidence.types import (
+    record_evidence_bindings,
+    workspace_path,
+)
+from ci.pkthere_ci.loom_completeness import require_complete_deep_loom
 from ci.pkthere_ci.macos_profile import (
-    SUPPORTED_TARGETS,
-    deterministic_bundle_manifest,
-    parse_dwarfdump_uuids,
-    parse_rustc_host,
-    profiling_environment,
-    profiling_paths,
-    resolve_dwarf_payload,
     sha256_file,
 )
-from ci.pkthere_ci.miri_manifest import MIRI_BOUNDARY_TESTS
+from ci.pkthere_ci.miri_manifest import (
+    MiriBoundarySelection,
+    exact_miri_batch_tests,
+    miri_boundary_tests,
+)
+from ci.pkthere_ci.platform_result import write_platform_ci_result
 from ci.pkthere_ci.platform_selection import (
     NativePlatform,
+    authority_stress_tests_for_platform,
+    authority_tests_for_platform,
     native_platform,
 )
-from ci.pkthere_ci.provenance import (
-    candidate_file_paths,
-    record_source_provenance,
-    workspace_source_identity,
+from ci.pkthere_ci.reality_runner import RealityRunnerMixin
+from ci.pkthere_ci.runner_support import (
+    CI_PHASE_FAILURES,
+    ROOT,
+    platform_environment,
 )
-from ci.pkthere_ci.selection_arguments import ExecutionIsolation
+from ci.pkthere_ci.selection_arguments import (
+    CargoTestSelection,
+    TestScheduler,
+)
 from ci.pkthere_ci.test_discovery import (
-    listed_rust_tests,
-    require_exactly_one_listed_rust_test,
-    require_listed_rust_test,
+    require_executed_rust_test_suite,
     require_nonempty_rust_tests,
 )
-from ci.pkthere_ci.test_manifest import (
-    CORE_AUTHORITY_TESTS,
-    NEGATIVE_AUTHORITY_SMOKE_TESTS,
-    PRIVILEGED_ICMP_TESTS,
-    RAW_ICMP_TEST_ENVIRONMENT,
-    RAW_SOCKET_REALITY_TEST,
-    UNPRIVILEGED_SOCKET_REALITY_TESTS,
-    authority_stress_tests_for_platform,
-    privileged_icmp_tests_for_platform,
-)
+from ci.pkthere_ci.test_manifest import catalog_owned_test_names
 from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
+    MIRI_BATCH_TIMEOUT_SECONDS,
+    load_ci_tool_versions,
 )
-
-ROOT = Path(__file__).resolve().parents[2]
-CI_PHASE_FAILURES = (
-    ExceptionGroup,
-    OSError,
-    RuntimeError,
-    subprocess.SubprocessError,
-)
-PLATFORM_RESULT_SCHEMA = 2
+from docker.alpine.ci import Orchestrator
 
 
-class TestRunner:
+def _bind_allocation_evidence_selections(
+    selections: tuple[CargoTestSelection, ...],
+    platform: str,
+    source_to_bound: Mapping[str, str],
+) -> dict[str, CargoTestSelection]:
+    """Bind catalog owners to an already selected measured execution."""
+    bound: dict[str, CargoTestSelection] = {}
+    for selection in selections:
+        if platform not in selection.required_platforms:
+            continue
+        if (
+            selection.scheduler is not TestScheduler.NATIVE
+            or selection.expected_failure is not None
+            or selection.test_name not in source_to_bound
+            or selection.test_name in bound
+        ):
+            raise RuntimeError(
+                "allocation evidence does not bind uniquely to its measured selector"
+            )
+        bound[selection.test_name] = selection
+    return bound
+
+
+class TestRunner(RealityRunnerMixin):
+    __test__ = False
+
     def __init__(
         self,
         log_file: Path,
@@ -106,66 +123,521 @@ class TestRunner:
         self.runner = runner or CommandRunner()
         self.platform = native_platform() if platform is None else platform
         self.platform_environment = self._platform_environment()
+        self._candidate_cache_lease = None
+        self._candidate_cache_state = None
+        self._candidate_sealed_root = None
+        self._candidate_plan_identity = None
+        self._candidate_workspace_tests = ()
+        self._active_candidate_phase = None
+        self._candidate_execution_receipts = []
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.log_file.write_text("", encoding="utf-8")
 
     def _platform_environment(self) -> dict[str, str]:
-        if self.platform is not NativePlatform.FREEBSD:
-            return {}
-        temporary = Path(tempfile.gettempdir())
-        return {
-            "CARGO_TARGET_DIR": os.environ.get(
-                "CARGO_TARGET_DIR",
-                str(temporary / "pkthere-target"),
-            ),
-            "PKTHERE_AUTHORITY_TARGET_DIR": os.environ.get(
-                "PKTHERE_AUTHORITY_TARGET_DIR",
-                str(temporary / "pkthere-authority-target"),
-            ),
+        return platform_environment(self.platform)
+
+    @staticmethod
+    def _selection_build_invocations(
+        selections: tuple[CargoTestSelection, ...],
+    ) -> tuple[tuple[str, ...], ...]:
+        owners = {
+            (selection.package, selection.target_flag, selection.target_name)
+            for selection in selections
         }
+        return tuple(
+            (
+                "cargo",
+                *authority_evidence_build_arguments(package, target_flag, target_name),
+            )
+            for package, target_flag, target_name in sorted(
+                owners, key=lambda owner: tuple(value or "" for value in owner)
+            )
+        )
 
     def quality(self) -> None:
+        metadata_command = (
+            "cargo",
+            "metadata",
+            "--locked",
+            "--no-deps",
+            "--format-version",
+            "1",
+        )
+        discovery_claimed = self._begin_behavioral_phase(
+            "quality-discovery", (metadata_command,)
+        )
+        discovery_succeeded = False
+        try:
+            self._record_candidate_cargo_invocation(metadata_command)
+            metadata = self._run("Discover Cargo benchmark targets", metadata_command)
+            discovery_succeeded = True
+        finally:
+            self._finish_behavioral_phase(
+                discovery_claimed, succeeded=discovery_succeeded
+            )
         inventory = QualityInventory(
-            rust=self._candidate_files("Rust", ("*.rs",)),
             python=self._candidate_files("Python", ("*.py", "*.pyi")),
             toml=self._candidate_files("TOML", ("*.toml",)),
             shell=self._candidate_files(
                 "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh")
             ),
+            benchmarks=cargo_benchmark_targets(metadata.stdout),
         )
-        for command in quality_commands(ROOT, inventory):
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
+        commands = quality_commands(ROOT, inventory)
+        self._guarded_commands("quality", commands)
+
+    def local_commit_ready(self) -> None:
+        """Run every pre-commit owner available on macOS and local Colima.
+
+        Cross-platform owners that require Windows or FreeBSD remain explicit
+        post-commit CI obligations. This operation emits no release receipt and
+        never stages or commits the candidate.
+        """
+        if self.platform is not NativePlatform.MACOS:
+            raise RuntimeError("local commit readiness requires the macOS host domain")
+        if not candidate_execution_is_claimed():
+            raise RuntimeError("local commit readiness requires an isolated candidate")
+        plan_path = candidate_plan_path(ROOT).resolve()
+        plan_bytes = plan_path.read_bytes()
+        plan = load_catalog(plan_path)
+        candidate_tree = str(plan["candidate_tree"])
+        phase_owners: frozenset[tuple[str, str, str]] = frozenset()
+        future_ci: frozenset[str] = frozenset()
+        required = local_execution_operation_ids(plan)
+        report_path = plan_path.parent / "local-commit-ready.json"
+        completed: list[str] = []
+        missing_receipts: list[tuple[str, str, str]] = []
+        unexpected_receipts: list[tuple[str, str, str]] = []
+        missing_operation_receipts: list[str] = []
+        unexpected_operation_receipts: list[str] = []
+        failure: BaseException | None = None
+        self._candidate_execution_receipts.clear()
+        operations = (
+            ("quality-bootstrap", self.quality_bootstrap),
+            ("quality", self.quality),
+            ("platform-native", self.platform_ci),
+            ("authority", lambda: self.authority_audit(deep=True)),
+            ("stress", self.release_stress),
+            ("allocation", self.allocation_audit),
+            ("miri", self.miri_boundaries),
+            ("msrv", self.msrv),
+            (
+                "dependencies",
+                lambda: self.record_dependencies(plan_path.parent / "dependencies"),
+            ),
+            ("portable-aarch64-musl", self.aarch64_musl),
+            ("alpine-image", self._build_local_candidate_image),
+            ("alpine-runtime", self.alpine_runtime),
+        )
+        try:
+            phase_owners, future_ci = self._local_commit_owner_projection(plan)
+            if not phase_owners:
+                raise RuntimeError(
+                    "local commit readiness selected zero execution owners"
+                )
+            if tuple(name for name, _ in operations) != required:
+                raise RuntimeError("local commit phase implementation is incomplete")
+            for name, operation in operations:
+                operation()
+                completed.append(name)
+            expected_receipts = set(phase_owners)
+            actual_receipts = {
+                (str(row["owner"]), str(row["platform"]), str(row["phase"]))
+                for row in self._candidate_execution_receipts
+            }
+            missing_receipts = sorted(expected_receipts - actual_receipts)
+            unexpected_receipts = sorted(actual_receipts - expected_receipts)
+            if missing_receipts or unexpected_receipts:
+                raise RuntimeError(
+                    "local commit readiness execution receipts do not equal the owner graph"
+                )
+            # Scheduling rows deliberately cannot mint execution terminals.
+            # Operation-specific adapters populate this only once their exact
+            # behavioral boundary is implemented and validated.
+            missing_operation_receipts = sorted(set(required))
+            unexpected_operation_receipts = []
+            if missing_operation_receipts or unexpected_operation_receipts:
+                raise RuntimeError(
+                    "local commit readiness operation receipts do not equal the source graph"
+                )
+        except (
+            ExceptionGroup,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            subprocess.SubprocessError,
+            KeyboardInterrupt,
+            SystemExit,
+        ) as error:
+            failure = error
+        finally:
+            actual_receipts = {
+                (str(row["owner"]), str(row["platform"]), str(row["phase"]))
+                for row in self._candidate_execution_receipts
+            }
+            missing_receipts = sorted(set(phase_owners) - actual_receipts)
+            unexpected_receipts = sorted(actual_receipts - set(phase_owners))
+            operation_receipts: set[str] = set()
+            missing_operation_receipts = sorted(set(required) - operation_receipts)
+            unexpected_operation_receipts = sorted(operation_receipts - set(required))
+            unchanged = plan_path.read_bytes() == plan_bytes
+            if unchanged:
+                try:
+                    require_isolated_candidate_root(ROOT)
+                except (OSError, RuntimeError, TypeError, ValueError) as error:
+                    unchanged = False
+                    if failure is None:
+                        failure = error
+                    else:
+                        failure.add_note(
+                            f"secondary final candidate recapture failure: {error}"
+                        )
+            report = {
+                "candidate_tree": candidate_tree,
+                "complete": failure is None
+                and unchanged
+                and tuple(completed) == required
+                and not missing_receipts
+                and not unexpected_receipts
+                and not missing_operation_receipts
+                and not unexpected_operation_receipts,
+                "completed_phases": completed,
+                "execution_receipts": sorted(
+                    self._candidate_execution_receipts,
+                    key=lambda row: (
+                        str(row["phase"]),
+                        str(row["platform"]),
+                        str(row["owner"]),
+                    ),
+                ),
+                "future_ci_platforms": sorted(future_ci),
+                "local_execution_owners": self._local_execution_owner_report(
+                    plan, phase_owners
+                ),
+                "local_execution_owner_count": len(phase_owners),
+                "local_execution_owners_by_phase": {
+                    phase: sum(
+                        1 for _, _, owner_phase in phase_owners if owner_phase == phase
+                    )
+                    for phase in sorted(
+                        {owner_phase for _, _, owner_phase in phase_owners}
+                    )
+                },
+                "required_phases": list(required),
+                "receipt_count": len(self._candidate_execution_receipts),
+                "receipt_missing": [list(identity) for identity in missing_receipts],
+                "receipt_unexpected": [
+                    list(identity) for identity in unexpected_receipts
+                ],
+                "operation_receipt_missing": missing_operation_receipts,
+                "operation_receipt_unexpected": unexpected_operation_receipts,
+                "schema": 1,
+            }
+            temporary = report_path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            os.replace(temporary, report_path)
+            if not unchanged:
+                mutation = RuntimeError(
+                    "candidate plan changed during local commit readiness"
+                )
+                if failure is None:
+                    failure = mutation
+                else:
+                    failure.add_note(str(mutation))
+        if failure is not None:
+            raise failure
+
+    def _local_commit_owner_projection(
+        self, plan: Mapping[str, object]
+    ) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+        evidence = plan.get("evidence")
+        allocations = plan.get("allocation_evidence")
+        if (
+            not isinstance(evidence, list)
+            or not evidence
+            or not isinstance(allocations, list)
+            or not allocations
+        ):
+            raise RuntimeError("local commit readiness selected zero evidence owners")
+        supported_platforms = {platform.value for platform in NativePlatform}
+        known_phases = {
+            "allocation",
+            "authority",
+            "platform-native",
+            "platform-reality-native",
+            "quality",
+            "stress",
+        }
+        owners: set[tuple[str, str, str]] = set()
+        future: set[str] = set()
+        rows = (*evidence, *allocations)
+        for row in rows:
+            if not isinstance(row, dict):
+                raise TypeError("local commit readiness owner is malformed")
+            identity = row.get("evidence_id", row.get("owner_id"))
+            phase = row.get("ci_phase")
+            if (
+                not isinstance(identity, str)
+                or not identity
+                or not isinstance(phase, str)
+            ):
+                raise RuntimeError("local commit readiness owner identity is malformed")
+            if phase not in known_phases:
+                raise RuntimeError(f"local commit readiness has unmapped phase {phase}")
+            evidence_class = row.get("evidence_class")
+            isolation = row.get("execution_isolation")
+            if isolation == "alpine-musl":
+                executor = "alpine-runtime"
+            elif evidence_class == "structural-policy":
+                executor = "quality"
+            else:
+                executor = {
+                    "allocation": "allocation",
+                    "authority": "authority",
+                    "platform-native": "platform-native",
+                    "platform-reality-native": "platform-native",
+                    "quality": "quality",
+                    "stress": "stress",
+                }[phase]
+            platforms = execution_owner_platforms(plan, row)
+            unsupported = platforms - supported_platforms
+            if unsupported:
+                raise RuntimeError(
+                    "local commit readiness has no post-commit runner for "
+                    + ", ".join(sorted(unsupported))
+                )
+            local_platforms = (
+                {NativePlatform.LINUX.value}
+                if isolation == "alpine-musl"
+                else {self.platform.value}
+            )
+            applicable = platforms & local_platforms
+            for platform in applicable:
+                self._workflow_owner_for_execution(plan, row, platform)
+            owners.update((identity, platform, executor) for platform in applicable)
+            future.update(platforms - local_platforms)
+        if len(owners) != sum(
+            len(
+                execution_owner_platforms(plan, row)
+                & (
+                    {NativePlatform.LINUX.value}
+                    if row.get("execution_isolation") == "alpine-musl"
+                    else {self.platform.value}
+                )
+            )
+            for row in rows
+            if isinstance(row, dict)
+        ):
+            raise RuntimeError(
+                "local commit readiness selected duplicate execution owners"
+            )
+        return frozenset(owners), frozenset(future)
+
+    @staticmethod
+    def _workflow_owner_for_execution(
+        plan: Mapping[str, object],
+        owner: Mapping[str, object],
+        platform: str,
+    ) -> str:
+        domain = owner.get("execution_domain")
+        phase = owner.get("ci_phase")
+        rows = plan.get("execution_domain_owners")
+        if (
+            not isinstance(domain, str)
+            or not isinstance(phase, str)
+            or not isinstance(rows, list)
+        ):
+            raise TypeError("execution owner has no generated workflow domain")
+        matches = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise TypeError("execution-domain workflow owner is malformed")
+            platforms = row.get("required_platforms")
+            if (
+                row.get("execution_domain") == domain
+                and row.get("ci_phase") == phase
+                and isinstance(platforms, list)
+                and platform in platforms
+            ):
+                workflow_owner = row.get("workflow_owner")
+                if not isinstance(workflow_owner, str) or not workflow_owner:
+                    raise RuntimeError("execution-domain workflow owner is malformed")
+                matches.append(workflow_owner)
+        if len(matches) != 1:
+            raise RuntimeError(
+                "execution owner does not resolve to exactly one workflow owner: "
+                f"domain={domain}, phase={phase}, platform={platform}"
+            )
+        return matches[0]
+
+    def _local_execution_owner_report(
+        self,
+        plan: Mapping[str, object],
+        owners: frozenset[tuple[str, str, str]],
+    ) -> list[dict[str, str]]:
+        evidence = plan.get("evidence")
+        allocations = plan.get("allocation_evidence")
+        if not isinstance(evidence, list) or not isinstance(allocations, list):
+            raise TypeError("candidate plan has no evidence owner graph")
+        owner_rows = (*evidence, *allocations)
+        rows: list[dict[str, str]] = []
+        for identity, platform, executor in sorted(owners):
+            matches = [
+                row
+                for row in owner_rows
+                if isinstance(row, dict)
+                and row.get("evidence_id", row.get("owner_id")) == identity
+            ]
+            if len(matches) != 1:
+                raise RuntimeError(
+                    f"execution identity {identity} has no unique evidence owner"
+                )
+            rows.append(
+                {
+                    "execution_owner": identity,
+                    "local_phase": executor,
+                    "platform": platform,
+                    "workflow_owner": self._workflow_owner_for_execution(
+                        plan, matches[0], platform
+                    ),
+                }
+            )
+        return rows
+
+    def _build_local_candidate_image(self) -> None:
+        """Build the staged runtime through its content-addressed local tag."""
+        candidate_claimed = self._begin_behavioral_phase("alpine-image", ())
+        succeeded = False
+        try:
+            manifest_path = ROOT / ".artifacts/alpine/portable-artifact-evidence.json"
+            manifest_bytes = manifest_path.read_bytes()
+            manifest: object = json.loads(manifest_bytes)
+            if not isinstance(manifest, dict):
+                raise TypeError("staged Alpine candidate manifest is malformed")
+            plan = load_catalog(candidate_plan_path(ROOT))
+            for field in ("candidate_tree", "runtime_tree", "object_format"):
+                if manifest.get(field) != plan.get(field):
+                    raise RuntimeError(f"staged Alpine candidate has the wrong {field}")
+            digest = hashlib.sha256(manifest_bytes).hexdigest()
+            tag = f"pkthere-alpine-reality:{digest}"
+            command = (
+                "docker",
+                "buildx",
+                "build",
+                "--load",
+                "--file",
+                "docker/alpine/Dockerfile",
+                "--tag",
+                tag,
+                "--build-arg",
+                f"PKTHERE_CANDIDATE_MANIFEST_SHA256={digest}",
+                "--build-arg",
+                f"PKTHERE_CANDIDATE_TREE={manifest['candidate_tree']}",
+                "--build-arg",
+                f"PKTHERE_GIT_OBJECT_FORMAT={manifest['object_format']}",
+                "--build-arg",
+                f"PKTHERE_RUNTIME_TREE={manifest['runtime_tree']}",
+                ".",
+            )
+            self._run(
+                "Build content-addressed local Alpine reality image",
+                command,
+                timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
+            )
+            image_evidence = candidate_plan_path(ROOT).parent / "image-check"
+            Orchestrator(
+                image_evidence, runner=self.runner
+            ).require_staged_candidate_image()
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def quality_bootstrap(self) -> None:
-        for command in quality_bootstrap_commands(ROOT):
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-            )
+        self._guarded_commands("quality-bootstrap", quality_bootstrap_commands(ROOT))
 
     def msrv(self) -> None:
-        for command in msrv_commands():
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-            )
+        self._guarded_commands("msrv", msrv_commands())
 
-    def release_stress(self) -> None:
-        executable_name = self.platform.executable_name("pkthere")
-        test_app_bin = ROOT / "target" / AUTHORITY_PROFILE_NAME / executable_name
-        for command in release_stress_commands():
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-                environment_overrides={"TEST_APP_BIN": str(test_app_bin)},
+    def release_stress(self, *, log_file: Path | None = None) -> None:
+        selections = authority_stress_tests_for_platform(self.platform.value)
+        app_arguments = authority_build_arguments(tests=False)
+        candidate_claimed = self._begin_behavioral_phase(
+            "stress",
+            (
+                ("cargo", *app_arguments),
+                *self._selection_build_invocations(selections),
+            ),
+        )
+        succeeded = False
+        previous_log = self.log_file
+        if log_file is not None:
+            self.log_file = log_file.resolve()
+            self.log_file.parent.mkdir(parents=True, exist_ok=True)
+            self.log_file.write_text("", encoding="utf-8")
+        try:
+            if not selections:
+                raise RuntimeError("generated stress ownership selected zero tests")
+            identities = {
+                (
+                    selection.package,
+                    selection.target_flag,
+                    selection.target_name,
+                    selection.test_name,
+                )
+                for selection in selections
+            }
+            if len(identities) != len(selections) or len(
+                {selection.evidence_id for selection in selections}
+            ) != len(selections):
+                raise RuntimeError(
+                    "generated stress ownership selected duplicate tests"
+                )
+            environment = os.environ.copy()
+            environment.update(self.platform_environment)
+            self._record_candidate_cargo_invocation(("cargo", *app_arguments))
+            app = cargo_executables(
+                app_arguments,
+                {"pkthere"},
+                root=ROOT,
+                runner=self.runner,
+                environment=environment,
+            )["pkthere"]
+            app = self._seal_candidate_artifact(app, "stress-application")
+            environment["TEST_APP_BIN"] = str(app)
+            executables, listings = self._authority_evidence_executables(
+                selections,
+                environment,
+                "release stress evidence",
             )
+            bindings = tuple(
+                selection.bind_discovered_test(
+                    listings[selection.evidence_id].stdout,
+                    str(executables[selection.evidence_id]),
+                )
+                for selection in selections
+            )
+            record_evidence_bindings(self.log_file, "release stress evidence", bindings)
+            for selection in selections:
+                result = self._run(
+                    f"Release stress: {selection.evidence_id}",
+                    selection.executable_arguments(
+                        str(executables[selection.evidence_id])
+                    ),
+                    environment=environment,
+                )
+                self._require_test_execution(
+                    result,
+                    (selection.test_name,),
+                    selection.evidence_id,
+                    expected_failure=selection.expected_failure,
+                )
+            succeeded = True
+        finally:
+            self.log_file = previous_log
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def ci_tool_outputs(self) -> None:
         output_name = os.environ.get("GITHUB_OUTPUT")
@@ -182,16 +654,80 @@ class TestRunner:
         )
 
     def aarch64_musl(self) -> None:
-        self._run_commands(aarch64_musl_commands(ROOT))
+        self._guarded_commands("aarch64-musl", aarch64_musl_commands(ROOT))
 
     def alpine_build(self) -> None:
-        self._run_commands(alpine_build_commands())
+        self._guarded_commands("alpine-build", alpine_build_commands())
+
+    def alpine_candidate_output(self) -> None:
+        candidate_claimed = self._begin_behavioral_phase("alpine-output", ())
+        succeeded = False
+        try:
+            self._alpine_candidate_output_bound()
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+
+    def _alpine_candidate_output_bound(self) -> None:
+        output_name = os.environ.get("GITHUB_OUTPUT")
+        if output_name is None:
+            raise RuntimeError("alpine-candidate-output requires GITHUB_OUTPUT")
+        manifest = ROOT / ".artifacts/alpine/portable-artifact-evidence.json"
+        digest = sha256_file(manifest)
+        raw: object = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise TypeError("Alpine candidate manifest is not an object")
+        candidate_tree = raw.get("candidate_tree")
+        runtime_tree = raw.get("runtime_tree")
+        object_format = raw.get("object_format")
+        if not isinstance(candidate_tree, str) or not isinstance(runtime_tree, str):
+            raise TypeError("Alpine candidate manifest lacks Git tree identities")
+        if object_format not in ("sha1", "sha256"):
+            raise TypeError(
+                "Alpine candidate manifest lacks a supported Git object format"
+            )
+        if candidate_execution_is_claimed():
+            plan = load_catalog(candidate_plan_path(ROOT))
+            expected = (
+                plan.get("candidate_tree"),
+                plan.get("runtime_tree"),
+                plan.get("object_format"),
+            )
+            if (candidate_tree, runtime_tree, object_format) != expected:
+                raise RuntimeError(
+                    "Alpine manifest identity differs from the active candidate plan"
+                )
+        with Path(output_name).open("a", encoding="utf-8") as output:
+            output.write(f"manifest_sha256={digest}\n")
+            output.write(f"candidate_tree={candidate_tree}\n")
+            output.write(f"runtime_tree={runtime_tree}\n")
+            output.write(f"object_format={object_format}\n")
+        self.log_file.write_text(
+            f"Published Alpine candidate manifest identity {digest}\n",
+            encoding="utf-8",
+        )
 
     def alpine_runtime(self) -> None:
-        self._run_commands(alpine_runtime_commands())
+        self._guarded_commands("alpine-runtime", alpine_runtime_commands())
+
+    def _guarded_commands(self, phase: str, commands: tuple[CommandSpec, ...]) -> None:
+        cargo_invocations = tuple(
+            command.arguments
+            for command in commands
+            if command.arguments and command.arguments[0] == "cargo"
+        )
+        candidate_claimed = self._begin_behavioral_phase(phase, cargo_invocations)
+        succeeded = False
+        try:
+            self._run_commands(commands)
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def _run_commands(self, commands: tuple[CommandSpec, ...]) -> None:
         for command in commands:
+            if command.arguments and command.arguments[0] == "cargo":
+                self._record_candidate_cargo_invocation(command.arguments)
             self._run(
                 command.label,
                 command.arguments,
@@ -204,31 +740,49 @@ class TestRunner:
         test_app_bin: Path | None = None,
         discovered: frozenset[str] | None = None,
     ) -> frozenset[str]:
-        discovered = discovered or self._discover_workspace_tests()
+        if discovered is None:
+            discovered = self._discover_workspace_tests()
+        require_nonempty_rust_tests(discovered, "ordinary native workspace discovery")
         environment_overrides = (
             {"TEST_APP_BIN": str(test_app_bin)} if test_app_bin is not None else None
         )
         failures: list[Exception] = []
         try:
-            self._run(
-                "Workspace unit and integration tests",
-                workspace_test_command(),
-                environment_overrides=environment_overrides,
+            if self._candidate_workspace_tests:
+                completed = self._run_sealed_candidate_workspace_tests(
+                    catalog_owned_test_names(),
+                    environment_overrides,
+                )
+            else:
+                completed = self._run(
+                    "Workspace unit and integration tests",
+                    workspace_test_command(excluded_tests=catalog_owned_test_names()),
+                    environment_overrides=environment_overrides,
+                )
+            require_executed_rust_test_suite(
+                f"{completed.stdout}\n{completed.stderr}",
+                tuple(sorted(discovered - catalog_owned_test_names())),
+                "ordinary native workspace tests",
             )
         except subprocess.CalledProcessError as error:
             failures.append(error)
         try:
+            # Rustdoc owns compilation and execution internally, so it has no
+            # stable harness boundary to copy before behavior starts.
+            doc_command = (
+                "cargo",
+                "test",
+                "--locked",
+                "--workspace",
+                "--doc",
+                "--",
+                "--nocapture",
+            )
+            self._record_candidate_cargo_invocation(doc_command)
+            self._use_private_candidate_behavior_target()
             self._run(
                 "Workspace documentation tests",
-                (
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "--workspace",
-                    "--doc",
-                    "--",
-                    "--nocapture",
-                ),
+                doc_command,
                 environment_overrides=environment_overrides,
             )
         except subprocess.CalledProcessError as error:
@@ -237,7 +791,107 @@ class TestRunner:
             raise ExceptionGroup("native Rust test failures", failures)
         return discovered
 
+    def _run_sealed_candidate_workspace_tests(
+        self,
+        excluded: frozenset[str],
+        environment_overrides: Mapping[str, str] | None,
+    ) -> CommandResult:
+        arguments = tuple(
+            argument
+            for test_name in sorted(excluded)
+            for argument in ("--skip", test_name)
+        )
+        outputs: list[str] = []
+        errors: list[str] = []
+        duration = 0.0
+        first_failure: subprocess.CalledProcessError | None = None
+        for executable in self._candidate_workspace_tests:
+            try:
+                result = self._run(
+                    f"Sealed candidate workspace tests: {executable.name}",
+                    (str(executable), "--exact", "--nocapture", *arguments),
+                    environment_overrides=environment_overrides,
+                )
+                outputs.append(result.stdout)
+                errors.append(result.stderr)
+                duration += result.duration_seconds
+            except subprocess.CalledProcessError as error:
+                outputs.append(str(error.output or ""))
+                errors.append(str(error.stderr or ""))
+                if first_failure is None:
+                    first_failure = error
+        if first_failure is not None:
+            raise first_failure
+        return CommandResult(
+            argv=("sealed-candidate-workspace",),
+            returncode=0,
+            stdout="\n".join(outputs),
+            stderr="\n".join(errors),
+            duration_seconds=duration,
+        )
+
     def platform_ci(
+        self,
+        *,
+        app_bin: Path | None = None,
+        privileged_app_bin: Path | None = None,
+    ) -> None:
+        app_arguments = (
+            "build",
+            "--locked",
+            "-p",
+            "pkthere",
+            "--bin",
+            "pkthere",
+        )
+        workspace_compile = (
+            "cargo",
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            *WORKSPACE_TARGETS,
+            "--no-run",
+            "--message-format=json-render-diagnostics",
+        )
+        doc_command = (
+            "cargo",
+            "test",
+            "--locked",
+            "--workspace",
+            "--doc",
+            "--",
+            "--nocapture",
+        )
+        socket_reality_compile = (
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "pkthere",
+            "--test",
+            "socket_reality",
+            "--no-run",
+        )
+        candidate_claimed = self._begin_behavioral_phase(
+            "platform-native",
+            (
+                ("cargo", *app_arguments),
+                workspace_compile,
+                doc_command,
+                socket_reality_compile,
+            ),
+        )
+        succeeded = False
+        try:
+            self._platform_ci_bound(
+                app_bin=app_bin,
+                privileged_app_bin=privileged_app_bin,
+            )
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+
+    def _platform_ci_bound(
         self,
         *,
         app_bin: Path | None = None,
@@ -251,32 +905,63 @@ class TestRunner:
                 os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")),
             )
         )
-        app_bin = app_bin or (
-            target_dir / "debug" / self.platform.executable_name("pkthere")
-        )
+        controlled_app = target_dir / "debug" / self.platform.executable_name("pkthere")
+        if (
+            app_bin is not None
+            and os.environ.get("PKTHERE_CANDIDATE_PLAN") is not None
+            and workspace_path(ROOT, app_bin) != controlled_app.resolve()
+        ):
+            raise RuntimeError(
+                "candidate platform execution rejected an artifact outside its "
+                "candidate-private Cargo target"
+            )
+        if (
+            privileged_app_bin is not None
+            and os.environ.get("PKTHERE_CANDIDATE_PLAN") is not None
+            and workspace_path(ROOT, privileged_app_bin).parent
+            != controlled_app.parent.resolve()
+        ):
+            raise RuntimeError(
+                "candidate privileged artifact escaped its candidate-private Cargo target"
+            )
+        app_bin = app_bin or (controlled_app)
         privileged_app_bin = privileged_app_bin or (
             app_bin.with_name(f"{app_bin.stem}-priv{app_bin.suffix}")
         )
-        self._run(
-            "Build native packet forwarder",
-            ("cargo", "build", "--locked", "-p", "pkthere", "--bin", "pkthere"),
-        )
-        app_bin = _workspace_path(app_bin)
-        privileged_app_bin = _workspace_path(privileged_app_bin)
+        if candidate_execution_is_claimed():
+            environment = {**os.environ, **self.platform_environment}
+            app_arguments = ("build", "--locked", "-p", "pkthere", "--bin", "pkthere")
+            self._record_candidate_cargo_invocation(("cargo", *app_arguments))
+            app_bin = cargo_executables(
+                app_arguments,
+                {"pkthere"},
+                root=ROOT,
+                runner=self.runner,
+                environment=environment,
+            )["pkthere"]
+        else:
+            self._run(
+                "Build native packet forwarder",
+                ("cargo", "build", "--locked", "-p", "pkthere", "--bin", "pkthere"),
+            )
+        app_bin = workspace_path(ROOT, app_bin)
+        privileged_app_bin = workspace_path(ROOT, privileged_app_bin)
         if not app_bin.is_file():
             raise RuntimeError(f"native Cargo build omitted {app_bin}")
+        app_bin = self._seal_candidate_artifact(app_bin, "platform-application")
         discovered = self._discover_workspace_tests()
         reality_executable = self._resolve_socket_reality_executable()
+        reality_executable = self._seal_candidate_artifact(
+            reality_executable, "platform-socket-reality"
+        )
         app_identity = self._artifact_identity(app_bin)
         reality_identity = self._artifact_identity(reality_executable)
         self._record_artifact_identity("base-application", app_identity)
         self._record_artifact_identity("base-socket-reality", reality_identity)
-
         self.unprivileged_reality(
             test_app_bin=app_bin,
             executable=reality_executable,
         )
-
         if privileged_app_bin == app_bin:
             raise RuntimeError(
                 "privileged application path must differ from the base path"
@@ -286,7 +971,6 @@ class TestRunner:
         )
         if privileged_test_bin == reality_executable:
             raise RuntimeError("privileged test path must differ from the base path")
-
         failures: list[Exception] = []
         try:
             self._prepare_privileged_copy(app_bin, privileged_app_bin)
@@ -312,15 +996,10 @@ class TestRunner:
                     self._destroy_privileged_copy(privileged)
                 except CI_PHASE_FAILURES as error:
                     failures.append(error)
-
         self._assert_artifact_unchanged(app_identity)
         self._assert_artifact_unchanged(reality_identity)
         try:
             self.native(test_app_bin=app_bin, discovered=discovered)
-        except CI_PHASE_FAILURES as error:
-            failures.append(error)
-        try:
-            self.authority_audit()
         except CI_PHASE_FAILURES as error:
             failures.append(error)
         if failures:
@@ -334,59 +1013,15 @@ class TestRunner:
         privileged_app_bin: Path | None = None,
     ) -> None:
         """Preserve expected VM suite failures for host-side verification."""
+        failure = None
         try:
             self.platform_ci(
                 app_bin=app_bin,
                 privileged_app_bin=privileged_app_bin,
             )
         except CI_PHASE_FAILURES as error:
-            payload = {
-                "schema": PLATFORM_RESULT_SCHEMA,
-                "success": False,
-                "failure_type": type(error).__name__,
-                "message": str(error)[:1024],
-                "failures": exception_details(error),
-            }
-        else:
-            payload = {
-                "schema": PLATFORM_RESULT_SCHEMA,
-                "success": True,
-                "failure_type": None,
-                "message": "",
-                "failures": [],
-            }
-        result_file = _workspace_path(result_file)
-        result_file.parent.mkdir(parents=True, exist_ok=True)
-        result_file.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-
-    @staticmethod
-    def verify_platform_ci_result(result_file: Path) -> None:
-        result_file = _workspace_path(result_file)
-        try:
-            payload = json.loads(result_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(
-                f"platform CI result is missing or invalid: {result_file}"
-            ) from error
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema") != PLATFORM_RESULT_SCHEMA
-        ):
-            raise RuntimeError("platform CI result has an unsupported schema")
-        if payload.get("success") is True:
-            return
-        failure_type = payload.get("failure_type")
-        message = payload.get("message")
-        failures = payload.get("failures")
-        if (
-            not isinstance(failure_type, str)
-            or not isinstance(message, str)
-            or not isinstance(failures, list)
-            or not all(isinstance(failure, str) for failure in failures)
-        ):
-            raise TypeError("platform CI failure result is malformed")
-        detail = " | ".join(failures) if failures else message
-        raise RuntimeError(f"FreeBSD platform CI failed ({failure_type}): {detail}")
+            failure = error
+        write_platform_ci_result(ROOT, result_file, failure)
 
     def _configure_freebsd_privilege_drop(self) -> None:
         identity = self._run(
@@ -404,594 +1039,492 @@ class TestRunner:
             raise RuntimeError("FreeBSD CI identity must be non-root")
         self.platform_environment["SUDO_UID"] = str(uid)
 
-    def authority_audit(self) -> None:
+    def _authority_audit_bound(self, *, deep: bool) -> None:
+        if deep and os.environ.get("PKTHERE_LOOM_DEEP_DURATION_SECS") is not None:
+            raise RuntimeError(
+                "complete deep Loom evidence forbids duration-bounded partial models"
+            )
+        if deep:
+            registry_policy = "authority_evidence_registry_is_source_bound"
+            registry_command = (
+                "cargo",
+                "test",
+                "--locked",
+                *REPOSITORY_POLICY_FEATURE,
+                "--test",
+                "policy",
+                registry_policy,
+                "--",
+                "--exact",
+                "--nocapture",
+            )
+            self._record_candidate_cargo_invocation(registry_command)
+            registry_result = self._run(
+                "Validate source-bound authority evidence registry",
+                registry_command,
+            )
+            self._require_test_execution(
+                registry_result, (registry_policy,), registry_policy
+            )
+            require_complete_deep_loom(
+                authority_evidence_records(),
+            )
         base_environment = os.environ.copy()
         base_environment.update(self.platform_environment)
         target_root = Path(
-            os.environ.get(
+            self.platform_environment.get(
                 "PKTHERE_AUTHORITY_TARGET_DIR",
-                self.platform_environment.get(
+                os.environ.get(
                     "PKTHERE_AUTHORITY_TARGET_DIR",
                     str(ROOT / "target" / "authority-audit"),
                 ),
             )
         )
-        target_root = target_root / workspace_source_identity(ROOT)[:16]
+        # Compilation state is reusable across candidate trees. Cargo's own
+        # fingerprints validate changed source/configuration; behavioral evidence
+        # remains in the candidate-bound log directory and is never reused here.
         base_environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
         base_environment.pop("RUSTFLAGS", None)
         runtime_environment = base_environment.copy()
         runtime_environment["CARGO_TARGET_DIR"] = str(target_root / "runtime")
+        app_arguments = authority_build_arguments(tests=False)
+        self._record_candidate_cargo_invocation(("cargo", *app_arguments))
         app_executables = cargo_executables(
-            authority_build_arguments(tests=False),
+            app_arguments,
             {"pkthere"},
             root=ROOT,
             runner=self.runner,
             environment=runtime_environment,
         )
         runtime_environment["TEST_APP_BIN"] = str(app_executables["pkthere"])
-        stress_selections = tuple(
-            selection
-            for selection in authority_stress_tests_for_platform(self.platform.value)
-            if selection.staged_executable == "stress-test"
+        native_positive_selections, native_negative_selections = (
+            authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
         )
-        if not stress_selections:
-            raise RuntimeError(
-                f"authority audit has no multithread stress owners for {self.platform.value}"
-            )
-        stress_executable = cargo_executables(
-            authority_stress_build_arguments(),
-            {"stress"},
-            root=ROOT,
-            runner=self.runner,
-            environment=runtime_environment,
-        )["stress"]
-        stress_listing = self._run(
-            "Discover optimized multithread authority stress evidence",
-            (str(stress_executable), "--list", "--ignored"),
-            environment=runtime_environment,
+        native_selections = (
+            *native_positive_selections,
+            *native_negative_selections,
         )
-        stress_bindings = tuple(
+        native_executables, native_listings = self._authority_evidence_executables(
+            native_selections,
+            runtime_environment,
+            "optimized native authority evidence",
+        )
+        native_bindings = tuple(
             selection.bind_discovered_test(
-                stress_listing.stdout, str(stress_executable)
+                native_listings[selection.evidence_id].stdout,
+                str(native_executables[selection.evidence_id]),
             )
-            for selection in stress_selections
+            for selection in native_selections
+            if selection.evidence_class != "negative-control"
         )
-        self._record_bindings("optimized authority stress", stress_bindings)
-        for selection in stress_selections:
-            self._run(
-                f"Optimized authority stress: {selection.evidence_id}",
-                selection.executable_arguments(str(stress_executable)),
+        record_evidence_bindings(
+            self.log_file, "optimized native authority evidence", native_bindings
+        )
+        native_negative_bindings = tuple(
+            selection.bind_discovered_test(
+                native_listings[selection.evidence_id].stdout,
+                str(native_executables[selection.evidence_id]),
+            )
+            for selection in native_negative_selections
+        )
+        record_evidence_bindings(
+            self.log_file,
+            "native negative authority controls",
+            native_negative_bindings,
+        )
+        for selection in native_selections:
+            native_test_executable = native_executables[selection.evidence_id]
+            label = (
+                "Native negative-control smoke"
+                if selection.evidence_class == "negative-control"
+                else "Optimized native authority"
+            )
+            native_result = self._run(
+                f"{label}: {selection.evidence_id}",
+                selection.executable_arguments(str(native_test_executable)),
                 environment=runtime_environment,
+            )
+            self._require_test_execution(
+                native_result,
+                (selection.test_name,),
+                selection.evidence_id,
+                expected_failure=selection.expected_failure,
             )
         model_environment = base_environment.copy()
         model_environment["CARGO_TARGET_DIR"] = str(target_root / "model")
         model_environment["RUSTFLAGS"] = "--cfg loom"
+        if deep:
+            model_environment["PKTHERE_LOOM_REQUIRE_COMPLETE"] = "1"
         model_environment["TEST_APP_BIN"] = str(app_executables["pkthere"])
-        test_executables = cargo_executables(
-            authority_build_arguments(tests=True),
-            {"pkthere"},
-            root=ROOT,
-            runner=self.runner,
-            environment=model_environment,
+        loom_positive_selections, loom_negative_selections = (
+            authority_tests_for_platform(self.platform, TestScheduler.LOOM)
         )
-        executable = test_executables["pkthere"]
-        listing = self._run(
-            "Discover production authority-audit evidence",
-            (str(executable), "--list"),
-            environment=model_environment,
+        model_selections = (
+            *loom_positive_selections,
+            *loom_negative_selections,
+        )
+        model_executables, model_listings = self._authority_evidence_executables(
+            model_selections,
+            model_environment,
+            "production Loom authority evidence",
         )
         bindings = tuple(
-            selection.bind_discovered_test(listing.stdout, str(executable))
-            for selection in CORE_AUTHORITY_TESTS
+            selection.bind_discovered_test(
+                model_listings[selection.evidence_id].stdout,
+                str(model_executables[selection.evidence_id]),
+            )
+            for selection in loom_positive_selections
         )
-        self._record_bindings("production authority evidence", bindings)
+        record_evidence_bindings(
+            self.log_file, "production Loom authority evidence", bindings
+        )
         negative_bindings = tuple(
-            selection.bind_discovered_test(listing.stdout, str(executable))
-            for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS
+            selection.bind_discovered_test(
+                model_listings[selection.evidence_id].stdout,
+                str(model_executables[selection.evidence_id]),
+            )
+            for selection in loom_negative_selections
         )
-        self._record_bindings("negative authority controls", negative_bindings)
-        for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS:
-            self._run(
+        record_evidence_bindings(
+            self.log_file, "negative authority controls", negative_bindings
+        )
+        for selection in loom_negative_selections:
+            executable = model_executables[selection.evidence_id]
+            result = self._run(
                 f"Negative-control smoke: {selection.evidence_id}",
                 selection.executable_arguments(str(executable)),
                 environment=model_environment,
             )
-        self._run(
-            "Production authority-audit tests",
-            authority_test_command(
-                skipped_tests=tuple(
-                    selection.test_name for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS
+            self._require_test_execution(
+                result,
+                (selection.test_name,),
+                selection.evidence_id,
+                expected_failure=selection.expected_failure,
+            )
+        for selection in loom_positive_selections:
+            executable = model_executables[selection.evidence_id]
+            result = self._run(
+                f"Production Loom authority: {selection.evidence_id}",
+                selection.executable_arguments(str(executable)),
+                environment=model_environment,
+            )
+            self._require_test_execution(
+                result,
+                (selection.test_name,),
+                selection.evidence_id,
+                expected_failure=selection.expected_failure,
+            )
+
+    def authority_audit(self, *, deep: bool = False) -> None:
+        native = authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
+        loom = authority_tests_for_platform(self.platform, TestScheduler.LOOM)
+        invocations = [
+            ("cargo", *authority_build_arguments(tests=False)),
+            *self._selection_build_invocations((*native[0], *native[1])),
+            *self._selection_build_invocations((*loom[0], *loom[1])),
+        ]
+        if deep:
+            registry_policy = "authority_evidence_registry_is_source_bound"
+            invocations.append(
+                (
+                    "cargo",
+                    "test",
+                    "--locked",
+                    *REPOSITORY_POLICY_FEATURE,
+                    "--test",
+                    "policy",
+                    registry_policy,
+                    "--",
+                    "--exact",
+                    "--nocapture",
                 )
-            ),
-            environment=model_environment,
+            )
+        candidate_claimed = self._begin_behavioral_phase(
+            "authority", tuple(invocations)
         )
+        succeeded = False
+        try:
+            self._authority_audit_bound(deep=deep)
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+
+    def allocation_audit(self) -> None:
+        policy_name = "allocation_evidence_registry_is_structurally_exact"
+        policy_command = (
+            "cargo",
+            "test",
+            "--locked",
+            *REPOSITORY_POLICY_FEATURE,
+            "--test",
+            "policy",
+            policy_name,
+            "--",
+            "--exact",
+            "--nocapture",
+        )
+        build_arguments = authority_build_arguments(tests=True)
+        candidate_claimed = self._begin_behavioral_phase(
+            "allocation",
+            (policy_command, ("cargo", *build_arguments)),
+        )
+        succeeded = False
+        try:
+            self._allocation_audit_bound(policy_name, policy_command, build_arguments)
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+
+    def _allocation_audit_bound(
+        self,
+        policy_name: str,
+        policy_command: tuple[str, ...],
+        build_arguments: tuple[str, ...],
+    ) -> None:
+        """Execute every source-bound allocation owner test exactly once."""
+        self._record_candidate_cargo_invocation(policy_command)
+        policy = self._run(
+            "Validate exact allocation evidence registry",
+            policy_command,
+        )
+        self._validate_test_execution(
+            policy, (policy_name,), policy_name, expected_failure=None
+        )
+        records = load_allocation_evidence_records()
+        if not records:
+            raise RuntimeError("allocation audit selected zero source-bound owners")
+        environment = os.environ.copy()
+        environment.update(self.platform_environment)
+        environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
+        environment.pop("RUSTFLAGS", None)
+        environment["CARGO_TARGET_DIR"] = self.platform_environment.get(
+            "CARGO_TARGET_DIR",
+            os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target/allocation-audit")),
+        )
+        self._record_candidate_cargo_invocation(("cargo", *build_arguments))
+        executable = cargo_executables(
+            build_arguments,
+            {"pkthere"},
+            root=ROOT,
+            runner=self.runner,
+            environment=environment,
+        )["pkthere"]
+        executable = self._seal_candidate_artifact(
+            executable, "allocation-measured-application"
+        )
+        listing = self._run(
+            "Discover exact allocation evidence",
+            (str(executable), "--list"),
+            environment=environment,
+        )
+        platform = self.platform.value
+        selected_tests = bind_allocation_evidence_tests(
+            records, listing.stdout, platform
+        )
+        supported_records = tuple(
+            record for record in records if record.supported_on(platform)
+        )
+        source_to_bound = dict(
+            zip(
+                dict.fromkeys(record.test for record in supported_records),
+                selected_tests,
+                strict=True,
+            )
+        )
+        results: dict[str, CommandResult] = {}
+        owner_ids_by_test: dict[str, list[str]] = {}
+        for record in supported_records:
+            bound_test = source_to_bound[record.test]
+            owner_ids_by_test.setdefault(bound_test, []).append(record.owner_id)
+        allocation_evidence = tuple(
+            record.selection()
+            for record in authority_evidence_records()
+            if record.ci_phase == "allocation"
+        )
+        evidence_by_test = _bind_allocation_evidence_selections(
+            allocation_evidence, platform, source_to_bound
+        )
+        for selection in evidence_by_test.values():
+            owner_ids_by_test[source_to_bound[selection.test_name]].append(
+                selection.evidence_id
+            )
+        for test in selected_tests:
+            result = self._run(
+                "Allocation evidence: " + ", ".join(owner_ids_by_test[test]),
+                (str(executable), test, "--exact", "--nocapture"),
+                environment=environment,
+            )
+            results[test] = result
+        outcomes = allocation_evidence_outcomes(records, platform, source_to_bound)
+        require_exact_allocation_evidence_execution(
+            records,
+            tuple(record.owner_id for record in records),
+            listing.stdout,
+            selected_tests,
+            {test: result.stdout for test, result in results.items()},
+            platform,
+            outcomes,
+        )
+        for record in supported_records:
+            bound_test = source_to_bound[record.test]
+            self._record_execution_receipt(
+                results[bound_test],
+                (bound_test,),
+                record.owner_id,
+                expected_failure=None,
+            )
+        for source_test, selection in evidence_by_test.items():
+            bound_test = source_to_bound[source_test]
+            self._record_execution_receipt(
+                results[bound_test],
+                (bound_test,),
+                selection.evidence_id,
+                expected_failure=None,
+            )
+        record_evidence_bindings(
+            self.log_file, "allocation evidence terminal outcomes", outcomes
+        )
+
+    def record_dependencies(self, evidence_dir: Path) -> None:
+        """Record locked dependency facts for the exact portable candidate."""
+        commands = (
+            ("cargo", "metadata", "--locked", "--format-version", "1"),
+            ("cargo", "tree", "--locked", "--workspace", "--all-features"),
+        )
+        candidate_claimed = self._begin_behavioral_phase("dependencies", commands)
+        succeeded = False
+        try:
+            self._record_dependencies_bound(evidence_dir, commands)
+            succeeded = True
+        finally:
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+
+    def _record_dependencies_bound(
+        self, evidence_dir: Path, commands: tuple[tuple[str, ...], ...]
+    ) -> None:
+        self._record_candidate_cargo_invocation(commands[0])
+        metadata = self._run(
+            "Resolve locked Cargo metadata",
+            commands[0],
+        )
+        self._record_candidate_cargo_invocation(commands[1])
+        dependency_tree = self._run(
+            "Resolve locked Cargo dependency tree",
+            commands[1],
+        )
+        regenerate_repository_records(
+            ROOT,
+            evidence_dir.resolve(),
+            cargo_metadata=metadata.stdout,
+            cargo_tree=dependency_tree.stdout,
+        )
+
+    def _authority_evidence_executables(
+        self,
+        selections: tuple[CargoTestSelection, ...],
+        environment: Mapping[str, str],
+        label: str,
+    ) -> tuple[dict[str, Path], dict[str, CommandResult]]:
+        owners: dict[tuple[str, str, str | None], list[CargoTestSelection]] = {}
+        for selection in selections:
+            owner = (selection.package, selection.target_flag, selection.target_name)
+            owners.setdefault(owner, []).append(selection)
+        executables: dict[str, Path] = {}
+        listings: dict[str, CommandResult] = {}
+        for (package, target_flag, target_name), owned_selections in owners.items():
+            artifact_target = target_name or package.replace("-", "_")
+            arguments = authority_evidence_build_arguments(
+                package, target_flag, target_name
+            )
+            self._record_candidate_cargo_invocation(("cargo", *arguments))
+            executable = cargo_executables(
+                arguments,
+                {artifact_target},
+                root=ROOT,
+                runner=self.runner,
+                environment=environment,
+            )[artifact_target]
+            executable = self._seal_candidate_artifact(
+                executable,
+                f"{label}-{package}-{target_flag.removeprefix('--')}-{artifact_target}",
+            )
+            listing = self._run(
+                f"Discover {label}: {package} {target_flag}",
+                (str(executable), "--list"),
+                environment=environment,
+            )
+            for selection in owned_selections:
+                executables[selection.evidence_id] = executable
+                listings[selection.evidence_id] = listing
+        return executables, listings
 
     def miri_boundaries(self) -> None:
-        self._run_commands(miri_setup_commands(ROOT))
         miri_toolchain = load_ci_tool_versions(ROOT).miri_toolchain
-        for selection in MIRI_BOUNDARY_TESTS:
-            listing = self._run(
-                f"Discover exact Miri owner: {selection.label}",
-                selection.miri_listing_arguments(miri_toolchain),
+        setup_commands = miri_setup_commands(ROOT)
+        selections_by_target: dict[
+            tuple[str, str, str | None], list[MiriBoundarySelection]
+        ] = {}
+        for selection in miri_boundary_tests():
+            target = (selection.package, selection.target_flag, selection.target_name)
+            selections_by_target.setdefault(target, []).append(selection)
+        invocations = tuple(
+            command.arguments
+            for command in setup_commands
+            if command.arguments and command.arguments[0] == "cargo"
+        ) + tuple(
+            selections[0].miri_batch_arguments(
+                miri_toolchain,
+                exact_miri_batch_tests(
+                    tuple(selection.test_name for selection in selections)
+                ),
             )
-            require_exactly_one_listed_rust_test(listing.stdout, selection.test_name)
-            self._run(
-                f"Miri: {selection.label}",
-                selection.miri_arguments(miri_toolchain),
-            )
-
-    def macos_profile(
-        self,
-        *,
-        cpu_policy: str,
-        target: str | None,
-        evidence_root: Path,
-    ) -> None:
-        if self.platform is not NativePlatform.MACOS:
-            raise RuntimeError("macOS profiling artifacts require a macOS host")
-        rustc_verbose = self._run(
-            "Resolve Rust host target",
-            ("rustc", "-vV"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+            for selections in selections_by_target.values()
         )
-        host_target = parse_rustc_host(rustc_verbose.stdout)
-        selected_target = target or host_target
-        if selected_target not in SUPPORTED_TARGETS:
-            raise RuntimeError(f"unsupported macOS profiling target: {selected_target}")
-        if cpu_policy == "native" and selected_target != host_target:
-            raise RuntimeError(
-                "native CPU profiling requires the target to equal the Rust host"
-            )
-
-        paths = profiling_paths(
-            ROOT,
-            evidence_root.resolve(),
-            selected_target,
-            cpu_policy,
-        )
-        paths.evidence_dir.mkdir(parents=True, exist_ok=True)
-        environment, removed, flags = profiling_environment(
-            os.environ.copy(),
-            cpu_policy=cpu_policy,
-            target_dir=paths.target_dir,
-        )
-        sanitized = "".join(
-            f"macOS profiling build: cleared {name}\n" for name in removed
-        )
-        (paths.evidence_dir / "sanitized-environment.txt").write_text(
-            sanitized,
-            encoding="utf-8",
-        )
-        sys.stdout.write(sanitized)
-
-        rustc = self._run(
-            "Record profiling rustc",
-            ("rustc", "--version", "--verbose"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            environment=environment,
-        )
-        cargo = self._run(
-            "Record profiling Cargo",
-            ("cargo", "--version", "--verbose"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            environment=environment,
-        )
-        source_evidence = record_source_provenance(
-            ROOT,
-            paths.evidence_dir,
-            runner=self.runner,
-            environment=environment,
-        )
-        self._run(
-            "Build macOS Time Profiler artifact",
-            (
-                "cargo",
-                "build",
-                "--locked",
-                "--profile",
-                "profiling",
-                "-p",
-                "pkthere",
-                "--bin",
-                "pkthere",
-                "--target",
-                selected_target,
-            ),
-            environment=environment,
-        )
-
-        required = (paths.binary, paths.dsym, paths.dwarf_directory)
-        missing = [str(path) for path in required if not path.exists()]
-        if missing:
-            raise RuntimeError(
-                f"macOS profiling build omitted required artifacts: {missing}"
-            )
+        candidate_claimed = self._begin_behavioral_phase("miri", invocations)
+        succeeded = False
         try:
-            dwarf_payload = resolve_dwarf_payload(paths)
-        except ValueError as error:
-            raise RuntimeError(str(error)) from error
-        binary_uuid = self._run(
-            "Read Mach-O UUID",
-            ("dwarfdump", "--uuid", str(paths.binary)),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            environment=environment,
-        )
-        dsym_uuid = self._run(
-            "Read dSYM UUID",
-            ("dwarfdump", "--uuid", str(paths.dsym)),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            environment=environment,
-        )
-        binary_uuids = parse_dwarfdump_uuids(binary_uuid.stdout)
-        dsym_uuids = parse_dwarfdump_uuids(dsym_uuid.stdout)
-        if not binary_uuids or binary_uuids != dsym_uuids:
-            raise RuntimeError("Mach-O and dSYM UUID sets are missing or do not match")
-        self._run(
-            "Verify dSYM debug information",
-            ("dwarfdump", "--verify", str(paths.dsym)),
-            timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
-            environment=environment,
-        )
-
-        bundle_manifest, bundle_manifest_sha256 = deterministic_bundle_manifest(
-            paths.dsym
-        )
-        (paths.evidence_dir / "dsym-bundle-manifest.json").write_text(
-            bundle_manifest,
-            encoding="utf-8",
-        )
-        evidence = {
-            **source_evidence,
-            "binary": str(paths.binary),
-            "binary_sha256": sha256_file(paths.binary),
-            "cargo_version": cargo.stdout.strip(),
-            "cpu_policy": cpu_policy,
-            "dsym": str(paths.dsym),
-            "dsym_bundle_manifest_sha256": bundle_manifest_sha256,
-            "dsym_dwarf_payload": str(dwarf_payload),
-            "dsym_dwarf_payload_sha256": sha256_file(dwarf_payload),
-            "dsym_uuids": sorted(dsym_uuids),
-            "encoded_rustflags": list(flags),
-            "encoded_rustflags_escaped": "\\u001f".join(flags),
-            "mach_o_uuids": sorted(binary_uuids),
-            "rustc_version": rustc.stdout.strip(),
-            "target_dir": str(paths.target_dir),
-            "target_triple": selected_target,
-        }
-        (paths.evidence_dir / "profile-evidence.json").write_text(
-            json.dumps(evidence, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
-    def raw_reality(
-        self,
-        *,
-        test_app_bin: Path | None = None,
-        test_executable: Path | None = None,
-        discovered: frozenset[str] | None = None,
-    ) -> None:
-        configured_app = test_app_bin or (
-            Path(os.environ["TEST_APP_BIN"]) if "TEST_APP_BIN" in os.environ else None
-        )
-        if configured_app is None:
-            raise RuntimeError("TEST_APP_BIN must name the prepared test binary")
-        discovered = discovered or self._discover_workspace_tests()
-        platform = self.platform.value
-        if platform not in RAW_SOCKET_REALITY_TEST.platforms:
-            raise RuntimeError(
-                f"no privileged RAW socket reality owner for platform: {platform}"
+            self._miri_boundaries_bound(
+                miri_toolchain, setup_commands, selections_by_target
             )
-        executable = test_executable
-        if executable is None:
-            raise RuntimeError(
-                "privileged socket reality requires an isolated prepared test artifact"
-            )
-        listed = self._run(
-            "Discover privileged RAW socket reality test",
-            (str(executable), "--list"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        )
-        RAW_SOCKET_REALITY_TEST.bind_discovered_test(listed.stdout, str(executable))
-        raw_environment = {
-            **RAW_ICMP_TEST_ENVIRONMENT,
-            "TEST_APP_BIN": str(configured_app),
-        }
-        failures: list[Exception] = []
-        try:
-            self._run(
-                "Privileged RAW socket reality",
-                RAW_SOCKET_REALITY_TEST.executable_arguments(str(executable)),
-                environment_overrides=raw_environment,
-            )
-        except subprocess.CalledProcessError as error:
-            failures.append(error)
-        for selection in privileged_icmp_tests_for_platform(platform):
-            require_listed_rust_test(discovered, selection.test_name)
-            listing = self._run(
-                f"List exact privileged target ({platform}): {selection.test_name}",
-                selection.cargo_listing_arguments(),
-                timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            )
-            selection.bind_discovered_test(listing.stdout, "cargo")
-            try:
-                self._run(
-                    f"Privileged ICMP test ({platform}): {selection.test_name}",
-                    selection.cargo_arguments(),
-                    environment_overrides=raw_environment,
-                )
-            except subprocess.CalledProcessError as error:
-                failures.append(error)
-        if failures:
-            raise ExceptionGroup("privileged RAW test failures", failures)
-
-    def standalone_raw_reality(self) -> None:
-        configured = os.environ.get("TEST_APP_BIN")
-        if configured is None:
-            raise RuntimeError("TEST_APP_BIN must name the immutable base application")
-        base_app = _workspace_path(Path(configured))
-        base_test = resolve_test_executable(
-            RAW_SOCKET_REALITY_TEST.package,
-            RAW_SOCKET_REALITY_TEST.target_name or "socket_reality",
-            root=ROOT,
-            runner=self.runner,
-            environment={**os.environ, **self.platform_environment},
-        )
-        privileged_app = base_app.with_name(f"{base_app.stem}-priv{base_app.suffix}")
-        privileged_test = base_test.with_name(
-            f"{base_test.stem}-priv{base_test.suffix}"
-        )
-        try:
-            self._prepare_privileged_copy(base_app, privileged_app)
-            self._prepare_privileged_copy(base_test, privileged_test)
-            self.raw_reality(
-                test_app_bin=privileged_app,
-                test_executable=privileged_test,
-            )
+            succeeded = True
         finally:
-            self._destroy_privileged_copy(privileged_test)
-            self._destroy_privileged_copy(privileged_app)
+            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
-    def unprivileged_reality(
+    def _miri_boundaries_bound(
         self,
-        *,
-        test_app_bin: Path,
-        executable: Path,
+        miri_toolchain: str,
+        setup_commands: tuple[CommandSpec, ...],
+        selections_by_target: Mapping[
+            tuple[str, str, str | None], list[MiriBoundarySelection]
+        ],
     ) -> None:
-        listing = self._run_unprivileged(
-            "Discover unprivileged socket reality tests",
-            (str(executable), "--list"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        )
-        environment = {"TEST_APP_BIN": str(test_app_bin)}
-        for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS:
-            if self.platform.value not in selection.platforms:
-                continue
-            selection.bind_discovered_test(listing.stdout, str(executable))
-            self._run_unprivileged(
-                f"Unprivileged socket reality: {selection.evidence_id}",
-                selection.executable_arguments(str(executable)),
-                environment_overrides=environment,
-                windows_restricted=(
-                    selection.execution_isolation
-                    is ExecutionIsolation.WINDOWS_RESTRICTED
-                ),
+        self._run_commands(setup_commands)
+        for selections in selections_by_target.values():
+            representative = selections[0]
+            expected = tuple(selection.test_name for selection in selections)
+            selected = exact_miri_batch_tests(expected)
+            # One target is one Miri process. Arbitrary subdivisions repeatedly
+            # paid harness startup without adding an evidence/isolation domain.
+            label = (
+                "Miri exact boundary target: "
+                f"{representative.package} "
+                f"{' '.join(representative.target_arguments())}"
             )
-
-    def _run_unprivileged(
-        self,
-        label: str,
-        command: tuple[str, ...],
-        *,
-        timeout_seconds: float = ARTIFACT_BUILD_TIMEOUT_SECONDS,
-        environment_overrides: Mapping[str, str] | None = None,
-        windows_restricted: bool = False,
-    ) -> CommandResult:
-        if self.platform is NativePlatform.FREEBSD:
-            command = ("su", "-m", "pkthere-ci", "-c", shlex.join(command))
-        elif os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
-            raise RuntimeError(
-                "unprivileged reality cannot run under a root process without a platform adapter"
-            )
-        return self._run(
-            label,
-            command,
-            timeout_seconds=timeout_seconds,
-            environment_overrides=environment_overrides,
-            windows_restricted=(
-                self.platform is NativePlatform.WINDOWS and windows_restricted
-            ),
-        )
-
-    def _resolve_socket_reality_executable(self) -> Path:
-        return resolve_test_executable(
-            "pkthere",
-            "socket_reality",
-            root=ROOT,
-            runner=self.runner,
-            environment={**os.environ, **self.platform_environment},
-        )
-
-    def _artifact_identity(self, path: Path) -> ArtifactIdentity:
-        path = _workspace_path(path)
-        getxattr = getattr(os, "getxattr", None)
-        try:
-            capability = (
-                getxattr(path, "security.capability").hex()
-                if getxattr is not None
-                else "none"
-            )
-        except OSError:
-            capability = "none"
-        return ArtifactIdentity.inspect(
-            path,
-            f"mode={path.stat().st_mode:o};linux-capability={capability}",
-        )
-
-    def _record_artifact_identity(self, label: str, identity: ArtifactIdentity) -> None:
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.write(
-                "\n"
-                + json.dumps(
-                    {"artifact": label, **identity.evidence_payload()},
-                    sort_keys=True,
-                )
-                + "\n"
-            )
-
-    def _assert_artifact_unchanged(self, expected: ArtifactIdentity) -> None:
-        observed = self._artifact_identity(expected.path)
-        if observed != expected:
-            raise RuntimeError(
-                f"base artifact changed during privileged phase: {expected.path}"
-            )
-
-    def _prepare_privileged_copy(self, source: Path, destination: Path) -> None:
-        if source == destination:
-            raise RuntimeError("privileged artifact must use a distinct path")
-        if destination.exists():
-            self._destroy_privileged_copy(destination)
-        if self.platform.requires_raw_capability_grant:
-            self._grant_raw_capability(source, destination)
-        else:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-
-    def _destroy_privileged_copy(self, path: Path) -> None:
-        if not path.exists():
-            return
-        if self.platform.requires_raw_capability_grant:
-            self._run(
-                "Destroy privileged artifact",
-                (
-                    "bash",
-                    str(ROOT / ".github/scripts/revoke_raw_capability.sh"),
-                    str(path),
-                ),
-                timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            )
-        else:
-            path.unlink()
-
-    def _grant_raw_capability(self, source: Path, destination: Path) -> None:
-        if source == destination:
-            raise RuntimeError("RAW privilege grant cannot mutate a base artifact")
-        self._run(
-            "Grant RAW capability",
-            (
-                "bash",
-                str(ROOT / ".github/scripts/grant_raw_capability.sh"),
-                str(source),
-                str(destination),
-            ),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        )
-
-    def _candidate_files(
-        self, label: str, patterns: tuple[str, ...]
-    ) -> tuple[str, ...]:
-        files = candidate_file_paths(
-            ROOT,
-            patterns,
-            runner=self.runner,
-            environment={**os.environ, **self.platform_environment},
-        )
-        if not files:
-            raise RuntimeError(f"candidate {label} inventory is empty")
-        return files
-
-    def _discover_workspace_tests(self) -> frozenset[str]:
-        listed = self._run(
-            "Discover workspace test inventory",
-            workspace_test_command(list_only=True),
-            # A cold `cargo test -- --list` still resolves, downloads, and
-            # compiles the complete workspace before it can print inventory.
-            timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
-        )
-        discovered = listed_rust_tests(listed.stdout)
-        require_nonempty_rust_tests(discovered, "workspace test discovery")
-        for selection in (*PRIVILEGED_ICMP_TESTS, RAW_SOCKET_REALITY_TEST):
-            require_listed_rust_test(discovered, selection.test_name)
-        print(f"Discovered {len(discovered)} unique workspace tests", flush=True)
-        return discovered
-
-    def _run(
-        self,
-        label: str,
-        command: tuple[str, ...],
-        *,
-        timeout_seconds: float = ARTIFACT_BUILD_TIMEOUT_SECONDS,
-        environment_overrides: Mapping[str, str] | None = None,
-        environment: Mapping[str, str] | None = None,
-        windows_restricted: bool = False,
-    ) -> CommandResult:
-        if environment is not None and environment_overrides is not None:
-            raise ValueError(
-                "use either a complete environment or environment overrides"
-            )
-        command_environment = (
-            os.environ.copy() if environment is None else dict(environment)
-        )
-        command_environment.update(self.platform_environment)
-        if environment_overrides is not None:
-            command_environment.update(environment_overrides)
-        print(f"::group::{label}", flush=True)
-        try:
-            completed = self.runner.run(
+            command = representative.miri_batch_arguments(miri_toolchain, selected)
+            self._record_candidate_cargo_invocation(command)
+            result = self._run(
+                label,
                 command,
-                timeout_seconds=timeout_seconds,
-                cwd=ROOT,
-                env=command_environment,
-                check=False,
-                capture_output=True,
-                windows_restricted=windows_restricted,
+                timeout_seconds=MIRI_BATCH_TIMEOUT_SECONDS,
             )
-        except CommandTimeoutError as error:
-            self._record(label, error.result)
-            print("::endgroup::", flush=True)
-            report_failure(label, error.result)
-            raise
-        except BaseException:
-            print("::endgroup::", flush=True)
-            raise
-        self._record(label, completed)
-        print("::endgroup::", flush=True)
-        if completed.returncode != 0:
-            report_failure(label, completed)
-            raise subprocess.CalledProcessError(
-                completed.returncode,
-                completed.argv,
-                output=completed.stdout,
-                stderr=completed.stderr,
+            self._validate_test_execution(
+                result, selected, label, expected_failure=None
             )
-        return completed
-
-    def _record(self, label: str, completed: CommandResult) -> None:
-        rendered = (
-            f"\n=== {label} ===\n"
-            f"command: {' '.join(completed.argv)}\n"
-            f"exit: {completed.returncode}\n"
-            f"duration_seconds: {completed.duration_seconds:.3f}\n"
-            f"--- stdout ---\n{completed.stdout}"
-            f"--- stderr ---\n{completed.stderr}"
-        )
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.write(rendered)
-        if completed.returncode != 0:
-            return
-        console_stdout, console_stderr = console_output(label, completed)
-        sys.stdout.write(console_stdout)
-        sys.stderr.write(console_stderr)
-        sys.stdout.flush()
-        sys.stderr.flush()
-
-    def _record_bindings(self, label: str, bindings: tuple[object, ...]) -> None:
-        lines = [f"\n=== {label} bindings ===\n"]
-        for binding in bindings:
-            lines.append(f"{binding!r}\n")
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.writelines(lines)
-        print(f"Bound {len(bindings)} {label} row(s); details retained in the CI log")
-
-
-def _workspace_path(path: Path) -> Path:
-    return path if path.is_absolute() else ROOT / path
+            for selection in selections:
+                self._record_cargo_execution_receipt(
+                    result,
+                    selected,
+                    selection.label,
+                    expected_failure=None,
+                    owner_selected=(selection.test_name,),
+                )

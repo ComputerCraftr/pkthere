@@ -1,104 +1,258 @@
-use super::finality_core::{
-    ProducerLifecycle, QueuedStatsPublication, StatsPublicationKind, StatsSealingOwner,
-    StatsSealingResult, StatsSealingTransaction,
+use crate::atomic_core::OrderedFrontierErrorV1;
+use crate::authority::OperationId::StatsFlush;
+use crate::authority::audited_operation;
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::stats_emergency_failure_code;
+use crate::net::session::PacketSendFinalityV1;
+use crate::runtime_support::RuntimeFailure;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::runtime_support::publish_process_fatal_static;
+use crate::stats::StatsPacketCompletionErrorV1;
+use crate::stats::StatsReceiveReservationV1;
+use crate::stats::StatsReceivedPacketV1;
+use crate::stats::finality_core::{
+    ProducerLifecycle, QueuedStatsPublicationV1, StatsPublicationKind, StatsSealingResult,
 };
-use super::{
-    AtomOrdering, EnabledRecorder, ErrorCategory, Instant, PacketRejectionCategory,
-    ProducerSealResult, RecorderRuntime, STATS_MERGE_EVENTS, STATS_MERGE_INTERVAL, Snapshot, Stats,
-    StatsPublication, StatsRecorder, StatsSink, record_categorical_error_snapshot,
-    record_drop_error_snapshot, record_drop_oversize_snapshot, record_handshake_snapshot,
+use crate::stats::publication::StatsSealingPublicationV1;
+use crate::stats::{
+    EnabledRecorder, ErrorCategory, Instant, PacketRejectionCategory, ProducerSealResult,
+    RecorderRuntime, Snapshot, Stats, StatsLatencyCompletionEvidenceV1,
+    StatsLatencyCompletionPermitV1, StatsPublicationV1, StatsRecorder,
+    record_categorical_error_snapshot, record_drop_oversize_snapshot, record_handshake_snapshot,
     record_packet_rejection_snapshot, record_send_snapshot, record_spurious_readiness_snapshot,
 };
-use std::time::Duration;
+
+#[must_use = "bound packet statistics completion must terminalize exactly once"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+pub(crate) struct BoundStatsPacketSendV1<'recorder> {
+    recorder: &'recorder mut StatsRecorder,
+    finality: std::mem::ManuallyDrop<Option<PacketSendFinalityV1>>,
+    received: std::mem::ManuallyDrop<Option<super::StatsReceivedPacketV1>>,
+    armed: bool,
+}
+
+impl super::StatsReceivedPacketV1 {
+    pub(crate) fn bind_send_completion<'recorder>(
+        self,
+        recorder: &'recorder mut StatsRecorder,
+        finality: PacketSendFinalityV1,
+    ) -> BoundStatsPacketSendV1<'recorder> {
+        BoundStatsPacketSendV1 {
+            recorder,
+            finality: std::mem::ManuallyDrop::new(Some(finality)),
+            received: std::mem::ManuallyDrop::new(Some(self)),
+            armed: true,
+        }
+    }
+}
+
+impl Drop for BoundStatsPacketSendV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stats-recorder-boundstatspacketsend-drop|drop"]
+    fn drop(&mut self) {
+        if self.armed {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(7));
+        }
+    }
+}
+
+impl super::BoundStatsPacketExclusionV1<'_> {
+    pub(crate) fn terminalize(mut self) {
+        let received = self.received.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("bound stats exclusion lost its packet frontier")
+        });
+        match (received, self.recorder.runtime_mut()) {
+            (StatsReceivedPacketV1::Disabled { .. }, _) => {}
+            (StatsReceivedPacketV1::Tracked(received), RecorderRuntime::Enabled(enabled)) => {
+                received.exclude();
+                enabled.producer.notify_progress();
+            }
+            (StatsReceivedPacketV1::Tracked(_), RecorderRuntime::Disabled) => {
+                publish_process_fatal_static(
+                    "tracked received stats packet reached a disabled recorder",
+                );
+            }
+        }
+        self.armed = false;
+    }
+}
+
+impl Drop for super::BoundStatsPacketExclusionV1<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            super::record_bound_stats_exclusion_abandonment_v1();
+        }
+    }
+}
+
+#[must_use]
+enum StatsUpdateV1 {
+    Send {
+        c2u: bool,
+        bytes: u64,
+        received_at: Instant,
+        attempted_at: Instant,
+        completed_at: Instant,
+    },
+    CategorizedError {
+        c2u: bool,
+        category: ErrorCategory,
+    },
+    SpuriousReadiness,
+    PacketRejection {
+        category: PacketRejectionCategory,
+    },
+    DropOversize {
+        c2u: bool,
+    },
+    Handshake {
+        invalid_control: bool,
+    },
+}
+
+impl StatsUpdateV1 {
+    fn apply(self, snapshot: &mut Snapshot) {
+        match self {
+            Self::Send {
+                c2u,
+                bytes,
+                received_at,
+                attempted_at,
+                completed_at,
+            } => record_send_snapshot(
+                snapshot,
+                c2u,
+                bytes,
+                received_at,
+                attempted_at,
+                completed_at,
+            ),
+            Self::CategorizedError { c2u, category } => {
+                record_categorical_error_snapshot(snapshot, c2u, category);
+            }
+            Self::SpuriousReadiness => record_spurious_readiness_snapshot(snapshot),
+            Self::PacketRejection { category } => {
+                record_packet_rejection_snapshot(snapshot, category);
+            }
+            Self::DropOversize { c2u } => record_drop_oversize_snapshot(snapshot, c2u),
+            Self::Handshake { invalid_control } => {
+                record_handshake_snapshot(snapshot, invalid_control);
+            }
+        }
+    }
+}
 
 impl StatsRecorder {
-    fn update(&mut self, update: impl FnOnce(&mut Snapshot)) {
-        self.update_at(Instant::now(), update);
+    pub(super) fn runtime(&self) -> &RecorderRuntime {
+        self.runtime.as_deref().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("stats recorder runtime ownership is missing")
+        })
     }
 
-    pub(super) fn update_at(&mut self, _now: Instant, update: impl FnOnce(&mut Snapshot)) {
-        let RecorderRuntime::Enabled(enabled) = &mut self.runtime else {
+    pub(super) fn runtime_mut(&mut self) -> &mut RecorderRuntime {
+        self.runtime.as_deref_mut().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("stats recorder runtime ownership is missing")
+        })
+    }
+
+    fn apply_update(&mut self, update: StatsUpdateV1) {
+        let RecorderRuntime::Enabled(enabled) = self.runtime_mut() else {
             return;
         };
         if !matches!(enabled.producer.lifecycle(), Ok(ProducerLifecycle::Running)) {
-            crate::runtime_support::publish_process_fatal(format_args!(
-                "stats producer {} received accounting after sealing",
-                enabled.producer_index
-            ));
+            publish_process_fatal_static("stats producer received accounting after sealing");
             return;
         }
-        update(&mut enabled.local.active);
+        update.apply(&mut enabled.local.active);
         enabled.local.events = enabled.local.events.saturating_add(1);
         // Packet accounting is deliberately thread-local. Queue publication is
         // performed by `maintenance`, after packet flow/socket/protocol
-        // authorities have been released. This prevents the bounded
-        // Crossbeam queue's shared indices from becoming a hidden packet-path
-        // authority while preserving the event/time publication thresholds.
+        // authorities have been released. This prevents even the fixed-step
+        // SPSC publication stores from becoming hidden packet-path authority
+        // while preserving the event/time publication thresholds.
     }
 
     pub(crate) fn maintenance(&mut self) {
-        let RecorderRuntime::Enabled(enabled) = &mut self.runtime else {
+        let RecorderRuntime::Enabled(enabled) = self.runtime_mut() else {
             return;
         };
         let now = Instant::now();
-        let should_publish = enabled.local.events >= STATS_MERGE_EVENTS
-            || (enabled.local.events != 0
-                && now.saturating_duration_since(enabled.local.last_merge) >= STATS_MERGE_INTERVAL);
-        if should_publish {
+        if enabled.local.events != 0 {
             enabled.publish_pending(now);
         } else {
             enabled.retry_unpublished();
         }
     }
 
-    pub(crate) fn begin_final_flush(&self) -> u64 {
-        match &self.runtime {
-            RecorderRuntime::Disabled => 0,
-            RecorderRuntime::Enabled(enabled) => enabled.shared.begin_final_flush(),
+    /// Closed producer-finality transaction. The recorder, shared generation,
+    /// and deadline are selected internally; callers cannot split generation
+    /// creation from sealing or supply terminal evidence.
+    pub(crate) fn publish_final(mut self) -> ProducerSealResult {
+        let flush = audited_operation(StatsFlush);
+        let result = match self.runtime_mut() {
+            RecorderRuntime::Disabled => ProducerSealResult::Sealed,
+            RecorderRuntime::Enabled(enabled) => match StatsSealingTransactionV1::begin(enabled) {
+                Ok(transaction) => match transaction.seal() {
+                    Ok(StatsSealingResult::Sealed) => ProducerSealResult::Sealed,
+                    Ok(StatsSealingResult::DeadlineExceeded) => {
+                        ProducerSealResult::DeadlineExceeded
+                    }
+                    Err(_) => ProducerSealResult::Failed,
+                },
+                Err(_) => ProducerSealResult::Failed,
+            },
+        };
+        // Normal sealing is the only production path that may destroy the
+        // physical producer endpoint and its buffered state.
+        self.release_runtime_after_finality();
+        flush.terminal_release();
+        result
+    }
+
+    /// Consuming pre-service terminal for a recorder whose worker was never
+    /// started. The causal reason is fixed by this operation; callers cannot
+    /// provide a disposition or reconstruct producer finality from the result.
+    pub(crate) fn cancel_before_start(self) -> Result<(), RuntimeFailure> {
+        match self.publish_final() {
+            ProducerSealResult::Sealed => Ok(()),
+            ProducerSealResult::DeadlineExceeded => Err(RuntimeFailure::fatal_static(
+                "unstarted worker statistics final publication timed out",
+            )),
+            ProducerSealResult::Failed => Err(RuntimeFailure::fatal_static(
+                "unstarted worker statistics final publication failed",
+            )),
         }
     }
 
-    pub(crate) fn seal_until(mut self, generation: u64, deadline: Instant) -> ProducerSealResult {
-        let _flush = crate::authority::audited_operation(crate::authority::OperationId::StatsFlush);
-        let RecorderRuntime::Enabled(enabled) = &mut self.runtime else {
-            return ProducerSealResult::Sealed;
-        };
-        let transaction = match StatsSealingTransaction::begin(
-            ProductionStatsSealing { enabled, deadline },
-            generation,
-        ) {
-            Ok(transaction) => transaction,
-            Err(_) => {
-                return ProducerSealResult::Failed;
+    fn release_runtime_after_finality(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            match std::mem::ManuallyDrop::into_inner(runtime) {
+                RecorderRuntime::Disabled => {}
+                RecorderRuntime::Enabled(enabled) => {
+                    let EnabledRecorder {
+                        producer,
+                        local: _local,
+                    } = *enabled;
+                    producer.terminal_release();
+                }
             }
-        };
-        match transaction.seal() {
-            Ok(StatsSealingResult::Sealed) => ProducerSealResult::Sealed,
-            Ok(StatsSealingResult::DeadlineExceeded) => ProducerSealResult::DeadlineExceeded,
-            Err(_) => ProducerSealResult::Failed,
         }
+        self.runtime = Some(std::mem::ManuallyDrop::new(RecorderRuntime::Disabled));
+        self.armed = false;
     }
 
     #[cfg(test)]
     pub(crate) fn is_disabled(&self) -> bool {
-        matches!(&self.runtime, RecorderRuntime::Disabled)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn last_merge_for_test(&self) -> Option<Instant> {
-        match &self.runtime {
-            RecorderRuntime::Disabled => None,
-            RecorderRuntime::Enabled(enabled) => Some(enabled.local.last_merge),
-        }
+        matches!(self.runtime(), RecorderRuntime::Disabled)
     }
 }
 
 impl EnabledRecorder {
     pub(super) fn publish_pending(&mut self, now: Instant) {
-        if self.local.sequence_exhausted {
-            self.shared
-                .final_flush_incomplete
-                .store(true, AtomOrdering::Release);
+        if self.local.sequence_exhausted || self.producer.sequence_exhausted() {
+            self.producer.mark_final_flush_incomplete();
             return;
         }
         self.local.events = 0;
@@ -107,7 +261,7 @@ impl EnabledRecorder {
         if let Some((_, unpublished)) = &mut self.local.unpublished {
             Stats::merge_snapshot(unpublished, active);
         } else if !active.is_empty() {
-            let sequence = self.local.next_sequence;
+            let sequence = self.producer.next_sequence();
             self.local.unpublished = Some((sequence, active));
         }
         self.retry_unpublished();
@@ -119,184 +273,194 @@ impl EnabledRecorder {
                 self.local
                     .unpublished
                     .take()
-                    .map(|(sequence, delta)| StatsPublication::delta(sequence, delta))
-                    .or_else(|| {
-                        self.local.pending_flush_marker.take().map(
-                            |(generation, through_sequence)| {
-                                StatsPublication::flush_marker(generation, through_sequence)
-                            },
-                        )
-                    })
+                    .map(|(sequence, delta)| StatsPublicationV1::delta(sequence, delta))
+                    .or_else(|| self.local.pending_flush_marker.take())
             };
             let Some(publication) = publication else {
                 return;
             };
-            let completion = match publication.kind {
-                StatsPublicationKind::Delta => PublicationCompletion::Delta(publication.sequence),
-                StatsPublicationKind::FlushMarker => {
-                    PublicationCompletion::FlushMarker(publication.generation)
-                }
-            };
             let queued = self.producer.queue_publication(publication);
             match queued {
-                QueuedStatsPublication::Queued {
-                    notify_required,
-                    notification_generation_exhausted,
-                } => {
-                    self.complete_publication(completion);
-                    if notification_generation_exhausted {
-                        crate::runtime_support::publish_process_fatal(format_args!(
-                            "stats producer {} notification generation exhausted",
-                            self.producer_index
-                        ));
-                    } else {
-                        self.shared
-                            .notify_producer_ready(self.producer_index, notify_required);
-                    }
+                QueuedStatsPublicationV1::Queued(receipt) => {
+                    receipt.terminalize();
                 }
-                QueuedStatsPublication::Returned(publication) => {
+                QueuedStatsPublicationV1::Returned(publication) => {
                     match publication.kind {
                         StatsPublicationKind::Delta => {
                             self.local.unpublished =
                                 Some((publication.sequence, publication.delta));
                         }
                         StatsPublicationKind::FlushMarker => {
-                            self.local.pending_flush_marker =
-                                Some((publication.generation, publication.through_sequence));
+                            self.local.pending_flush_marker = Some(publication);
                         }
                     }
+                    return;
+                }
+                QueuedStatsPublicationV1::Failed(publication) => {
+                    self.local.sequence_exhausted = true;
+                    publication.discard_after_failed_publication();
+                    publish_process_fatal_static("stats producer SPSC publication failed");
                     return;
                 }
             }
         }
     }
+}
 
-    fn complete_publication(&mut self, publication: PublicationCompletion) {
-        let local = &mut self.local;
-        match publication {
-            PublicationCompletion::Delta(sequence) => {
-                local.last_queued_sequence = sequence;
-                let Some(next) = sequence.checked_add(1) else {
-                    local.sequence_exhausted = true;
-                    crate::runtime_support::publish_process_fatal(format_args!(
-                        "stats producer {} sequence exhausted",
-                        self.producer_index
-                    ));
-                    return;
-                };
-                local.next_sequence = next;
+#[must_use = "producer statistics sealing must execute exactly once"]
+#[doc = "pkthere-semantic-classification|lifecycle-finality-owner"]
+struct StatsSealingTransactionV1<'a> {
+    producer: Option<StatsSealingPublicationV1<'a>>,
+    local: &'a mut super::RecorderState,
+}
+
+impl<'a> StatsSealingTransactionV1<'a> {
+    fn begin(enabled: &'a mut EnabledRecorder) -> Result<Self, RuntimeFailure> {
+        enabled.publish_pending(Instant::now());
+        let EnabledRecorder { producer, local } = enabled;
+        match producer.begin_sealing() {
+            Ok(producer) => Ok(Self {
+                producer: Some(producer),
+                local,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn seal(mut self) -> Result<StatsSealingResult, RuntimeFailure> {
+        if self.producer.is_none() {
+            self.complete_incomplete();
+            return Err(RuntimeFailure::fatal_static(
+                "stats sealing authority was consumed before terminal publication",
+            ));
+        }
+        if !self
+            .producer
+            .as_ref()
+            .is_some_and(|producer| producer.flush_marker_queued())
+            && self.local.pending_flush_marker.is_none()
+        {
+            if self.local.unpublished.is_some() {
+                self.retry_unpublished();
             }
-            PublicationCompletion::FlushMarker(generation) => {
-                local.queued_flush_generation = generation;
+            if self.local.unpublished.is_none() {
+                let Some(producer) = self.producer.as_mut() else {
+                    self.complete_incomplete();
+                    return Err(RuntimeFailure::fatal_static(
+                        "stats sealing authority disappeared before marker publication",
+                    ));
+                };
+                let queued = producer.queue_flush_marker();
+                self.handle_queued_publication(queued);
+            }
+        }
+        if !self
+            .producer
+            .as_ref()
+            .is_some_and(|producer| producer.flush_marker_queued())
+        {
+            self.complete_incomplete();
+            return Ok(StatsSealingResult::DeadlineExceeded);
+        }
+        let Some(producer) = self.producer.take() else {
+            self.complete_incomplete();
+            return Err(RuntimeFailure::fatal_static(
+                "stats sealing authority was consumed twice",
+            ));
+        };
+        match producer.finish() {
+            Ok(()) => Ok(StatsSealingResult::Sealed),
+            Err(error) => {
+                self.complete_incomplete();
+                Err(error)
             }
         }
     }
 
-    fn queue_flush_marker(&mut self, generation: u64) {
-        if self.local.queued_flush_generation >= generation
-            || self
+    fn retry_unpublished(&mut self) {
+        loop {
+            let publication = self
                 .local
-                .pending_flush_marker
-                .is_some_and(|(pending, _)| pending >= generation)
-        {
-            return;
-        }
-        if self.local.unpublished.is_some() {
-            self.retry_unpublished();
-            if self.local.unpublished.is_some() {
+                .unpublished
+                .take()
+                .map(|(sequence, delta)| StatsPublicationV1::delta(sequence, delta))
+                .or_else(|| self.local.pending_flush_marker.take());
+            let Some(publication) = publication else {
+                return;
+            };
+            let Some(producer) = self.producer.as_mut() else {
+                publication.discard_after_failed_publication();
+                return;
+            };
+            let queued = producer.queue_publication(publication);
+            if !self.handle_queued_publication(queued) {
                 return;
             }
         }
-        self.local.pending_flush_marker = Some((generation, self.local.last_queued_sequence));
-        self.retry_unpublished();
-    }
-}
-
-struct ProductionStatsSealing<'a> {
-    enabled: &'a mut EnabledRecorder,
-    deadline: Instant,
-}
-
-impl StatsSealingOwner for ProductionStatsSealing<'_> {
-    type Error = crate::runtime_support::RuntimeFailure;
-
-    fn begin_sealing(&self, generation: u64) -> Result<(), Self::Error> {
-        self.enabled.producer.begin_sealing(generation)
     }
 
-    fn drive_sealing_once(&mut self, generation: u64) -> Result<(), Self::Error> {
-        self.enabled.publish_pending(Instant::now());
-        self.enabled.queue_flush_marker(generation);
-        if self.enabled.local.queued_flush_generation < generation
-            && !matches!(
-                self.enabled.producer.lifecycle(),
-                Ok(ProducerLifecycle::Sealing)
-            )
-        {
-            return Err(crate::runtime_support::RuntimeFailure::fatal(format_args!(
-                "stats sealing transaction lost producer ownership"
-            )));
+    fn handle_queued_publication(&mut self, queued: QueuedStatsPublicationV1<Snapshot>) -> bool {
+        match queued {
+            QueuedStatsPublicationV1::Queued(receipt) => {
+                receipt.terminalize();
+                true
+            }
+            QueuedStatsPublicationV1::Returned(publication) => {
+                match publication.kind {
+                    StatsPublicationKind::Delta => {
+                        self.local.unpublished = Some((publication.sequence, publication.delta));
+                    }
+                    StatsPublicationKind::FlushMarker => {
+                        self.local.pending_flush_marker = Some(publication);
+                    }
+                }
+                false
+            }
+            QueuedStatsPublicationV1::Failed(publication) => {
+                self.local.sequence_exhausted = true;
+                publication.discard_after_failed_publication();
+                publish_process_fatal_static("stats producer SPSC publication failed");
+                false
+            }
         }
-        Ok(())
     }
 
-    fn marker_is_queued(&self, generation: u64) -> bool {
-        self.enabled.local.queued_flush_generation >= generation
-    }
-
-    fn deadline_reached(&self) -> bool {
-        Instant::now() >= self.deadline
-    }
-
-    fn wait_before_retry(&self) {
-        crate::authority::audited_thread_sleep(Duration::from_millis(1));
-    }
-
-    fn finish_sealing(&self, generation: u64) -> Result<(), Self::Error> {
-        self.enabled.producer.finish_sealing(generation)
-    }
-
-    fn abandon_sealing(&self) {
-        self.enabled
-            .shared
-            .final_flush_incomplete
-            .store(true, AtomOrdering::Release);
-        let _abandoned = self.enabled.producer.abandon();
+    fn complete_incomplete(mut self) {
+        let abandoned = self
+            .producer
+            .take()
+            .is_some_and(|producer| producer.abandon());
+        if !abandoned {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(3));
+        }
     }
 }
 
-enum PublicationCompletion {
-    Delta(u64),
-    FlushMarker(u64),
+impl Drop for StatsSealingTransactionV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stats-recorder-statssealingtransaction-drop|drop"]
+    fn drop(&mut self) {
+        if self.producer.is_some() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(3));
+        }
+    }
 }
 
 impl Drop for StatsRecorder {
     fn drop(&mut self) {
-        let RecorderRuntime::Enabled(enabled) = &self.runtime else {
-            return;
-        };
-        if matches!(
-            enabled.producer.lifecycle(),
-            Ok(ProducerLifecycle::Running | ProducerLifecycle::Sealing)
-        ) {
-            if enabled.producer.abandon()
-                && enabled
-                    .shared
-                    .abandoned_producers
-                    .try_update(AtomOrdering::Release, AtomOrdering::Relaxed, |value| {
-                        value.checked_add(1)
-                    })
-                    .is_err()
-            {
-                crate::runtime_support::publish_process_fatal(format_args!(
-                    "stats abandoned-producer counter exhausted"
-                ));
-            }
-            enabled
-                .shared
-                .final_flush_incomplete
-                .store(true, AtomOrdering::Release);
+        if self.armed
+            && self
+                .runtime
+                .as_deref()
+                .is_some_and(|runtime| matches!(runtime, RecorderRuntime::Enabled(_)))
+        {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(stats_emergency_failure_code(1));
         }
+        // `runtime` is ManuallyDrop: abandonment retains the producer,
+        // unpublished snapshots, and queue anchors instead of running normal
+        // finality or a destructor cascade from Drop.
     }
 }
 
@@ -306,132 +470,315 @@ impl Snapshot {
     }
 }
 
-impl StatsSink for StatsRecorder {
-    fn send_add(
-        &mut self,
-        c2u: bool,
-        bytes: u64,
-        received_at: Instant,
-        attempted_at: Instant,
-        completed_at: Instant,
-    ) {
-        self.update(|snapshot| {
-            record_send_snapshot(
-                snapshot,
-                c2u,
-                bytes,
-                received_at,
-                attempted_at,
-                completed_at,
-            );
+impl BoundStatsPacketSendV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-hot-stats-recorder-boundstatspacketsend-terminalize|hot"]
+    pub(crate) fn terminalize(mut self) {
+        let finality = self.finality.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "bound packet statistics completion lost send finality",
+            )
         });
-    }
-
-    fn drop_err(&mut self, c2u: bool) {
-        self.update(|snapshot| record_drop_error_snapshot(snapshot, c2u));
-    }
-
-    fn receive_error(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::Receive);
+        let received = self.received.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "bound packet statistics completion lost receive frontier",
+            )
         });
-    }
-
-    fn spurious_readiness(&mut self, _c2u: bool) {
-        self.update(record_spurious_readiness_snapshot);
-    }
-
-    fn user_send_error(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::UserSend);
+        let recorder = &mut *self.recorder;
+        let Some(forwarded) = finality.into_stats_evidence() else {
+            received.bind_exclusion(recorder).terminalize();
+            self.armed = false;
+            return;
+        };
+        let c2u = forwarded.c2u;
+        let bytes = forwarded.payload_len;
+        let attempted_at = forwarded.attempted_at;
+        let completed_at = forwarded.completed_at;
+        let received_at = received.received_at();
+        let completion = match received {
+            StatsReceivedPacketV1::Disabled { .. } => Ok(()),
+            StatsReceivedPacketV1::Tracked(received) => {
+                match completed_at.checked_duration_since(received.received_at()) {
+                    Some(duration) => {
+                        let latency_ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+                        match recorder.runtime_mut() {
+                            RecorderRuntime::Enabled(_) => {
+                                StatsLatencyCompletionEvidenceV1::from_recorder(
+                                    StatsLatencyCompletionPermitV1::mint(),
+                                    received,
+                                    c2u,
+                                    latency_ns,
+                                )
+                                .terminalize();
+                                Ok(())
+                            }
+                            RecorderRuntime::Disabled => {
+                                Err(StatsPacketCompletionErrorV1::FrontierCorrupted)
+                            }
+                        }
+                    }
+                    None => match recorder.runtime_mut() {
+                        RecorderRuntime::Enabled(_) => {
+                            received.exclude();
+                            Err(StatsPacketCompletionErrorV1::ClockRegression)
+                        }
+                        RecorderRuntime::Disabled => {
+                            Err(StatsPacketCompletionErrorV1::FrontierCorrupted)
+                        }
+                    },
+                }
+            }
+        };
+        match completion {
+            Ok(()) => {}
+            Err(StatsPacketCompletionErrorV1::ClockRegression) => {
+                if let RecorderRuntime::Enabled(enabled) = recorder.runtime_mut() {
+                    enabled.local.active.accounting_overflowed = true;
+                    enabled.producer.mark_final_flush_incomplete();
+                }
+            }
+            Err(StatsPacketCompletionErrorV1::FrontierCorrupted) => {
+                publish_process_fatal_static("stats receive completion frontier is corrupted");
+                self.armed = false;
+                return;
+            }
+        }
+        if let RecorderRuntime::Enabled(enabled) = recorder.runtime() {
+            enabled.producer.notify_latency_pressure();
+        }
+        recorder.apply_update(StatsUpdateV1::Send {
+            c2u,
+            bytes,
+            received_at,
+            attempted_at,
+            completed_at,
         });
-    }
-
-    fn control_send_error(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::ControlSend);
-        });
-    }
-
-    fn admission_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::Admission);
-        });
-    }
-
-    fn topology_error(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::Topology);
-        });
-    }
-
-    fn malformed_packet(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::MalformedPacket);
-        });
-    }
-
-    fn wrong_peer_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::WrongPeer);
-        });
-    }
-
-    fn wrong_source_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::WrongSource);
-        });
-    }
-
-    fn handshake_invalid_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::HandshakeInvalid);
-        });
-    }
-
-    fn replay_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::Replay);
-        });
-    }
-
-    fn icmp_abuse_budget_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::IcmpAbuseBudget);
-        });
-    }
-
-    fn stale_session_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::StaleSession);
-        });
-    }
-
-    fn stale_authority_drop(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::StaleAuthority);
-        });
-    }
-
-    fn packet_rejection(&mut self, _c2u: bool, category: PacketRejectionCategory) {
-        self.update(|snapshot| record_packet_rejection_snapshot(snapshot, category));
-    }
-
-    fn invariant_failure(&mut self, c2u: bool) {
-        self.update(|snapshot| {
-            record_categorical_error_snapshot(snapshot, c2u, ErrorCategory::InvariantFailure);
-        });
-    }
-
-    fn drop_oversize(&mut self, c2u: bool) {
-        self.update(|snapshot| record_drop_oversize_snapshot(snapshot, c2u));
-    }
-
-    fn handshake_invalid_control(&mut self, _c2u: bool) {
-        self.update(|snapshot| record_handshake_snapshot(snapshot, true));
-    }
-
-    fn handshake_stale_ack(&mut self) {
-        self.update(|snapshot| record_handshake_snapshot(snapshot, false));
+        self.armed = false;
     }
 }
+
+impl StatsRecorder {
+    pub(crate) fn reserve_receive(&mut self) -> super::StatsReceiveReservationV1 {
+        let RecorderRuntime::Enabled(enabled) = self.runtime_mut() else {
+            return StatsReceiveReservationV1::Disabled;
+        };
+        match enabled.producer.reserve_receive() {
+            Ok(reservation) => StatsReceiveReservationV1::Tracked(reservation),
+            Err(error) => {
+                enabled.local.active.accounting_overflowed = true;
+                enabled.producer.mark_final_flush_incomplete();
+                match error {
+                    OrderedFrontierErrorV1::Full => {
+                        // Losing an observation cannot backpressure forwarding.
+                        // No frontier token was minted, and occupied slots remain
+                        // untouched until the consumer returns their generations.
+                        Stats::add_u64(
+                            &mut enabled.local.active.latency_reservation_drops,
+                            1,
+                            &mut enabled.local.active.accounting_overflowed,
+                        );
+                    }
+                    OrderedFrontierErrorV1::SequenceExhausted
+                    | OrderedFrontierErrorV1::Corrupted => {
+                        publish_process_fatal_static(
+                            "stats receive reservation frontier is corrupted",
+                        );
+                    }
+                }
+                StatsReceiveReservationV1::Disabled
+            }
+        }
+    }
+
+    pub(crate) fn cancel_receive(&mut self, reservation: super::StatsReceiveReservationV1) {
+        match (reservation, self.runtime_mut()) {
+            (StatsReceiveReservationV1::Disabled, _) => {}
+            (
+                StatsReceiveReservationV1::Tracked(reservation),
+                RecorderRuntime::Enabled(enabled),
+            ) => {
+                reservation.cancel();
+                enabled.producer.notify_progress();
+            }
+            (StatsReceiveReservationV1::Tracked(_), RecorderRuntime::Disabled) => {
+                publish_process_fatal_static(
+                    "tracked stats reservation reached a disabled recorder",
+                );
+            }
+        }
+    }
+
+    pub(crate) fn receive_succeeded(
+        &mut self,
+        reservation: super::StatsReceiveReservationV1,
+        received_at: Instant,
+    ) -> Result<super::StatsReceivedPacketV1, RuntimeFailure> {
+        match (reservation, self.runtime_mut()) {
+            (StatsReceiveReservationV1::Disabled, _) => {
+                Ok(StatsReceivedPacketV1::Disabled { received_at })
+            }
+            (
+                StatsReceiveReservationV1::Tracked(reservation),
+                RecorderRuntime::Enabled(enabled),
+            ) => enabled
+                .producer
+                .receive_succeeded(reservation, received_at)
+                .map(StatsReceivedPacketV1::Tracked)
+                .map_err(|_| RuntimeFailure::fatal_static("stats receive frontier is corrupted")),
+            (StatsReceiveReservationV1::Tracked(_), RecorderRuntime::Disabled) => {
+                Err(RuntimeFailure::fatal_static(
+                    "tracked stats reservation reached a disabled recorder",
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn receive_error(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::Receive,
+        });
+    }
+
+    pub(crate) fn spurious_readiness(&mut self) {
+        self.apply_update(StatsUpdateV1::SpuriousReadiness);
+    }
+
+    pub(crate) fn user_send_error(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::UserSend,
+        });
+    }
+
+    pub(crate) fn control_send_error(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::ControlSend,
+        });
+    }
+
+    pub(crate) fn admission_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::Admission,
+        });
+    }
+
+    pub(crate) fn topology_error(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::Topology,
+        });
+    }
+
+    pub(crate) fn malformed_packet(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::MalformedPacket,
+        });
+    }
+
+    pub(crate) fn wrong_peer_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::WrongPeer,
+        });
+    }
+
+    pub(crate) fn wrong_source_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::WrongSource,
+        });
+    }
+
+    pub(crate) fn handshake_invalid_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::HandshakeInvalid,
+        });
+    }
+
+    pub(crate) fn replay_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::Replay,
+        });
+    }
+
+    pub(crate) fn icmp_abuse_budget_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::IcmpAbuseBudget,
+        });
+    }
+
+    pub(crate) fn stale_session_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::StaleSession,
+        });
+    }
+
+    pub(crate) fn stale_authority_drop(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::StaleAuthority,
+        });
+    }
+
+    pub(crate) fn packet_rejection(&mut self, category: PacketRejectionCategory) {
+        self.apply_update(StatsUpdateV1::PacketRejection { category });
+    }
+
+    pub(crate) fn invariant_failure(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::CategorizedError {
+            c2u,
+            category: ErrorCategory::InvariantFailure,
+        });
+    }
+
+    pub(crate) fn drop_oversize(&mut self, c2u: bool) {
+        self.apply_update(StatsUpdateV1::DropOversize { c2u });
+    }
+
+    pub(crate) fn handshake_invalid_control(&mut self) {
+        self.apply_update(StatsUpdateV1::Handshake {
+            invalid_control: true,
+        });
+    }
+
+    pub(crate) fn handshake_stale_ack(&mut self) {
+        self.apply_update(StatsUpdateV1::Handshake {
+            invalid_control: false,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn packet_count_for_test(&self, c2u: bool) -> u64 {
+        let RecorderRuntime::Enabled(enabled) = self.runtime() else {
+            return 0;
+        };
+        if c2u {
+            enabled.local.active.c2u.pkts
+        } else {
+            enabled.local.active.u2c.pkts
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_counts_for_test(&self, c2u: bool) -> (u64, u64) {
+        let RecorderRuntime::Enabled(enabled) = self.runtime() else {
+            return (0, 0);
+        };
+        let direction = if c2u {
+            &enabled.local.active.c2u
+        } else {
+            &enabled.local.active.u2c
+        };
+        (direction.errs, direction.drops_oversize)
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+mod allocation_tests;

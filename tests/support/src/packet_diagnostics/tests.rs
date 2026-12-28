@@ -5,10 +5,9 @@ use super::{
 #[test]
 fn runtime_readiness_uses_the_shared_schema_parser() {
     let line = concat!(
-        "[DEBUG] runtime-trace ",
+        "[INFO] runtime-trace ",
         "{\"diagnostic_schema\":3,\"diagnostic_sequence\":9,",
-        "\"event\":\"worker-ready\",\"worker\":1,",
-        "\"worker_pair\":0,\"direction\":\"u2c\"}\n"
+        "\"event\":\"runtime-serving\",\"expected_workers\":8}\n"
     );
 
     let (kind, value) = parse_diagnostic_line(line)
@@ -16,8 +15,8 @@ fn runtime_readiness_uses_the_shared_schema_parser() {
         .expect("known runtime diagnostic");
 
     assert_eq!(kind, DiagnosticKind::Runtime);
-    assert_eq!(value["worker_pair"], 0);
-    assert_eq!(value["direction"], "u2c");
+    assert_eq!(value["event"], "runtime-serving");
+    assert_eq!(value["expected_workers"], 8);
 }
 
 #[test]
@@ -107,31 +106,4 @@ fn diagnostic_index_ignores_only_an_unterminated_trailing_record() {
     let index = DiagnosticLogIndex::parse("", stderr)
         .expect("live log snapshot may end in a partial write");
     assert_eq!(index.handshakes().count(), 1);
-}
-
-#[test]
-fn completed_handshake_requires_one_ordered_matching_pair() {
-    let stderr = concat!(
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":1,\"transition\":\"begin\",\"expected_ack_destination_id\":40001,\"buffered_len\":5}\n",
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":2,\"transition\":\"ack-matched\",\"expected_ack_destination_id\":40001,\"buffered_len\":5}\n",
-    );
-    let index = DiagnosticLogIndex::parse("", stderr).expect("valid handshake diagnostics");
-    index
-        .require_single_completed_handshake(5)
-        .expect("one ordered handshake pair");
-}
-
-#[test]
-fn completed_handshake_rejects_duplicate_begin_or_terminal_reset() {
-    let stderr = concat!(
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":1,\"transition\":\"begin\",\"expected_ack_destination_id\":40001,\"buffered_len\":5}\n",
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":2,\"transition\":\"begin\",\"expected_ack_destination_id\":40001,\"buffered_len\":6}\n",
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":3,\"transition\":\"ack-matched\",\"expected_ack_destination_id\":40001,\"buffered_len\":5}\n",
-        "[DEBUG] handshake-trace {\"diagnostic_schema\":3,\"diagnostic_sequence\":4,\"transition\":\"reset\"}\n",
-    );
-    let index = DiagnosticLogIndex::parse("", stderr).expect("valid handshake diagnostics");
-    let error = index
-        .require_single_completed_handshake(5)
-        .expect_err("duplicate negotiation must fail the invariant");
-    assert!(error.contains("observed begin=2"), "{error}");
 }

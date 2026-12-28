@@ -1,6 +1,6 @@
 //! Pure parsers for structured forwarder output.
 
-use serde_json::Value as Json;
+use serde_json::Value;
 
 use std::net::{SocketAddr, ToSocketAddrs};
 
@@ -29,25 +29,30 @@ pub fn parse_listen_addr(line: &str) -> Option<SocketAddr> {
         .or_else(|| address.to_socket_addrs().ok()?.next())
 }
 
-pub fn parse_stats_json(line: &str) -> Option<Json> {
+pub fn parse_stats_json(line: &str) -> Option<Value> {
     let candidate = strip_log_prefix(line).trim_end();
     (candidate.starts_with('{') && candidate.ends_with('}'))
         .then(|| serde_json::from_str(candidate).ok())
         .flatten()
 }
 
-pub fn parse_locked_client(line: &str) -> Option<SocketAddr> {
-    const PREFIX: &str = "Locked to single client ";
-    let address = strip_log_prefix(line)
-        .strip_prefix(PREFIX)?
-        .split_once(' ')?
-        .0
-        .trim();
-    address
-        .parse::<SocketAddr>()
-        .ok()
-        .or_else(|| address.to_socket_addrs().ok()?.next())
+pub(crate) fn acknowledge_unavailable_target_input<T>(input: T) {
+    drop(input);
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::{parse_listen_addr, parse_stats_json};
+
+    #[test]
+    fn parses_forwarder_output_shapes() {
+        assert_eq!(
+            parse_listen_addr("[INFO] Listening on UDP:127.0.0.1:1234, forwarding"),
+            Some("127.0.0.1:1234".parse().expect("socket address"))
+        );
+        assert_eq!(
+            parse_stats_json("[INFO] {\"locked\":true}").expect("stats")["locked"],
+            true
+        );
+    }
+}

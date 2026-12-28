@@ -1,10 +1,11 @@
 use crate::managed_child::ProcessExit;
+use pkthere_socket_policy::v1::SocketCreateSpec;
 use socket2::{Domain, Protocol, Type};
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use super::witness::{ClientSendObservation, EndpointObservation};
+use crate::socket_reality::witness::{ClientSendObservation, EndpointObservation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProbeSocketId(pub u32);
@@ -143,6 +144,15 @@ pub struct DatagramReceiveEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct ServingReceiveErrorEvidenceV1 {
+    pub direct: DirectSocketEvidence,
+    pub connected: ProbeSocketId,
+    pub unconnected: ProbeSocketId,
+    pub sink: ProbeSocketId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectedFilterEvidence {
     pub direct: DirectSocketEvidence,
     pub receiver: ProbeSocketId,
@@ -267,7 +277,12 @@ pub enum RawReceiveEvidence {
         direct: DirectSocketEvidence,
         socket: ProbeSocketId,
     },
-    ProductionForwarder(ForwarderEvidence),
+    FallbackExecuted {
+        primary: DirectSocketEvidence,
+        primary_socket: ProbeSocketId,
+        fallback_spec: SocketCreateSpec,
+        fallback: ForwarderEvidence,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,6 +334,7 @@ pub struct ForwarderLifecycleEvidence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RealityEvidence {
     DatagramReceive(DatagramReceiveEvidence),
+    ServingReceiveError(ServingReceiveErrorEvidenceV1),
     DatagramDisconnect(DatagramDisconnectEvidence),
     SocketDisconnect(SocketDisconnectEvidence),
     ConnectedFilter(ConnectedFilterEvidence),

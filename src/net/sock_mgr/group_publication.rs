@@ -1,512 +1,899 @@
-use crate::atomic_core::{AtomicU64Authority, AtomicU64Value};
-
-const PHASE_BITS: u32 = 3;
-const COUNT_BITS: u32 = 9;
-const EXPECTED_SHIFT: u32 = PHASE_BITS;
-const PUBLISHED_SHIFT: u32 = EXPECTED_SHIFT + COUNT_BITS;
-const COMPONENT_SHIFT: u32 = PUBLISHED_SHIFT + COUNT_BITS;
-const COMPONENT_BITS: u32 = 8;
-const COMPLETED_SHIFT: u32 = COMPONENT_SHIFT + COMPONENT_BITS;
-const PHASE_MASK: u64 = (1_u64 << PHASE_BITS) - 1;
-const COUNT_MASK: u64 = (1_u64 << COUNT_BITS) - 1;
-const COMPONENT_MASK: u64 = (1_u64 << COMPONENT_BITS) - 1;
-const STEP_RECEIVER: u8 = 0;
-const STEP_MANAGER_METADATA: u8 = 1;
-const STEP_MANAGER_VERSION: u8 = 2;
-const STEP_SOCKET_TOPOLOGY: u8 = 3;
-const STEP_MANAGER_RESERVATION: u8 = 4;
-const STEP_FLOW_VISIBILITY: u8 = 5;
-const STEP_FINISH: u8 = 6;
-
-pub(super) const COMPONENT_DESCRIPTOR_ASSOCIATION: u8 = 1 << 0;
-pub(super) const COMPONENT_RECEIVER: u8 = 1 << 1;
-pub(super) const COMPONENT_MANAGER_METADATA: u8 = 1 << 2;
-pub(super) const COMPONENT_MANAGER_VERSION: u8 = 1 << 3;
-pub(super) const COMPONENT_SOCKET_GATES: u8 = 1 << 4;
-pub(super) const COMPONENT_FLOW_VISIBILITY: u8 = 1 << 5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(super) enum GroupPublicationPhase {
-    SessionCommitted = 0,
-    Publishing = 1,
-    ReadyToPublish = 2,
-    Published = 3,
-    Poisoned = 4,
+#[cfg(not(test))]
+use crate::authority::group_publication_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+use crate::net::sock_mgr::ManagerError;
+use crate::net::sock_mgr::ManagerError::Poisoned;
+use crate::net::sock_mgr::ManagerError::TransactionFailed;
+use crate::net::sock_mgr::ManagerFailureCode::FlowSessionCommit;
+use crate::net::sock_mgr::PublishedClientFlowGroupV1;
+use crate::net::sock_mgr::PublishedUpdate;
+use crate::net::sock_mgr::WorkerSocketBundleV1;
+use crate::net::sock_mgr::client_flow_establishment::SocketGroupEstablishmentV1;
+use crate::net::sock_mgr::error::ManagerFailureMessage;
+use crate::net::sock_mgr::manager::ListenerClearPublicationInputsV1;
+use crate::net::sock_mgr::manager_client_flow::ClearedGroupPublicationOutputV1;
+use crate::net::sock_mgr::manager_client_flow::SocketGroupClearV1;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::runtime_support::publish_process_fatal_static;
+pub(super) fn arm_publication<Resource>(
+    resource: Resource,
+) -> (Option<ManuallyDrop<Resource>>, bool) {
+    (Some(ManuallyDrop::new(resource)), false)
 }
 
-impl GroupPublicationPhase {
-    pub(super) fn decode(value: u64) -> Option<Self> {
-        match value & PHASE_MASK {
-            0 => Some(Self::SessionCommitted),
-            1 => Some(Self::Publishing),
-            2 => Some(Self::ReadyToPublish),
-            3 => Some(Self::Published),
-            4 => Some(Self::Poisoned),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum GroupPublicationError {
-    CapacityExceeded,
-    Corrupted(u64),
-    InvalidPhase(GroupPublicationPhase),
-    ManagerOutOfOrder,
-    MissingPublication,
-}
-
-pub(super) struct PublicationStep<'transaction, const STEP: u8> {
-    _transaction: &'transaction (),
-}
-
-pub(super) trait CommittedGroupPublication {
-    type Error;
-    type Output;
-
-    fn publish_receiver(
-        &mut self,
-        step: PublicationStep<'_, { STEP_RECEIVER }>,
-    ) -> Result<(), Self::Error>;
-    fn publish_manager_metadata(
-        &mut self,
-        step: PublicationStep<'_, { STEP_MANAGER_METADATA }>,
-    ) -> Result<(), Self::Error>;
-    fn publish_manager(
-        &mut self,
-        step: PublicationStep<'_, { STEP_MANAGER_VERSION }>,
-        index: usize,
-    ) -> Result<(), Self::Error>;
-    fn publish_socket_topology(
-        &mut self,
-        step: PublicationStep<'_, { STEP_SOCKET_TOPOLOGY }>,
-    ) -> Result<(), Self::Error>;
-    fn commit_manager_reservations(
-        &mut self,
-        step: PublicationStep<'_, { STEP_MANAGER_RESERVATION }>,
-    ) -> Result<(), Self::Error>;
-    fn publish_flow_visibility(
-        &mut self,
-        step: PublicationStep<'_, { STEP_FLOW_VISIBILITY }>,
-    ) -> Result<(), Self::Error>;
-    fn finish(self, step: PublicationStep<'_, { STEP_FINISH }>) -> Self::Output;
-}
-
-pub(super) enum GroupCommitError<Error> {
-    Core(GroupPublicationError),
-    Mutation(Error),
-}
-
-impl<Error: std::fmt::Debug> std::fmt::Debug for GroupCommitError<Error> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Core(error) => formatter.debug_tuple("Core").field(error).finish(),
-            Self::Mutation(error) => formatter.debug_tuple("Mutation").field(error).finish(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct GroupPublicationSnapshot {
-    pub(super) phase: GroupPublicationPhase,
-    pub(super) expected_managers: usize,
-    pub(super) published_managers: usize,
-    pub(super) required_components: u8,
-    pub(super) completed_components: u8,
-}
-
-/// One ownership-bearing, post-session-commit publication machine.
-///
-/// Construction is delayed until the irreversible session receipt exists.
-/// The core is then consumed by one complete resource publication. Loom
-/// instantiates this same type with modeled atomics and tiny resources.
-pub(super) struct GroupPublicationCore<State> {
-    state: State,
-}
-
-/// Consuming owner of every staged resource participating in one grouped
-/// publication. The backend contains the descriptor, receiver, manager, and
-/// flow leases and cannot escape without reaching one terminal path.
-struct GroupPublicationTransaction<State, Backend>
-where
-    State: AtomicU64Authority + AtomicU64Value,
-    Backend: CommittedGroupPublication,
-{
-    core: GroupPublicationCore<State>,
-    backend: Option<Backend>,
+#[must_use = "socket-group establishment must publish or roll back every physical owner"]
+pub(super) struct SocketGroupEstablishmentTransactionV1<'workspace, 'manager, 'reservation, 'flow> {
+    resource:
+        Option<ManuallyDrop<SocketGroupEstablishmentV1<'workspace, 'manager, 'reservation, 'flow>>>,
     terminal: bool,
 }
 
-impl<State, Backend> GroupPublicationTransaction<State, Backend>
-where
-    State: AtomicU64Authority + AtomicU64Value,
-    Backend: CommittedGroupPublication,
+impl<'workspace, 'manager, 'reservation, 'flow>
+    SocketGroupEstablishmentTransactionV1<'workspace, 'manager, 'reservation, 'flow>
 {
-    fn new(core: GroupPublicationCore<State>, backend: Backend) -> Self {
-        Self {
-            core,
-            backend: Some(backend),
-            terminal: false,
-        }
+    pub(super) fn new(
+        resource: SocketGroupEstablishmentV1<'workspace, 'manager, 'reservation, 'flow>,
+    ) -> Self {
+        let (resource, terminal) = arm_publication(resource);
+        Self { resource, terminal }
     }
 
-    fn publish(mut self) -> Result<Backend::Output, GroupCommitError<Backend::Error>> {
-        let snapshot = self.core.snapshot().map_err(GroupCommitError::Core)?;
-        if snapshot.phase != GroupPublicationPhase::SessionCommitted {
-            return Err(GroupCommitError::Core(GroupPublicationError::InvalidPhase(
-                snapshot.phase,
-            )));
+    fn execute(
+        mut self,
+    ) -> Result<super::PublishedClientFlowGroupV1<'workspace, 'manager>, super::ManagerError> {
+        let resource = self
+            .resource
+            .as_deref_mut()
+            .ok_or_else(publication_owner_lost)?;
+        for index in 0..resource.prepared.ordered.len() {
+            let manager_index = resource.prepared.ordered[index];
+            let listener_state = &resource.prepared.listener_states[index];
+            let upstream_state = &resource.prepared.upstream_states[index];
+            let published_metadata = resource.prepared.published_listener_metadata[index];
+            let prepared_state_matches = {
+                let manager = &resource.prepared.managers[manager_index];
+                manager.client_listen.metadata == listener_state.metadata
+                    && manager
+                        .client_listen
+                        .sock
+                        .same_descriptor(&listener_state.sock)
+                    && manager.upstream_state.metadata == upstream_state.metadata
+                    && manager
+                        .upstream_state
+                        .sock
+                        .same_descriptor(&upstream_state.sock)
+            };
+            if !prepared_state_matches {
+                return Err(Poisoned {
+                    authority: "client-flow prepared manager state",
+                });
+            }
+            resource.prepared.managers[manager_index]
+                .client_listen
+                .metadata = published_metadata;
         }
-        self.core
-            .begin_publication()
-            .map_err(GroupCommitError::Core)?;
-        if snapshot.required_components & COMPONENT_RECEIVER != 0 {
-            self.core
-                .validate_component(COMPONENT_RECEIVER)
-                .map_err(GroupCommitError::Core)?;
-            self.backend_mut()
-                .publish_receiver(PublicationStep { _transaction: &() })
-                .map_err(GroupCommitError::Mutation)?;
-            self.core
-                .record_component(COMPONENT_RECEIVER)
-                .map_err(GroupCommitError::Core)?;
+        let manager_count = resource.prepared.ordered.len();
+        for index in 0..manager_count {
+            if resource.prepared.published.len() == resource.prepared.published.capacity() {
+                return Err(Poisoned {
+                    authority: "preallocated established publication capacity",
+                });
+            }
+            let manager_index = resource.prepared.ordered[index];
+            let capacity = resource.prepared.capacities[index].take().ok_or(Poisoned {
+                authority: "prechecked version ownership",
+            })?;
+            let manager = &mut resource.prepared.managers[manager_index];
+            let version = manager.publish_prechecked(capacity)?;
+            let bundle = WorkerSocketBundleV1::from_parts(
+                manager.client_listen.metadata,
+                manager.client_listen.sock.clone(),
+                manager.upstream_state.metadata,
+                manager.upstream_state.sock.clone(),
+                version,
+            );
+            let (listener_receiver, upstream_receiver) =
+                manager.take_worker_receiver_publications();
+            resource.prepared.published.push(PublishedUpdate::new(
+                bundle,
+                listener_receiver,
+                upstream_receiver,
+            ));
         }
-        if snapshot.required_components & COMPONENT_MANAGER_METADATA != 0 {
-            self.core
-                .validate_component(COMPONENT_MANAGER_METADATA)
-                .map_err(GroupCommitError::Core)?;
-            self.backend_mut()
-                .publish_manager_metadata(PublicationStep { _transaction: &() })
-                .map_err(GroupCommitError::Mutation)?;
-            self.core
-                .record_component(COMPONENT_MANAGER_METADATA)
-                .map_err(GroupCommitError::Core)?;
+        for index in (0..resource.prepared.topology.len()).rev() {
+            if let Some(applied) = resource.prepared.applied_topology[index].take() {
+                applied.commit().map_err(|_| {
+                    ManagerError::io(
+                        "publish applied listener topology",
+                        std::io::ErrorKind::Other.into(),
+                    )
+                })?;
+            } else {
+                resource.prepared.topology[index]
+                    .take()
+                    .ok_or(Poisoned {
+                        authority: "listener topology ownership",
+                    })?
+                    .commit()
+                    .map_err(|_| {
+                        ManagerError::io(
+                            "publish listener topology reservation",
+                            std::io::ErrorKind::Other.into(),
+                        )
+                    })?;
+            }
         }
-        for index in 0..snapshot.expected_managers {
-            self.core
-                .validate_manager(index)
-                .map_err(GroupCommitError::Core)?;
-            self.backend_mut()
-                .publish_manager(PublicationStep { _transaction: &() }, index)
-                .map_err(GroupCommitError::Mutation)?;
-            self.core
-                .record_manager(index)
-                .map_err(GroupCommitError::Core)?;
+        if resource.prepared.topology.iter().any(Option::is_some) {
+            return Err(Poisoned {
+                authority: "establishment topology remained staged at manager commit",
+            });
         }
-        let socket_components = COMPONENT_DESCRIPTOR_ASSOCIATION | COMPONENT_SOCKET_GATES;
-        self.core
-            .validate_component(socket_components)
-            .map_err(GroupCommitError::Core)?;
-        self.backend_mut()
-            .publish_socket_topology(PublicationStep { _transaction: &() })
-            .map_err(GroupCommitError::Mutation)?;
-        self.core
-            .record_component(socket_components)
-            .map_err(GroupCommitError::Core)?;
-        self.backend_mut()
-            .commit_manager_reservations(PublicationStep { _transaction: &() })
-            .map_err(GroupCommitError::Mutation)?;
-        self.core
-            .ready_to_publish()
-            .map_err(GroupCommitError::Core)?;
-        self.backend_mut()
-            .publish_flow_visibility(PublicationStep { _transaction: &() })
-            .map_err(GroupCommitError::Mutation)?;
-        self.core
-            .finish_visibility()
-            .map_err(GroupCommitError::Core)?;
-        let backend = self.backend.take().ok_or(GroupCommitError::Core(
-            GroupPublicationError::MissingPublication,
-        ))?;
-        let output = backend.finish(PublicationStep { _transaction: &() });
+        let claim_transaction = resource.claim_transaction.take().ok_or(Poisoned {
+            authority: "bound manager claim transaction",
+        })?;
+        let (visibility, claim_publication) = resource
+            .visibility
+            .take()
+            .ok_or(Poisoned {
+                authority: "client-flow visibility reservation",
+            })?
+            .commit_established(
+                resource.prepared.update.flow,
+                claim_transaction.into_publication_permit(),
+            )
+            .map_err(|_| TransactionFailed {
+                operation: "establish shared client flow",
+                cause: ManagerFailureMessage::new(FlowSessionCommit),
+                journal: std::mem::take(&mut resource.prepared.workspace.journal),
+            })?;
+        visibility.stage_for_worker_publication().map_err(|_| {
+            ManagerError::io(
+                "stage client-flow visibility",
+                std::io::ErrorKind::Other.into(),
+            )
+        })?;
+        claim_publication.finish();
+        let resource =
+            ManuallyDrop::into_inner(self.resource.take().ok_or_else(publication_owner_lost)?);
+        let output = PublishedClientFlowGroupV1::new(resource.prepared);
         self.terminal = true;
         Ok(output)
     }
-
-    fn backend_mut(&mut self) -> &mut Backend {
-        match self.backend.as_mut() {
-            Some(backend) => backend,
-            None => {
-                self.core.poison();
-                crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
-                    "group publication transaction lost its staged resource bundle"
-                ));
-            }
-        }
-    }
 }
 
-impl<State, Backend> Drop for GroupPublicationTransaction<State, Backend>
-where
-    State: AtomicU64Authority + AtomicU64Value,
-    Backend: CommittedGroupPublication,
-{
+impl Drop for SocketGroupEstablishmentTransactionV1<'_, '_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|socket-group-establishment-transaction-v1|drop"]
     fn drop(&mut self) {
         if !self.terminal {
-            self.core.poison();
+            #[cfg(not(test))]
+            latch_emergency_failure_code(group_publication_emergency_failure_code(1));
         }
     }
 }
 
-pub(super) type ProductionGroupPublicationCore = GroupPublicationCore<
-    crate::authority::AuthorityAtomic<
-        crate::authority::tags::ManagerState,
-        std::sync::atomic::AtomicU64,
-    >,
->;
-
-pub(super) fn production_group_publication(
-    expected_managers: usize,
-    required_components: u8,
-) -> Result<ProductionGroupPublicationCore, GroupPublicationError> {
-    GroupPublicationCore::new(
-        crate::authority::AuthorityAtomic::new_u64(
-            0,
-            crate::authority::AtomicProtocolId::ManagerPublication,
-        ),
-        expected_managers,
-        required_components,
-    )
+#[must_use = "socket-group clearing must retire or restore every physical owner"]
+pub(super) struct SocketGroupClearTransactionV1<'borrow, 'manager, 'reservation, 'flow> {
+    pub(super) resource:
+        Option<ManuallyDrop<SocketGroupClearV1<'borrow, 'manager, 'reservation, 'flow>>>,
+    pub(super) terminal: bool,
 }
 
-pub(super) fn fail_group_publication(
-    operation: &'static str,
-    error: impl std::fmt::Debug,
-) -> super::ManagerError {
-    crate::runtime_support::publish_process_fatal(format_args!(
-        "grouped client-flow publication failed after its irreversible point during {operation}: {error:?}"
-    ));
-    super::ManagerError::Poisoned {
+impl<'borrow, 'manager, 'reservation, 'flow>
+    SocketGroupClearTransactionV1<'borrow, 'manager, 'reservation, 'flow>
+{
+    fn execute(mut self) -> Result<ClearedGroupPublicationOutputV1, super::ManagerError> {
+        let resource = self
+            .resource
+            .as_deref_mut()
+            .ok_or_else(publication_owner_lost)?;
+        if resource.listener_clear.is_none() {
+            return Err(Poisoned {
+                authority: "complete prepared clear publication ownership",
+            });
+        }
+        let listener_clear = resource.listener_clear.take().ok_or(Poisoned {
+            authority: "prepared listener clear transaction",
+        })?;
+        let (published_listener_clear, dropped_handshake) = listener_clear
+            .bind_publication(ListenerClearPublicationInputsV1 {
+                managers: resource.managers,
+                ordered: resource.ordered,
+                metadata_changed: resource.metadata_changed,
+                capacities: resource.capacities,
+                updates: resource.updates,
+                next_changed_manager: &mut resource.next_changed_manager,
+            })
+            .publish()?;
+        resource.dropped_handshake = Some(dropped_handshake);
+        let dropped_handshake = resource.dropped_handshake.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static(
+                "clear publication lost its session-reset terminal evidence",
+            )
+        });
+        let resource =
+            ManuallyDrop::into_inner(self.resource.take().ok_or_else(publication_owner_lost)?);
+        drop(resource);
+        let retirement = published_listener_clear.into_retirement();
+        let output = ClearedGroupPublicationOutputV1 {
+            dropped_handshake,
+            retirement,
+        };
+        self.terminal = true;
+        Ok(output)
+    }
+}
+
+impl Drop for SocketGroupClearTransactionV1<'_, '_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|socket-group-clear-transaction-v1|drop"]
+    fn drop(&mut self) {
+        if !self.terminal {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(group_publication_emergency_failure_code(2));
+        }
+    }
+}
+
+fn publication_owner_lost() -> super::ManagerError {
+    Poisoned {
+        authority: "grouped client-flow publication owner",
+    }
+}
+
+pub(super) fn publish_established_group<'workspace, 'manager, 'reservation, 'flow>(
+    resource: SocketGroupEstablishmentV1<'workspace, 'manager, 'reservation, 'flow>,
+) -> Result<super::PublishedClientFlowGroupV1<'workspace, 'manager>, super::ManagerError> {
+    SocketGroupEstablishmentTransactionV1::new(resource).execute()
+}
+
+pub(super) fn publish_cleared_group(
+    resource: SocketGroupClearV1,
+) -> Result<ClearedGroupPublicationOutputV1, super::ManagerError> {
+    let (resource, terminal) = arm_publication(resource);
+    SocketGroupClearTransactionV1 { resource, terminal }.execute()
+}
+
+pub(super) fn fail_group_publication() -> super::ManagerError {
+    publish_process_fatal_static(
+        "grouped client-flow publication failed after its irreversible point",
+    );
+    Poisoned {
         authority: "grouped client-flow publication",
     }
 }
 
-pub(super) fn prepare_clear_publication(
-    may_need_publication: &[bool],
-    receiver_changed: bool,
-) -> Result<(Vec<super::PublishedUpdate>, usize, u8), super::ManagerError> {
-    let changed_manager_count = may_need_publication
-        .iter()
-        .filter(|changed| **changed)
-        .count();
-    let mut required_components =
-        COMPONENT_DESCRIPTOR_ASSOCIATION | COMPONENT_SOCKET_GATES | COMPONENT_FLOW_VISIBILITY;
-    if changed_manager_count != 0 {
-        required_components |= COMPONENT_MANAGER_METADATA | COMPONENT_MANAGER_VERSION;
+use std::mem::ManuallyDrop;
+#[cfg(all(test, not(loom), not(miri)))]
+mod group_publication_allocation_tests {
+    use crate::allocation_test_support::count_allocations;
+    use crate::endpoint::LogicalEndpoint;
+    use crate::flow_key::{ClientFlowKey, SocketLegFlow};
+    use crate::flow_state::PreparedClientFlowTopology;
+    use crate::flow_state::{ClientFlowTransactionV1, FlowReaderLane, FlowRuntimeStateV1};
+    use crate::net::sock_mgr::client_flow_establishment::SocketGroupEstablishmentV1;
+    use crate::net::sock_mgr::group_publication::{
+        SocketGroupClearTransactionV1, SocketGroupEstablishmentTransactionV1, arm_publication,
+    };
+    use crate::net::sock_mgr::manager::PreparedListenerClear;
+    use crate::net::sock_mgr::manager_client_flow::SocketGroupClearV1;
+    use crate::net::sock_mgr::tests::make_mgr_with_slot;
+    use crate::net::sock_mgr::{ClientFlowUpdate, ClientFlowWorkspaceV1, PreparedClientFlowGroup};
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    fn prepared_visibility<'transaction, 'state>(
+        transaction: &'transaction mut ClientFlowTransactionV1<'state>,
+    ) -> PreparedClientFlowTopology<'transaction, 'state> {
+        transaction
+            .reserve_topology()
+            .expect("reserve exact topology")
+            .socket_transitions_applied()
+            .expect("record socket transition")
+            .manager_state_prepared()
+            .expect("record manager preparation")
     }
-    if receiver_changed {
-        required_components |= COMPONENT_RECEIVER;
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|socket-group-establishment-transaction-v1|drop"]
+    fn establishment_abandonment_retains_flow_authority_without_allocation() {
+        let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
+        let mut flow_transaction = state.reserve_client_flow();
+        let visibility = prepared_visibility(&mut flow_transaction);
+        let mut workspace = ClientFlowWorkspaceV1::new(1).expect("allocate client-flow workspace");
+        let mut managers = [make_mgr_with_slot(0)];
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_210));
+        let update = ClientFlowUpdate {
+            flow: ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client)),
+            listener_flow: SocketLegFlow::empty(),
+            admitting_listener_slot: managers[0].socket_slot(),
+            client,
+        };
+        let prepared = PreparedClientFlowGroup::begin(&mut workspace, &mut managers, update);
+        let transaction: SocketGroupEstablishmentTransactionV1<'_, '_, '_, '_> =
+            SocketGroupEstablishmentTransactionV1::new(SocketGroupEstablishmentV1 {
+                prepared,
+                visibility: Some(visibility),
+                claim_transaction: None,
+            });
+
+        let ((), allocations) = count_allocations(|| drop(transaction));
+        assert_eq!(allocations, 0, "establishment Drop allocated");
+        assert!(
+            state.try_topology_read(FlowReaderLane::new(0)).is_err(),
+            "establishment abandonment released its exact flow authority"
+        );
     }
-    let mut updates = Vec::new();
-    updates
-        .try_reserve_exact(changed_manager_count)
-        .map_err(|_| {
-            super::ManagerError::io(
-                "prepare shared client-flow clear publication",
-                std::io::Error::other("could not reserve publication output"),
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|socket-group-clear-transaction-v1|drop"]
+    fn clear_abandonment_retains_flow_authority_without_allocation() {
+        let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
+        let mut flow_transaction = state.reserve_client_flow();
+        let visibility = flow_transaction
+            .reserve_topology()
+            .expect("reserve exact clear topology");
+        let listener_clear = PreparedListenerClear::retained_for_allocation_test()
+            .bind_flow_visibility(visibility)
+            .expect("bind exact listener and flow publication owners");
+        let mut managers = [make_mgr_with_slot(0)];
+        let ordered = [0_usize];
+        let metadata_changed = [false];
+        let mut capacities = [None];
+        let mut updates = Vec::with_capacity(1);
+        let (resource, terminal) = arm_publication(SocketGroupClearV1 {
+            managers: &mut managers,
+            ordered: &ordered,
+            metadata_changed: &metadata_changed,
+            capacities: &mut capacities,
+            listener_clear: Some(listener_clear),
+            updates: &mut updates,
+            dropped_handshake: None,
+            next_changed_manager: 0,
+        });
+        let transaction: SocketGroupClearTransactionV1<'_, '_, '_, '_> =
+            SocketGroupClearTransactionV1 { resource, terminal };
+
+        let ((), allocations) = count_allocations(|| drop(transaction));
+        assert_eq!(allocations, 0, "clear Drop allocated");
+        assert!(
+            state.try_topology_read(FlowReaderLane::new(0)).is_err(),
+            "clear abandonment released its exact flow authority"
+        );
+    }
+}
+#[cfg(all(test, not(miri)))]
+mod publication_allocation_tests {
+    use crate::allocation_test_support::count_allocations;
+    use crate::cli::MAX_WORKER_PAIRS;
+    use crate::endpoint::LogicalEndpoint;
+    use crate::flow_key::{ClientFlowKey, SocketLegFlow};
+    use crate::flow_state::FlowRuntimeStateV1;
+    use crate::net::icmp_sequence::SequenceResetDirectionV1;
+    use crate::net::managed_socket::AssociationOperation;
+    use crate::net::managed_socket::reset_topology_reservation_abandonments_v1;
+    use crate::net::sock_mgr::tests::{
+        PreparedSequencePairResetPublicationV1, establish_test_client_flow, make_mgr_with_slot,
+    };
+    use crate::net::sock_mgr::{
+        ClientFlowUpdate, ClientFlowWorkspaceV1, PreparedReresolveGroupV1,
+        SequencePairResetPublicationV1, SocketManager,
+    };
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+
+    fn reset_publication(
+        reset: &mut PreparedSequencePairResetPublicationV1,
+    ) -> SequencePairResetPublicationV1<'_> {
+        SequencePairResetPublicationV1::new(
+            SequenceResetDirectionV1::new(
+                &reset.client_tx_arena,
+                &reset.client_rx_arena,
+                &mut reset.client_tx,
+                &mut reset.client_rx,
+            ),
+            None,
+            SequenceResetDirectionV1::new(
+                &reset.upstream_tx_arena,
+                &reset.upstream_rx_arena,
+                &mut reset.upstream_tx,
+                &mut reset.upstream_rx,
+            ),
+        )
+    }
+
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preallocated_client_flow_publication_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-allocation-supplement|client-flow-publication-gate-v1"]
+    fn preallocated_client_flow_publication_allocates_nothing_after_gate_closure() {
+        let mut manager = make_mgr_with_slot(0);
+        let flow_state = FlowRuntimeStateV1::new();
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_003));
+        let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
+        let socket_slot = manager.socket_slot();
+        let mut workspace = ClientFlowWorkspaceV1::new(1).expect("preallocate workspace");
+        let mut reset = PreparedSequencePairResetPublicationV1::new(&flow_state);
+
+        let ((updates, staged), allocations) = count_allocations(|| {
+            let prepared = SocketManager::prepare_client_flow_group(
+                &mut workspace,
+                std::slice::from_mut(&mut manager),
+                std::iter::once(0),
+                ClientFlowUpdate {
+                    flow,
+                    listener_flow: SocketLegFlow::empty(),
+                    admitting_listener_slot: socket_slot,
+                    client,
+                },
             )
-        })?;
-    Ok((updates, changed_manager_count, required_components))
-}
+            .unwrap_or_else(|_| panic!("preallocated client-flow preparation failed"));
+            let mut transaction = flow_state.reserve_client_flow();
+            let publication = SocketManager::establish_client_flow_group(
+                prepared,
+                &mut transaction,
+                None,
+                reset_publication(&mut reset),
+            )
+            .unwrap_or_else(|_| panic!("preallocated client-flow publication failed"));
+            let updates = publication
+                .into_all_publications()
+                .unwrap_or_else(|_| panic!("publication did not return its complete bundle"));
+            let staged = transaction
+                .into_staged_worker_publication()
+                .unwrap_or_else(|_| panic!("publication did not stage flow visibility"));
+            (updates, staged)
+        });
 
-impl<State> GroupPublicationCore<State>
-where
-    State: AtomicU64Authority + AtomicU64Value,
-{
-    pub(super) fn new(
-        state: State,
-        expected_managers: usize,
-        required_components: u8,
-    ) -> Result<Self, GroupPublicationError> {
-        let expected = u64::try_from(expected_managers)
-            .ok()
-            .filter(|count| *count <= COUNT_MASK)
-            .ok_or(GroupPublicationError::CapacityExceeded)?;
-        if u64::from(required_components) > COMPONENT_MASK {
-            return Err(GroupPublicationError::CapacityExceeded);
-        }
-        let encoded = expected << EXPECTED_SHIFT
-            | u64::from(required_components) << COMPONENT_SHIFT
-            | GroupPublicationPhase::SessionCommitted as u64;
-        state.store_release(encoded);
-        Ok(Self { state })
+        assert_eq!(
+            allocations, 0,
+            "manager publication allocated after gate closure"
+        );
+        assert_eq!(updates.len(), 1);
+        staged
+            .complete_after_worker_ack()
+            .expect("complete ACK-gated flow visibility");
+        drop(updates);
     }
 
-    pub(super) fn publish_committed<Backend>(
-        self,
-        backend: Backend,
-    ) -> Result<Backend::Output, GroupCommitError<Backend::Error>>
-    where
-        Backend: CommittedGroupPublication,
-    {
-        GroupPublicationTransaction::new(self, backend).publish()
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-preparation-failure-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preallocated_client_flow_preparation_rejections_allocate_nothing"]
+    #[doc = "pkthere-allocation-supplement|client-flow-preparation-rejections-v1"]
+    fn preallocated_client_flow_preparation_rejections_allocate_nothing() {
+        struct OverlongExactIteratorV1 {
+            next: usize,
+        }
+
+        impl Iterator for OverlongExactIteratorV1 {
+            type Item = usize;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let value = self.next;
+                self.next += 1;
+                (value < 2).then_some(value)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (1, Some(1))
+            }
+        }
+
+        impl ExactSizeIterator for OverlongExactIteratorV1 {}
+
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_009));
+        let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
+        let update = |admitting_listener_slot| ClientFlowUpdate {
+            flow,
+            listener_flow: SocketLegFlow::empty(),
+            admitting_listener_slot,
+            client,
+        };
+
+        let mut one_manager = [make_mgr_with_slot(0)];
+        let mut one_workspace = ClientFlowWorkspaceV1::new(1).expect("one-slot workspace");
+        let ((), empty_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut one_workspace,
+                &mut one_manager,
+                std::iter::empty(),
+                update(0),
+            ) {
+                Ok(_) => panic!("empty client-flow preparation unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(empty_allocations, 0);
+
+        let ((), missing_listener_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut one_workspace,
+                &mut one_manager,
+                std::iter::once(0),
+                update(99),
+            ) {
+                Ok(_) => panic!("missing listener preparation unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(missing_listener_allocations, 0);
+
+        let mut duplicate_managers = [make_mgr_with_slot(0), make_mgr_with_slot(0)];
+        let mut duplicate_workspace = ClientFlowWorkspaceV1::new(2).expect("two-slot workspace");
+        let ((), duplicate_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut duplicate_workspace,
+                &mut duplicate_managers,
+                [0, 1].into_iter(),
+                update(0),
+            ) {
+                Ok(_) => panic!("duplicate socket preparation unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(duplicate_allocations, 0);
+
+        let mut capacity_managers = [make_mgr_with_slot(0), make_mgr_with_slot(1)];
+        let mut undersized_workspace = ClientFlowWorkspaceV1::new(1).expect("undersized workspace");
+        let ((), capacity_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut undersized_workspace,
+                &mut capacity_managers,
+                [0, 1].into_iter(),
+                update(0),
+            ) {
+                Ok(_) => panic!("undersized workspace preparation unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(capacity_allocations, 0);
+
+        // Even an internal iterator that violates ExactSizeIterator's contract
+        // cannot make preparation grow beyond the plan dimension.
+        let mut overlong_managers = [make_mgr_with_slot(0), make_mgr_with_slot(1)];
+        let mut bounded_workspace = ClientFlowWorkspaceV1::new(1).expect("bounded workspace");
+        let ((), overlong_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut bounded_workspace,
+                &mut overlong_managers,
+                OverlongExactIteratorV1 { next: 0 },
+                update(0),
+            ) {
+                Ok(_) => panic!("overlong exact iterator unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(overlong_allocations, 0);
     }
 
-    fn validate_manager(&self, index: usize) -> Result<(), GroupPublicationError> {
-        let snapshot = self.snapshot()?;
-        if snapshot.phase != GroupPublicationPhase::Publishing {
-            return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-        }
-        if snapshot.published_managers != index || index >= snapshot.expected_managers {
-            return Err(GroupPublicationError::ManagerOutOfOrder);
-        }
-        Ok(())
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-preparation-capacity-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_preparation_max_near_full_and_cleanup_allocate_nothing"]
+    #[doc = "pkthere-allocation-supplement|client-flow-preparation-capacity-v1"]
+    fn client_flow_preparation_max_near_full_and_cleanup_allocate_nothing() {
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_010));
+        let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
+        let update = |admitting_listener_slot| ClientFlowUpdate {
+            flow,
+            listener_flow: SocketLegFlow::empty(),
+            admitting_listener_slot,
+            client,
+        };
+
+        let mut near_full_managers = [make_mgr_with_slot(0)];
+        let mut near_full_workspace =
+            ClientFlowWorkspaceV1::new(2).expect("two-slot near-full workspace");
+        let near_full_allocations = {
+            let (prepared, allocations) = count_allocations(|| {
+                SocketManager::prepare_client_flow_group(
+                    &mut near_full_workspace,
+                    &mut near_full_managers,
+                    std::iter::once(0),
+                    update(0),
+                )
+                .unwrap_or_else(|_| panic!("near-full preparation failed"))
+            });
+            let _prepared = prepared;
+            allocations
+        };
+        assert_eq!(near_full_allocations, 0, "near-full preparation allocated");
+        let ((), near_full_cleanup_allocations) =
+            count_allocations(|| near_full_workspace.clear_values());
+        assert_eq!(
+            near_full_cleanup_allocations, 0,
+            "explicit near-full owner finalization allocated"
+        );
+
+        let mut max_managers = [make_mgr_with_slot(0), make_mgr_with_slot(1)];
+        let mut max_workspace = ClientFlowWorkspaceV1::new(2).expect("two-slot maximum workspace");
+        let max_allocations = {
+            let (prepared, allocations) = count_allocations(|| {
+                SocketManager::prepare_client_flow_group(
+                    &mut max_workspace,
+                    &mut max_managers,
+                    [0, 1].into_iter(),
+                    update(0),
+                )
+                .unwrap_or_else(|_| panic!("maximum-capacity preparation failed"))
+            });
+            let _prepared = prepared;
+            allocations
+        };
+        assert_eq!(max_allocations, 0, "maximum-capacity preparation allocated");
+        let ((), max_cleanup_allocations) = count_allocations(|| max_workspace.clear_values());
+        assert_eq!(
+            max_cleanup_allocations, 0,
+            "explicit maximum-capacity owner finalization allocated"
+        );
+
+        let mut oversized_managers = [
+            make_mgr_with_slot(0),
+            make_mgr_with_slot(1),
+            make_mgr_with_slot(2),
+        ];
+        let mut undersized_workspace =
+            ClientFlowWorkspaceV1::new(2).expect("two-slot undersized workspace");
+        let ((), failure_allocations) = count_allocations(|| {
+            let error = match SocketManager::prepare_client_flow_group(
+                &mut undersized_workspace,
+                &mut oversized_managers,
+                [0, 1, 2].into_iter(),
+                update(0),
+            ) {
+                Ok(_) => panic!("oversized preparation unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            drop(error);
+        });
+        assert_eq!(
+            failure_allocations, 0,
+            "capacity error construction or drop allocated"
+        );
     }
 
-    fn record_manager(&self, index: usize) -> Result<(), GroupPublicationError> {
-        loop {
-            let state = AtomicU64Authority::load_acquire(&self.state);
-            let snapshot = decode(state)?;
-            if snapshot.phase != GroupPublicationPhase::Publishing {
-                return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-            }
-            if snapshot.published_managers != index || index >= snapshot.expected_managers {
-                return Err(GroupPublicationError::ManagerOutOfOrder);
-            }
-            let mut next = state
-                .checked_add(1_u64 << PUBLISHED_SHIFT)
-                .ok_or(GroupPublicationError::Corrupted(state))?;
-            if index + 1 == snapshot.expected_managers
-                && snapshot.required_components & COMPONENT_MANAGER_VERSION != 0
-            {
-                let completed = snapshot.completed_components | COMPONENT_MANAGER_VERSION;
-                next = (next & !(COMPONENT_MASK << COMPLETED_SHIFT))
-                    | u64::from(completed) << COMPLETED_SHIFT;
-            }
-            if self.state.compare_acqrel(state, next).is_ok() {
-                return Ok(());
-            }
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-preparation-configured-maximum-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_preparation_at_configured_manager_maximum_allocates_nothing"]
+    #[doc = "pkthere-allocation-supplement|client-flow-preparation-manager-maximum-v1"]
+    fn client_flow_preparation_at_configured_manager_maximum_allocates_nothing() {
+        let manager_count = MAX_WORKER_PAIRS;
+        let mut managers = (0..manager_count)
+            .map(|index| {
+                make_mgr_with_slot(
+                    u32::try_from(index).unwrap_or_else(|_| panic!("manager slot exceeds u32")),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut workspace =
+            ClientFlowWorkspaceV1::new(manager_count).expect("maximum manager workspace");
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_011));
+        let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
+
+        let allocations = {
+            let (prepared, allocations) = count_allocations(|| {
+                SocketManager::prepare_client_flow_group(
+                    &mut workspace,
+                    &mut managers,
+                    0..manager_count,
+                    ClientFlowUpdate {
+                        flow,
+                        listener_flow: SocketLegFlow::empty(),
+                        admitting_listener_slot: 0,
+                        client,
+                    },
+                )
+                .unwrap_or_else(|_| panic!("configured-maximum preparation failed"))
+            });
+            let _prepared = prepared;
+            allocations
+        };
+        assert_eq!(
+            allocations, 0,
+            "configured-maximum manager preparation reallocated"
+        );
+        let ((), cleanup_allocations) = count_allocations(|| workspace.clear_values());
+        assert_eq!(cleanup_allocations, 0);
+
+        workspace.retire_control_plane();
+        for manager in managers {
+            assert!(manager.retire_control_plane().is_ok());
         }
     }
 
-    fn validate_component(&self, component: u8) -> Result<(), GroupPublicationError> {
-        let snapshot = self.snapshot()?;
-        if snapshot.phase != GroupPublicationPhase::Publishing {
-            return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-        }
-        if component == 0 || component & !snapshot.required_components != 0 {
-            return Err(GroupPublicationError::MissingPublication);
-        }
-        Ok(())
-    }
-
-    fn record_component(&self, component: u8) -> Result<(), GroupPublicationError> {
-        loop {
-            let state = AtomicU64Authority::load_acquire(&self.state);
-            let snapshot = decode(state)?;
-            if snapshot.phase != GroupPublicationPhase::Publishing {
-                return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-            }
-            if component == 0 || component & !snapshot.required_components != 0 {
-                return Err(GroupPublicationError::MissingPublication);
-            }
-            let completed = snapshot.completed_components | component;
-            let next = (state & !(COMPONENT_MASK << COMPLETED_SHIFT))
-                | u64::from(completed) << COMPLETED_SHIFT;
-            if self.state.compare_acqrel(state, next).is_ok() {
-                return Ok(());
-            }
-        }
-    }
-
-    fn ready_to_publish(&self) -> Result<(), GroupPublicationError> {
-        let snapshot = self.snapshot()?;
-        if snapshot.phase != GroupPublicationPhase::Publishing {
-            return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-        }
-        let pre_visibility_components = snapshot.required_components & !COMPONENT_FLOW_VISIBILITY;
-        if snapshot.published_managers != snapshot.expected_managers
-            || snapshot.completed_components != pre_visibility_components
-        {
-            return Err(GroupPublicationError::MissingPublication);
-        }
-        self.advance(
-            GroupPublicationPhase::Publishing,
-            GroupPublicationPhase::ReadyToPublish,
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-clear-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_client_flow_clear_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-allocation-supplement|client-flow-clear-gate-v1"]
+    fn preflighted_client_flow_clear_allocates_nothing_after_gate_closure() {
+        reset_topology_reservation_abandonments_v1();
+        let mut manager = make_mgr_with_slot(0);
+        let flow_state = FlowRuntimeStateV1::new();
+        let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_004));
+        let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
+        establish_test_client_flow(
+            &mut manager,
+            &flow_state,
+            flow,
+            SocketLegFlow::empty(),
+            client,
         )
-    }
+        .expect("establish flow before clear");
 
-    fn begin_publication(&self) -> Result<(), GroupPublicationError> {
-        self.advance(
-            GroupPublicationPhase::SessionCommitted,
-            GroupPublicationPhase::Publishing,
+        let preflight = SocketManager::preflight_client_flow_clear(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
         )
+        .expect("preallocate clear transaction");
+        let mut reset = PreparedSequencePairResetPublicationV1::new(&flow_state);
+        let (mut transaction, reserve_allocations) =
+            count_allocations(|| flow_state.reserve_client_flow());
+        let (cleared, clear_allocations) = count_allocations(|| {
+            SocketManager::clear_client_flow_group_with_preflight(
+                std::slice::from_mut(&mut manager),
+                preflight,
+                &mut transaction,
+                reset_publication(&mut reset),
+            )
+            .unwrap_or_else(|_| panic!("preflighted clear failed"))
+        });
+        let (staged, staging_allocations) = count_allocations(|| {
+            transaction
+                .into_staged_worker_publication()
+                .unwrap_or_else(|_| panic!("clear did not stage flow visibility"))
+        });
+
+        assert_eq!(reserve_allocations, 0, "flow-gate closure allocated");
+        assert_eq!(
+            clear_allocations, 0,
+            "client-flow clear allocated after gate closure"
+        );
+        assert_eq!(staging_allocations, 0, "flow publication staging allocated");
+        assert_eq!(cleared.updates.len(), 1);
+        staged
+            .complete_after_worker_ack()
+            .expect("complete clear visibility after worker ACK");
+        assert_eq!(
+            crate::net::managed_socket::topology_reservation_abandonments_v1(),
+            0,
+            "successful client-flow clear ordinary-dropped an armed topology reservation"
+        );
     }
 
-    fn finish_visibility(&self) -> Result<(), GroupPublicationError> {
-        loop {
-            let state = AtomicU64Authority::load_acquire(&self.state);
-            let snapshot = decode(state)?;
-            if snapshot.phase != GroupPublicationPhase::ReadyToPublish {
-                return Err(GroupPublicationError::InvalidPhase(snapshot.phase));
-            }
-            let completed = snapshot.completed_components | COMPONENT_FLOW_VISIBILITY;
-            if completed != snapshot.required_components {
-                return Err(GroupPublicationError::MissingPublication);
-            }
-            let published = (state & !(PHASE_MASK | (COMPONENT_MASK << COMPLETED_SHIFT)))
-                | u64::from(completed) << COMPLETED_SHIFT
-                | GroupPublicationPhase::Published as u64;
-            if self.state.compare_acqrel(state, published).is_ok() {
-                return Ok(());
-            }
-        }
+    #[test]
+    #[doc = "pkthere-evidence|client-flow-clear-preflight-cancellation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_clear_preflight_cancellation_retires_prepared_replacements_without_allocation"]
+    #[doc = "pkthere-allocation-supplement|client-flow-clear-preflight-cancellation-v1"]
+    fn client_flow_clear_preflight_cancellation_retires_prepared_replacements_without_allocation() {
+        let mut manager = make_mgr_with_slot(0);
+        let preflight = SocketManager::preflight_client_flow_clear(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
+        )
+        .expect("preallocate clear transaction");
+
+        let (result, allocations) = count_allocations(|| preflight.retire_unpublished());
+
+        assert!(result.is_ok());
+        assert_eq!(allocations, 0, "preflight cancellation allocated");
+        assert!(manager.retire_control_plane().is_ok());
     }
 
-    fn poison(&self) {
-        loop {
-            let state = AtomicU64Authority::load_acquire(&self.state);
-            if GroupPublicationPhase::decode(state) == Some(GroupPublicationPhase::Poisoned) {
-                return;
-            }
-            let poisoned = (state & !PHASE_MASK) | GroupPublicationPhase::Poisoned as u64;
-            if self.state.compare_acqrel(state, poisoned).is_ok() {
-                return;
-            }
-        }
+    #[test]
+    #[doc = "pkthere-evidence|reresolve-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_listener_replacement_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-allocation-supplement|listener-replacement-gate-v1"]
+    fn preflighted_listener_replacement_allocates_nothing_after_gate_closure() {
+        let mut manager = make_mgr_with_slot(0);
+        let preflight = SocketManager::preflight_reresolve_group_with_addresses(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
+            false,
+            true,
+            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            None,
+        )
+        .expect("preallocate listener replacement");
+        let (prepared, prepare_allocations) = count_allocations(|| {
+            SocketManager::begin_reresolve_group_with_preflight(
+                std::slice::from_mut(&mut manager),
+                preflight,
+            )
+        });
+        let (result, publish_allocations) =
+            count_allocations(|| prepared.and_then(PreparedReresolveGroupV1::publish));
+        assert_eq!(
+            prepare_allocations, 0,
+            "listener replacement preparation allocated after gate closure"
+        );
+        assert_eq!(
+            publish_allocations, 0,
+            "listener replacement publication allocated after gate closure"
+        );
+        assert_eq!(result.expect("publish listener replacement").len(), 1);
     }
 
-    fn snapshot(&self) -> Result<GroupPublicationSnapshot, GroupPublicationError> {
-        decode(AtomicU64Authority::load_acquire(&self.state))
+    #[test]
+    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-native|MANAGER-ACK-FINALITY-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::listener_topology_contention_retires_the_prepared_replacement_before_retry"]
+    #[doc = "pkthere-allocation-supplement|listener-topology-contention-retirement-v1"]
+    fn listener_topology_contention_retires_the_prepared_replacement_before_retry() {
+        let mut manager = make_mgr_with_slot(0);
+        let preflight = SocketManager::preflight_reresolve_group_with_addresses(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
+            false,
+            true,
+            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            None,
+        )
+        .expect("preallocate listener replacement");
+        let contention = manager
+            .client_listen
+            .sock
+            .reserve_topology(AssociationOperation::Replace)
+            .expect("hold current listener topology across manager begin");
+
+        let (result, allocations) = count_allocations(|| {
+            SocketManager::begin_reresolve_group_with_preflight(
+                std::slice::from_mut(&mut manager),
+                preflight,
+            )
+        });
+        assert!(
+            result.is_err_and(|error| {
+                error.class() == crate::runtime_support::FailureClass::RetryableContention
+            }),
+            "topology holder must produce retryable manager contention"
+        );
+        assert_eq!(allocations, 0, "contention retirement allocated");
+        contention
+            .rollback()
+            .expect("release exact listener topology contender");
+
+        let retry = SocketManager::preflight_reresolve_group_with_addresses(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
+            false,
+            true,
+            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            None,
+        )
+        .expect("preallocate retry listener replacement");
+        SocketManager::begin_reresolve_group_with_preflight(
+            std::slice::from_mut(&mut manager),
+            retry,
+        )
+        .and_then(PreparedReresolveGroupV1::publish)
+        .expect("retry publishes after contention owner releases");
     }
 
-    fn advance(
-        &self,
-        expected: GroupPublicationPhase,
-        next: GroupPublicationPhase,
-    ) -> Result<(), GroupPublicationError> {
-        loop {
-            let state = AtomicU64Authority::load_acquire(&self.state);
-            let observed = GroupPublicationPhase::decode(state)
-                .ok_or(GroupPublicationError::Corrupted(state))?;
-            if observed != expected {
-                return Err(GroupPublicationError::InvalidPhase(observed));
-            }
-            let updated = (state & !PHASE_MASK) | next as u64;
-            if self.state.compare_acqrel(state, updated).is_ok() {
-                return Ok(());
-            }
-        }
+    #[test]
+    #[doc = "pkthere-evidence|upstream-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_upstream_replacement_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-allocation-supplement|upstream-replacement-gate-v1"]
+    fn preflighted_upstream_replacement_allocates_nothing_after_gate_closure() {
+        let receiver =
+            UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).expect("bind IPv6 upstream target");
+        let target = receiver.local_addr().expect("inspect IPv6 upstream target");
+        let mut manager = make_mgr_with_slot(0);
+        let preflight = SocketManager::preflight_reresolve_group_with_addresses(
+            std::slice::from_mut(&mut manager),
+            std::iter::once(0),
+            true,
+            false,
+            None,
+            Some(target),
+        )
+        .expect("preallocate upstream replacement");
+        let (prepared, prepare_allocations) = count_allocations(|| {
+            SocketManager::begin_reresolve_group_with_preflight(
+                std::slice::from_mut(&mut manager),
+                preflight,
+            )
+        });
+        let (result, publish_allocations) =
+            count_allocations(|| prepared.and_then(PreparedReresolveGroupV1::publish));
+        assert_eq!(
+            prepare_allocations, 0,
+            "upstream replacement preparation allocated after gate closure"
+        );
+        assert_eq!(
+            publish_allocations, 0,
+            "upstream replacement publication allocated after gate closure"
+        );
+        assert_eq!(result.expect("publish upstream replacement").len(), 1);
     }
-}
-
-fn decode(state: u64) -> Result<GroupPublicationSnapshot, GroupPublicationError> {
-    let phase =
-        GroupPublicationPhase::decode(state).ok_or(GroupPublicationError::Corrupted(state))?;
-    let expected = (state >> EXPECTED_SHIFT) & COUNT_MASK;
-    let published = (state >> PUBLISHED_SHIFT) & COUNT_MASK;
-    let required = (state >> COMPONENT_SHIFT) & COMPONENT_MASK;
-    let completed = (state >> COMPLETED_SHIFT) & COMPONENT_MASK;
-    Ok(GroupPublicationSnapshot {
-        phase,
-        expected_managers: usize::try_from(expected)
-            .map_err(|_| GroupPublicationError::Corrupted(state))?,
-        published_managers: usize::try_from(published)
-            .map_err(|_| GroupPublicationError::Corrupted(state))?,
-        required_components: u8::try_from(required)
-            .map_err(|_| GroupPublicationError::Corrupted(state))?,
-        completed_components: u8::try_from(completed)
-            .map_err(|_| GroupPublicationError::Corrupted(state))?,
-    })
 }

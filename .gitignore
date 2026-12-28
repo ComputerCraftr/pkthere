@@ -3,9 +3,11 @@
 debug/
 target/
 .freebsd-cache/
+.venv/
 .artifacts/
 cross-artifacts/
 docker-artifacts/
+docker-artifacts-development/
 macos-profile-artifacts/
 *.log
 
@@ -21,3 +23,6 @@ __pycache__/
 *.py[cod]
 
 .codex
+
+# Finder metadata is not candidate source or release evidence.
+.DS_Store

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .ci_tool_versions import load_ci_tool_versions
-from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
+from ci.pkthere_ci.timing import ARTIFACT_BUILD_TIMEOUT_SECONDS, load_ci_tool_versions
+from verified_tooling.python_process import python_argv
 
 WORKSPACE_TARGETS = ("--workspace", "--lib", "--bins", "--tests")
 WORKSPACE_CHECK_COMMAND = (
@@ -20,6 +22,7 @@ WORKSPACE_CHECK_COMMAND = (
 AUTHORITY_PROFILE_NAME = "release-debug"
 AUTHORITY_PROFILE = ("--profile", AUTHORITY_PROFILE_NAME, "-p", "pkthere")
 AUTHORITY_FEATURE = ("--features", "authority-audit")
+REPOSITORY_POLICY_FEATURE = ("--features", "repository-policy-tests")
 QUALITY_VENV_DIRECTORY = ".artifacts/quality-tools"
 
 
@@ -32,14 +35,23 @@ class CommandSpec:
 
 @dataclass(frozen=True)
 class QualityInventory:
-    rust: tuple[str, ...]
     python: tuple[str, ...]
     toml: tuple[str, ...]
     shell: tuple[str, ...]
+    benchmarks: tuple[tuple[str, str], ...] = ()
 
 
-def workspace_test_command(*, list_only: bool = False) -> tuple[str, ...]:
-    test_arguments = ("--list",) if list_only else ("--nocapture",)
+def workspace_test_command(
+    *, list_only: bool = False, excluded_tests: Iterable[str] = ()
+) -> tuple[str, ...]:
+    skip_arguments = tuple(
+        argument
+        for test_name in sorted(set(excluded_tests))
+        for argument in ("--skip", test_name)
+    )
+    test_arguments = (
+        ("--list",) if list_only else ("--exact", "--nocapture", *skip_arguments)
+    )
     return (
         "cargo",
         "test",
@@ -57,13 +69,20 @@ def msrv_commands() -> tuple[CommandSpec, ...]:
             "Check locked workspace at MSRV",
             WORKSPACE_CHECK_COMMAND,
         ),
-        CommandSpec("Test locked workspace at MSRV", workspace_test_command()),
+        CommandSpec(
+            "Compile locked workspace tests at MSRV",
+            ("cargo", "test", "--locked", "--workspace", "--no-run"),
+        ),
     )
 
 
 def miri_setup_commands(root: Path) -> tuple[CommandSpec, ...]:
     toolchain = load_ci_tool_versions(root).miri_toolchain
     return (
+        CommandSpec(
+            "Install pinned Miri component",
+            ("rustup", "component", "add", "miri", "--toolchain", toolchain),
+        ),
         CommandSpec(
             "Prepare Miri",
             ("cargo", f"+{toolchain}", "miri", "setup"),
@@ -88,18 +107,16 @@ def aarch64_musl_commands(root: Path) -> tuple[CommandSpec, ...]:
             ),
         ),
         CommandSpec(
-            "Build and inspect AArch64 musl artifact",
+            "Build and inspect native-preferred AArch64 musl artifact",
             (
-                sys.executable,
-                "-m",
-                "docker.alpine.portable_build",
+                *python_argv("source", "-m", "docker.alpine.portable_build"),
                 "aarch64",
                 "--backend",
-                "cross",
+                "auto",
                 "--require-clean-source",
                 "--evidence-dir",
                 "cross-artifacts",
-                "--output",
+                "--archive-output",
                 "cross-artifacts/alpine",
             ),
         ),
@@ -119,9 +136,7 @@ def alpine_build_commands() -> tuple[CommandSpec, ...]:
         CommandSpec(
             "Build exact Alpine executables",
             (
-                sys.executable,
-                "-m",
-                "docker.alpine.portable_build",
+                *python_argv("source", "-m", "docker.alpine.portable_build"),
                 "x86_64",
                 "--require-clean-source",
                 "--evidence-dir",
@@ -136,12 +151,10 @@ def alpine_runtime_commands() -> tuple[CommandSpec, ...]:
         CommandSpec(
             "Run privileged Alpine profiles",
             (
-                sys.executable,
-                "-m",
-                "docker.alpine.ci",
+                *python_argv("source", "-m", "docker.alpine.ci"),
                 "all",
                 "--artifact-dir",
-                "docker-artifacts",
+                ".artifacts/alpine",
             ),
         ),
     )
@@ -159,59 +172,21 @@ def authority_build_arguments(*, tests: bool) -> tuple[str, ...]:
     )
 
 
-def authority_stress_build_arguments() -> tuple[str, ...]:
+def authority_evidence_build_arguments(
+    package: str, target_flag: str, target_name: str | None
+) -> tuple[str, ...]:
+    target = (target_flag, target_name) if target_name is not None else (target_flag,)
+    feature = AUTHORITY_FEATURE if package == "pkthere" else ()
     return (
         "test",
         "--locked",
-        *AUTHORITY_PROFILE,
-        *AUTHORITY_FEATURE,
-        "--test",
-        "stress",
+        "--profile",
+        AUTHORITY_PROFILE_NAME,
+        "-p",
+        package,
+        *feature,
+        *target,
         "--no-run",
-    )
-
-
-def authority_test_command(*, skipped_tests: tuple[str, ...] = ()) -> tuple[str, ...]:
-    skip_arguments = tuple(
-        argument for test_name in skipped_tests for argument in ("--skip", test_name)
-    )
-    return (
-        "cargo",
-        "test",
-        "--locked",
-        *AUTHORITY_PROFILE,
-        *AUTHORITY_FEATURE,
-        "--bin",
-        "pkthere",
-        "--",
-        "--nocapture",
-        *skip_arguments,
-    )
-
-
-def release_stress_commands() -> tuple[CommandSpec, ...]:
-    prefix = (
-        "cargo",
-        "test",
-        "--locked",
-        *AUTHORITY_PROFILE,
-        *AUTHORITY_FEATURE,
-        "--test",
-        "stress",
-    )
-    return (
-        CommandSpec("Build release authority stress target", (*prefix, "--no-run")),
-        CommandSpec(
-            "Execute release authority stress owner",
-            (
-                *prefix,
-                "stress_test_ipv4",
-                "--",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ),
-        ),
     )
 
 
@@ -219,7 +194,12 @@ def quality_commands(
     root: Path, inventory: QualityInventory
 ) -> tuple[CommandSpec, ...]:
     tools = load_ci_tool_versions(root)
-    pipx = (_quality_venv_python(root), "-m", "pipx", "run")
+    quality_python = _quality_venv_python(root)
+    pipx = (
+        *python_argv("isolated", "-m", "pipx", executable=quality_python),
+        "run",
+        "--pip-args=--no-compile",
+    )
     strict = (
         "-D",
         "warnings",
@@ -235,14 +215,12 @@ def quality_commands(
         "clippy::todo",
         "-D",
         "clippy::unimplemented",
+        "-D",
+        "clippy::large_enum_variant",
     )
     commands = [
         CommandSpec(
             "Check Rust formatting", ("cargo", "fmt", "--all", "--", "--check")
-        ),
-        CommandSpec(
-            "Check tracked Rust formatting inventory",
-            ("rustfmt", "--check", "--edition", "2024", *inventory.rust),
         ),
         CommandSpec(
             "Check Rust workspace",
@@ -279,6 +257,7 @@ def quality_commands(
                     package,
                     *target,
                     "--all-features",
+                    "--no-deps",
                     "--",
                     *strict,
                 ),
@@ -307,7 +286,11 @@ def quality_commands(
             ),
             CommandSpec(
                 "Check Python types",
-                (*pipx, f"mypy=={tools.mypy}", "--strict"),
+                tuple(
+                    python_argv(
+                        "isolated", "-m", "mypy", "--strict", executable=quality_python
+                    )
+                ),
             ),
             CommandSpec(
                 "Check TOML formatting",
@@ -324,7 +307,21 @@ def quality_commands(
                     "**/*.{yml,yaml}",
                 ),
             ),
-            CommandSpec("Check shell scripts", ("shellcheck", "-x", *inventory.shell)),
+            CommandSpec(
+                "Check shell scripts",
+                (
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-v",
+                    f"{root}:/work",
+                    "-w",
+                    "/work",
+                    tools.shellcheck_image,
+                    "-x",
+                    *inventory.shell,
+                ),
+            ),
             CommandSpec(
                 "Check shell formatting",
                 (
@@ -342,16 +339,15 @@ def quality_commands(
                 ),
             ),
             CommandSpec(
-                "Enforce repository-wide source layout",
+                "Enforce complete repository policy",
                 (
                     "cargo",
                     "test",
                     "--locked",
+                    *REPOSITORY_POLICY_FEATURE,
                     "--test",
                     "policy",
-                    "source_layout_policy_engine_is_self_consistent",
                     "--",
-                    "--exact",
                     "--nocapture",
                 ),
             ),
@@ -380,23 +376,31 @@ def quality_commands(
                 ),
             ),
             CommandSpec(
-                "Run Alpine harness unit tests",
+                "Run Python unit tests",
                 (
-                    sys.executable,
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "ci/tests",
-                    "docker/alpine/tests",
-                    "-v",
+                    *python_argv(
+                        "isolated", "-m", "pytest", "-v", executable=quality_python
+                    ),
                 ),
             ),
-            CommandSpec(
-                "Compile benchmarks without running them",
-                ("cargo", "bench", "--locked", "--workspace", "--no-run"),
+        )
+    )
+    commands.extend(
+        CommandSpec(
+            f"Compile benchmark without running it: {package}::{target}",
+            (
+                "cargo",
+                "bench",
+                "--locked",
+                "-p",
+                package,
+                "--bench",
+                target,
+                "--all-features",
+                "--no-run",
             ),
         )
+        for package, target in inventory.benchmarks
     )
     return tuple(commands)
 
@@ -407,22 +411,19 @@ def quality_bootstrap_commands(root: Path) -> tuple[CommandSpec, ...]:
     return (
         CommandSpec(
             "Create isolated Python quality environment",
-            (
-                sys.executable,
-                "-m",
-                "venv",
-                str(root / QUALITY_VENV_DIRECTORY),
-            ),
+            (*python_argv("isolated", "-m", "venv", str(_quality_venv_root(root))),),
         ),
         CommandSpec(
             "Install pinned Python check runner",
             (
-                quality_python,
-                "-m",
-                "pip",
-                "install",
+                *python_argv(
+                    "isolated", "-m", "pip", "install", executable=quality_python
+                ),
+                "--no-compile",
                 "--disable-pip-version-check",
                 f"pipx=={tools.pipx}",
+                f"mypy=={tools.mypy}",
+                f"pytest=={tools.pytest}",
             ),
         ),
         CommandSpec(
@@ -442,4 +443,9 @@ def quality_bootstrap_commands(root: Path) -> tuple[CommandSpec, ...]:
 def _quality_venv_python(root: Path) -> str:
     executable = "python.exe" if sys.platform == "win32" else "python"
     directory = "Scripts" if sys.platform == "win32" else "bin"
-    return str(root / QUALITY_VENV_DIRECTORY / directory / executable)
+    return str(_quality_venv_root(root) / directory / executable)
+
+
+def _quality_venv_root(root: Path) -> Path:
+    configured = os.environ.get("PKTHERE_QUALITY_VENV")
+    return Path(configured) if configured is not None else root / QUALITY_VENV_DIRECTORY

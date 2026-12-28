@@ -1,48 +1,115 @@
-use crossbeam_channel::TrySendError;
-use std::any::Any;
-use std::fmt::{self, Write as _};
-use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use crate::app_runtime::ShutdownWorkspaceDimensionV1;
+pub(crate) mod signals;
+use crate::atomic_core::PendingWakeCoreV1;
+use crate::authority::AtomicProtocolId::{
+    DiagnosticCounter, RuntimeStopPublicationV1, ShutdownPublication,
+    ThreadOutcome as ThreadOutcomeProtocol, WakeCoalescing,
+};
+#[cfg(any(test, feature = "authority-audit"))]
+use crate::authority::AuditThreadRecord;
+use crate::authority::OperationId::AllowedShutdownWait;
+use crate::authority::ReviewedSynchronizationOwnerV1;
+use crate::authority::SingleConsumerTransferV1;
+#[cfg(any(test, feature = "authority-audit"))]
+use crate::authority::WorkerAuditAggregationError;
+use crate::authority::WorkerAuditIdentity;
+use crate::authority::WorkerAuditRegistry;
+use crate::authority::audited_operation;
+use crate::authority::clone_shared_owner;
+use crate::authority::emergency_failure_code;
 #[cfg(not(test))]
-use std::thread;
+use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::runtime_fatal_emergency_failure_code;
+use crate::authority::tags::{RuntimeSupervisorV1, WakeGeneration};
+use crate::authority::{AuthorityAtomic, AuthorityOnceLock};
+use crate::authority::{ExactAtomicProtocolOwnerV1, TypeIdentity};
+use crate::control_plane::PendingControlWakeProducerV1;
+use crate::deferred_observability::SupervisorDiagnosticsV1;
+use crate::shutdown_publication::EmergencyFailureSource;
+use crate::shutdown_publication::FatalOwnerIdentityV1;
+use crate::shutdown_publication::FatalPublisherV1;
+use crate::shutdown_publication::WorkerRunTerminalEvidenceV1;
+use crate::shutdown_publication::WorkerStartedGenerationSourceV1;
+use crate::shutdown_publication::WorkerTerminationCleanupV1;
+use crate::shutdown_publication::WorkerTerminationCleanupV1::Runtime;
+use crate::shutdown_publication::worker_started_generation_seal::Sealed as StartedGenerationSealed;
+use crate::shutdown_publication::worker_terminal_evidence_seal::Sealed as TerminalEvidenceSealed;
+use crate::worker_support::RejectionReason;
+use signals::ObservedShutdownSignalV1;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::shutdown_publication::{
-    ControlOutcomeRole, SHUTDOWN_FATAL_PUBLISHED, SHUTDOWN_FATAL_PUBLISHING, SHUTDOWN_GRACEFUL,
-    SHUTDOWN_KIND_MASK, SHUTDOWN_RUNNING, SHUTDOWN_VALUE_SHIFT, ShutdownPublicationCore,
-    ShutdownSupervisionTransaction, ThreadOutcomeCore, WorkerOutcomeRole,
-    WorkerTerminationDecision, WorkerTerminationTransaction,
+    FatalPublicationV1, RuntimeOwnerV1, SHUTDOWN_FATAL_PUBLISHED, SHUTDOWN_FATAL_PUBLISHING,
+    SHUTDOWN_GRACEFUL, SHUTDOWN_KIND_MASK, SHUTDOWN_RUNNING, SHUTDOWN_VALUE_SHIFT,
+    ShutdownPublicationV1, ShutdownSupervisionTransactionV1, SupervisorOwnerV1,
+    ThreadOutcomePublicationV1, WorkerOutcomeRole, WorkerTerminalOutcomeV1,
 };
 
-const RUNTIME_WAIT_FALLBACK: Duration = Duration::from_millis(50);
-const MAX_SHUTDOWN_WAIT_AUTHORITIES: usize = 4_096;
+mod failure;
+pub(crate) use failure::{BoundedFailureMessage, RuntimeFailure};
+mod fatal_publication;
+pub(crate) use fatal_publication::{
+    publish_process_fatal, publish_process_fatal_static, publish_process_runtime_failure,
+    static_failure_fingerprint,
+};
+mod shutdown_finality;
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+pub(crate) use shutdown_finality::modeled_recovery_shutdown_evidence_after_publication_for_test;
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+pub(crate) use shutdown_finality::weakened_flow_shutdown_evidence_without_publication_for_test;
+pub(crate) use shutdown_finality::{
+    FlowShutdownFinalityEvidenceV1, HandshakeShutdownEvidenceV1, RecoveryShutdownEvidenceV1,
+};
+mod authority_failure;
+pub(crate) use authority_failure::{InvariantError, lock_authority_or_shutdown};
 pub(crate) const RUNTIME_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
-pub(crate) const CLEAN_EXIT: u32 = 1;
-pub(crate) const FATAL_EXIT: u32 = 2;
-pub(crate) const SIGINT_EXIT: u32 = 3;
-#[cfg(not(test))]
+pub(crate) const RUNTIME_STARTUP_DEADLINE: Duration = Duration::from_secs(10);
+const THREAD_STACK_ALIGNMENT_BYTES: usize = 64 * 1024;
+const FORWARDING_STACK_BYTES: usize = 32 * THREAD_STACK_ALIGNMENT_BYTES;
+const CONTROL_STACK_BYTES: usize = 64 * THREAD_STACK_ALIGNMENT_BYTES;
+#[cfg(target_env = "musl")]
+const AUXILIARY_STACK_BYTES: usize = 48 * THREAD_STACK_ALIGNMENT_BYTES;
+#[cfg(not(target_env = "musl"))]
+const AUXILIARY_STACK_BYTES: usize = 32 * THREAD_STACK_ALIGNMENT_BYTES;
 const INVARIANT_EXIT_STATUS: i32 = 1;
 
-static ACTIVE_SHUTDOWN: crate::authority::AuthorityOnceLock<
-    crate::authority::tags::RuntimeSupervisor,
-    Weak<ShutdownController>,
-> = crate::authority::AuthorityOnceLock::new();
-static NEXT_SHUTDOWN_WAIT_AUTHORITY: crate::authority::AuthorityAtomic<
-    crate::authority::tags::RuntimeSupervisor,
-    AtomicUsize,
-> = crate::authority::AuthorityAtomic::new_usize(
-    0,
-    crate::authority::AtomicProtocolId::IdentityGeneration,
-);
-static SHUTDOWN_WAIT_AUTHORITIES: [crate::authority::AuthorityOnceLock<
-    crate::authority::tags::RuntimeSupervisor,
-    Weak<WaitAuthorityWake>,
->; MAX_SHUTDOWN_WAIT_AUTHORITIES] =
-    [const { crate::authority::AuthorityOnceLock::new() }; MAX_SHUTDOWN_WAIT_AUTHORITIES];
+static ACTIVE_SHUTDOWN: AuthorityOnceLock<RuntimeSupervisorV1, Weak<ShutdownControllerV1>> =
+    AuthorityOnceLock::new();
 
+#[cfg(not(test))]
+static EMERGENCY_SUPERVISOR_THREAD: AuthorityOnceLock<RuntimeSupervisorV1, std::thread::Thread> =
+    AuthorityOnceLock::new();
+
+#[cfg(not(test))]
+static EMERGENCY_PROCESS_DEADLINE: AuthorityOnceLock<
+    RuntimeSupervisorV1,
+    Arc<ShutdownControllerV1>,
+> = AuthorityOnceLock::new();
+
+#[cfg(not(test))]
+static PROCESS_SHUTDOWN_REQUESTED: RuntimeStopCoreV1 = RuntimeStopCoreV1::new();
+
+const fn decode_shutdown_value(state: u64) -> u64 {
+    state >> SHUTDOWN_VALUE_SHIFT
+}
+
+#[cfg(not(test))]
+pub(crate) fn notify_emergency_failure() {
+    if let Some(shutdown) = EMERGENCY_PROCESS_DEADLINE.get() {
+        shutdown.process_deadline.arm_before_publication();
+    }
+    if let Some(thread) = EMERGENCY_SUPERVISOR_THREAD.get() {
+        thread.unpark();
+    }
+}
+pub(crate) fn acknowledge_unavailable_target_input<T>(input: T) {
+    drop(input);
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureClass {
     RetryableContention,
@@ -66,261 +133,114 @@ impl FailureClass {
     }
 }
 
-impl From<crate::worker_support::RejectionReason> for FailureClass {
-    fn from(_: crate::worker_support::RejectionReason) -> Self {
+impl From<RejectionReason> for FailureClass {
+    fn from(_: RejectionReason) -> Self {
         Self::PacketRejected
     }
 }
 
-pub(crate) struct WaitAuthorityWake {
-    coordination: crate::authority::AuthorityMutex<crate::authority::tags::WaitCoordination, ()>,
-    changed: crate::authority::AuthorityCondvar<crate::authority::tags::WaitCoordination>,
+type SupervisorWakeAtomicV1 = AuthorityAtomic<RuntimeSupervisorV1, AtomicBool>;
+
+struct SupervisorWakeSharedV1 {
+    core: PendingWakeCoreV1<SupervisorWakeAtomicV1>,
+    thread: AuthorityOnceLock<RuntimeSupervisorV1, std::thread::Thread>,
 }
 
-impl WaitAuthorityWake {
-    pub(crate) fn new(wait: crate::authority::WaitId) -> Arc<Self> {
-        let index = NEXT_SHUTDOWN_WAIT_AUTHORITY
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            })
-            .unwrap_or_else(|_| {
-                fatal_invariant_or_shutdown(format_args!(
-                    "shutdown wait-authority registration counter exhausted"
-                ))
-            });
-        let instance_id = u64::try_from(index)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .unwrap_or_else(|| {
-                fatal_invariant_or_shutdown(format_args!(
-                    "wait-coordination authority instance exhausted"
-                ))
-            });
-        let slot = SHUTDOWN_WAIT_AUTHORITIES.get(index).unwrap_or_else(|| {
-            fatal_invariant_or_shutdown(format_args!(
-                "shutdown wait-authority registration capacity exhausted"
-            ))
-        });
-        let wake = Self {
-            coordination: crate::authority::AuthorityMutex::new(
-                (),
-                crate::authority::AuthorityInstance {
-                    id: crate::authority::AuthorityId::WaitCoordination,
-                    flow: instance_id,
-                    direction: 0,
-                    kind: 0,
-                    session: 0,
-                },
-            ),
-            changed: crate::authority::AuthorityCondvar::new(wait),
-        };
-        wake.coordination.prewarm().unwrap_or_else(|error| {
-            fatal_invariant_or_shutdown(format_args!(
-                "wait-coordination authority prewarm failed: {error}"
-            ))
-        });
-        wake.changed.prewarm();
-        let wake = Arc::new(wake);
-        if slot.set(Arc::downgrade(&wake)).is_err() {
-            fatal_invariant_or_shutdown(format_args!(
-                "shutdown wait-authority registration slot was reused"
-            ));
-        }
-        wake
-    }
-
-    pub(crate) fn coordination_guard(
-        &self,
-    ) -> crate::authority::AuthorityMutexGuard<'_, crate::authority::tags::WaitCoordination, ()>
-    {
-        self.coordination.lock().unwrap_or_else(|error| {
-            fatal_invariant_or_shutdown(format_args!("wait-coordination authority failed: {error}"))
+impl SupervisorWakeSharedV1 {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            core: PendingWakeCoreV1::new(AuthorityAtomic::new_bool(false, WakeCoalescing)),
+            thread: AuthorityOnceLock::new(),
         })
     }
 
-    fn wait_timeout(
-        &self,
-        guard: crate::authority::AuthorityMutexGuard<
-            '_,
-            crate::authority::tags::WaitCoordination,
-            (),
-        >,
-        timeout: Duration,
-    ) {
-        if let Err(error) = self.changed.wait_until(
-            guard,
-            Instant::now().checked_add(timeout).unwrap_or_else(|| {
-                fatal_invariant_or_shutdown(format_args!("wait-coordination deadline overflowed"))
-            }),
-        ) {
-            fatal_invariant_or_shutdown(format_args!(
-                "wait-coordination authority failed: {error}"
-            ));
+    fn register_current_thread(&self) -> io::Result<()> {
+        #[cfg(not(test))]
+        EMERGENCY_SUPERVISOR_THREAD
+            .set(std::thread::current())
+            .map_err(|_| io::Error::other("emergency supervisor wake registered twice"))?;
+        self.thread
+            .set(std::thread::current())
+            .map_err(|_| io::Error::other("supervisor wake consumer registered twice"))?;
+        if self.core.publication_raced_with_drain()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+        Ok(())
+    }
+
+    fn notify(&self) {
+        self.core.publish();
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
         }
     }
 
-    pub(crate) fn wait_until(&self, deadline: Instant, fallback: Duration) {
-        let guard = self.coordination_guard();
-        self.wait_guard_until(guard, deadline, fallback);
+    fn begin_drain(&self) {
+        self.core.begin_drain();
     }
 
-    pub(crate) fn wait_guard_until(
-        &self,
-        guard: crate::authority::AuthorityMutexGuard<
-            '_,
-            crate::authority::tags::WaitCoordination,
-            (),
-        >,
-        deadline: Instant,
-        fallback: Duration,
-    ) {
-        let remaining = match deadline.checked_duration_since(Instant::now()) {
-            Some(remaining) => remaining,
-            None => Duration::ZERO,
-        };
-        self.wait_timeout(guard, remaining.min(fallback));
+    fn publication_raced_with_drain(&self) -> bool {
+        self.core.publication_raced_with_drain()
     }
 
-    pub(crate) fn notify_all(&self) {
-        self.changed.notify_all();
+    fn wait(&self) {
+        if !self.publication_raced_with_drain() {
+            let wait = audited_operation(AllowedShutdownWait);
+            std::thread::park();
+            wait.terminal_release();
+        }
     }
 
-    pub(crate) fn notify_all_synchronized(&self) {
-        let guard = self.coordination_guard();
-        self.changed.notify_all();
-        drop(guard);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn coordination_mutex_is_available(&self) -> bool {
-        self.coordination.is_available_for_test()
-    }
-}
-
-fn wake_registered_wait_authorities() {
-    let registered = NEXT_SHUTDOWN_WAIT_AUTHORITY
-        .load(Ordering::Acquire)
-        .min(MAX_SHUTDOWN_WAIT_AUTHORITIES);
-    for slot in SHUTDOWN_WAIT_AUTHORITIES.iter().take(registered) {
-        if let Some(wake) = slot.get().and_then(Weak::upgrade) {
-            wake.notify_all();
+    fn wait_until(&self, deadline: Instant) {
+        if !self.publication_raced_with_drain() {
+            let wait = audited_operation(AllowedShutdownWait);
+            std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+            wait.terminal_release();
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RuntimeFailureClass {
-    FatalInvariant,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BoundedFailureMessage {
-    bytes: [u8; 120],
-    len: u16,
-}
-
-impl BoundedFailureMessage {
-    pub(crate) const REPORTING_FAILED: Self = Self::from_static("panic reporting failed");
-
-    pub(crate) const fn from_static(message: &'static str) -> Self {
-        let bytes = message.as_bytes();
-        let mut output = [0_u8; 120];
-        let mut index = 0;
-        while index < bytes.len() && index < output.len() {
-            output[index] = bytes[index];
-            index += 1;
-        }
-        Self {
-            bytes: output,
-            len: index as u16,
-        }
-    }
-
-    pub(crate) fn new(arguments: fmt::Arguments<'_>) -> Self {
-        let mut message = Self {
-            bytes: [0; 120],
-            len: 0,
-        };
-        if message.write_fmt(arguments).is_err() {
-            return Self::REPORTING_FAILED;
-        }
-        message
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        let Some(bytes) = self.bytes.get(..usize::from(self.len)) else {
-            return "invalid failure text";
-        };
-        match std::str::from_utf8(bytes) {
-            Ok(message) => message,
-            Err(_) => "invalid failure text",
-        }
-    }
-}
-
-impl fmt::Write for BoundedFailureMessage {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        let available = self.bytes.len().saturating_sub(usize::from(self.len));
-        let copy_len = available.min(value.len());
-        let end = usize::from(self.len) + copy_len;
-        if let Some(destination) = self.bytes.get_mut(usize::from(self.len)..end) {
-            let Some(source) = value.as_bytes().get(..copy_len) else {
-                return Err(fmt::Error);
-            };
-            destination.copy_from_slice(source);
-            self.len = u16::try_from(end).map_err(|_| fmt::Error)?;
-            Ok(())
-        } else {
-            Err(fmt::Error)
-        }
-    }
-}
-
-impl fmt::Debug for BoundedFailureMessage {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("BoundedFailureMessage")
-            .field(&self.as_str())
-            .finish()
-    }
-}
-
-impl fmt::Display for BoundedFailureMessage {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RuntimeFailure {
-    pub(crate) class: RuntimeFailureClass,
-    pub(crate) message: BoundedFailureMessage,
-}
-
-impl RuntimeFailure {
-    pub(crate) fn fatal(arguments: fmt::Arguments<'_>) -> Self {
-        Self {
-            class: RuntimeFailureClass::FatalInvariant,
-            message: BoundedFailureMessage::new(arguments),
-        }
-    }
-}
-
-impl fmt::Display for RuntimeFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{:?}: {}", self.class, self.message)
-    }
-}
-
-impl std::error::Error for RuntimeFailure {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum ThreadRole {
     ClientWorker,
     UpstreamWorker,
+    DiagnosticPrinter,
     Watchdog,
-    Reresolver,
     StatsPrinter,
+    ControlPlane,
+    TopologyPreparation,
+    #[cfg(unix)]
+    SignalHandler,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) struct ThreadStackBudgetV1 {
+    bytes: usize,
+}
+
+impl ThreadStackBudgetV1 {
+    pub(crate) const fn bytes(self) -> usize {
+        self.bytes
+    }
+}
+
+impl ThreadRole {
+    pub(crate) const fn stack_budget(self) -> ThreadStackBudgetV1 {
+        let bytes = match self {
+            #[cfg(unix)]
+            Self::SignalHandler => AUXILIARY_STACK_BYTES,
+            Self::ClientWorker | Self::UpstreamWorker => FORWARDING_STACK_BYTES,
+            Self::ControlPlane => CONTROL_STACK_BYTES,
+            Self::DiagnosticPrinter
+            | Self::Watchdog
+            | Self::StatsPrinter
+            | Self::TopologyPreparation => AUXILIARY_STACK_BYTES,
+        };
+        ThreadStackBudgetV1 { bytes }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,70 +250,332 @@ pub(crate) enum ThreadOutcome {
     Panicked(BoundedFailureMessage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SupervisorEvent {
-    ThreadTerminal(usize),
-    ShutdownChanged,
-}
-
-pub(crate) struct SupervisorEventReceiver(
-    crate::authority::SingleConsumerBootstrap<
-        crate::authority::AuthorityChannelReceiver<
-            crate::authority::tags::RuntimeSupervisor,
-            SupervisorEvent,
-        >,
-    >,
-);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SecondaryFailure {
-    slot: usize,
+#[must_use = "supervised-role terminal evidence must be consumed by its lexical guard"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct ThreadTerminalEvidenceV1<'shutdown> {
     outcome: ThreadOutcome,
+    cleanup: WorkerCleanup,
+    execution: ThreadExecutionPermitV1<'shutdown>,
+    returned_resources: crate::app_runtime::ReturnedWorkerResourcesV1,
 }
 
-type RuntimeShutdownAtomic =
-    crate::authority::AuthorityAtomic<crate::authority::tags::RuntimeSupervisor, AtomicU64>;
-type RuntimeOutcomeState =
-    crate::authority::AuthorityAtomic<crate::authority::tags::RuntimeSupervisor, AtomicU8>;
-type RuntimeOutcomeStore =
-    crate::authority::AuthorityOnceLock<crate::authority::tags::RuntimeSupervisor, ThreadOutcome>;
-type RuntimeControlOutcomeCore =
-    ThreadOutcomeCore<RuntimeOutcomeState, RuntimeOutcomeStore, ThreadOutcome, ControlOutcomeRole>;
-type RuntimeWorkerOutcomeCore =
-    ThreadOutcomeCore<RuntimeOutcomeState, RuntimeOutcomeStore, ThreadOutcome, WorkerOutcomeRole>;
-type RuntimeWorkerTermination<'core> =
-    WorkerTerminationTransaction<'core, RuntimeOutcomeState, RuntimeOutcomeStore, ThreadOutcome>;
-
-pub(crate) struct ShutdownSupervision<'shutdown> {
-    transaction: ShutdownSupervisionTransaction<'shutdown, RuntimeShutdownAtomic>,
+/// Unique capability minted with the exact lexical panic guard. Terminal
+/// evidence cannot be manufactured without consuming the permit belonging to
+/// one successfully started supervised role.
+#[must_use = "a started supervised role must consume its execution permit"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+struct ThreadExecutionPermitV1<'shutdown> {
+    guard: panic_boundary::PanicTerminalGuardV1<'shutdown>,
 }
 
-impl ShutdownSupervision<'_> {
-    pub(crate) fn complete<Result>(self, completion: impl FnOnce() -> Result) -> (Result, i32) {
-        let (result, final_state) = self.transaction.complete(completion);
-        (result, decode_exit_status(final_state).unwrap_or(1))
+impl<'shutdown> ThreadTerminalEvidenceV1<'shutdown> {
+    #[cfg(test)]
+    const fn completed(execution: ThreadExecutionPermitV1<'shutdown>) -> Self {
+        Self {
+            outcome: ThreadOutcome::Completed,
+            cleanup: WorkerCleanup::none(),
+            execution,
+            returned_resources: crate::app_runtime::ReturnedWorkerResourcesV1::none(),
+        }
+    }
+
+    pub(crate) const fn outcome(&self) -> &ThreadOutcome {
+        &self.outcome
     }
 }
 
-struct ControlOutcomeSlot {
-    core: RuntimeControlOutcomeCore,
+#[must_use]
+struct BoundThreadTerminalCauseV1 {
+    outcome: ThreadOutcome,
+    cleanup: WorkerCleanup,
 }
 
-impl ControlOutcomeSlot {
+/// Exact shutdown destination carried out of one lexical started-generation
+/// guard.  The constructor remains private to the guard's normal and unwind
+/// terminals, so a borrowed shutdown core cannot mint a second publication.
+#[must_use = "started worker destination must bind one terminal publication"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+struct StartedWorkerTerminationSourceV1<'shutdown> {
+    shutdown: &'shutdown ShutdownControllerV1,
+    slot: usize,
+    role: ThreadRole,
+}
+
+/// Drop-only borrow of the exact source retained by the lexical panic guard.
+/// The wrapper is private and non-cloneable; consuming it performs one fixed
+/// abandonment publication without extracting or destroying guard resources.
+#[must_use = "panic abandonment source must publish its fixed outcome"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+struct PanicAbandonmentTerminationSourceV1<'source, 'shutdown> {
+    source: &'source StartedWorkerTerminationSourceV1<'shutdown>,
+}
+
+#[derive(Clone, Copy)]
+#[must_use]
+struct RuntimeEmergencyFailureSourceV1;
+
+impl EmergencyFailureSource for RuntimeEmergencyFailureSourceV1 {
+    fn load_acquire(&self) -> u64 {
+        emergency_failure_code()
+    }
+}
+
+impl StartedGenerationSealed for StartedWorkerTerminationSourceV1<'_> {}
+
+impl StartedGenerationSealed for PanicAbandonmentTerminationSourceV1<'_, '_> {}
+
+impl<'shutdown>
+    WorkerStartedGenerationSourceV1<
+        'shutdown,
+        'shutdown,
+        RuntimeShutdownAtomic,
+        RuntimeOutcomeStore,
+        ThreadOutcome,
+        RuntimeOutcomeState,
+        RuntimeOutcomeStore,
+        RuntimeEmergencyFailureSourceV1,
+    > for StartedWorkerTerminationSourceV1<'shutdown>
+{
+    fn publication_core(&self) -> &'shutdown RuntimeShutdownPublication {
+        &self.shutdown.publication
+    }
+
+    fn outcome_slot(&self) -> &'shutdown RuntimeWorkerOutcomeCore {
+        let owner = self.shutdown.valid_worker_owner(self.slot);
+        let destination = self.shutdown.worker_outcome(owner).unwrap_or_else(|| {
+            fatal_invariant_or_shutdown(format_args!(
+                "{:?} termination selected an unavailable outcome slot",
+                self.role
+            ))
+        });
+        &destination.core
+    }
+
+    fn emergency_source(&self) -> RuntimeEmergencyFailureSourceV1 {
+        RuntimeEmergencyFailureSourceV1
+    }
+
+    fn fatal_owner(&self) -> FatalOwnerIdentityV1 {
+        let owner = self.shutdown.valid_worker_owner(self.slot);
+        FatalOwnerIdentityV1::worker(owner)
+    }
+}
+
+impl<'shutdown>
+    WorkerStartedGenerationSourceV1<
+        'shutdown,
+        'shutdown,
+        RuntimeShutdownAtomic,
+        RuntimeOutcomeStore,
+        ThreadOutcome,
+        RuntimeOutcomeState,
+        RuntimeOutcomeStore,
+        RuntimeEmergencyFailureSourceV1,
+    > for PanicAbandonmentTerminationSourceV1<'_, 'shutdown>
+{
+    fn publication_core(&self) -> &'shutdown RuntimeShutdownPublication {
+        &self.source.shutdown.publication
+    }
+
+    fn outcome_slot(&self) -> &'shutdown RuntimeWorkerOutcomeCore {
+        let owner = self.source.shutdown.valid_worker_owner(self.source.slot);
+        let destination = self
+            .source
+            .shutdown
+            .worker_outcome(owner)
+            .unwrap_or_else(|| {
+                fatal_invariant_or_shutdown(format_args!(
+                    "{:?} abandonment selected an unavailable outcome slot",
+                    self.source.role
+                ))
+            });
+        &destination.core
+    }
+
+    fn emergency_source(&self) -> RuntimeEmergencyFailureSourceV1 {
+        RuntimeEmergencyFailureSourceV1
+    }
+
+    fn fatal_owner(&self) -> FatalOwnerIdentityV1 {
+        let owner = self.source.shutdown.valid_worker_owner(self.source.slot);
+        FatalOwnerIdentityV1::worker(owner)
+    }
+}
+
+impl TerminalEvidenceSealed for BoundThreadTerminalCauseV1 {}
+
+impl WorkerRunTerminalEvidenceV1<ThreadOutcome> for BoundThreadTerminalCauseV1 {
+    fn outcome(&self) -> ThreadOutcome {
+        self.outcome
+    }
+
+    fn into_cleanup(self) -> WorkerTerminationCleanupV1 {
+        Runtime(self.cleanup)
+    }
+}
+
+impl WorkerTerminalOutcomeV1 for ThreadOutcome {
+    fn is_failure(self) -> bool {
+        !matches!(self, Self::Completed)
+    }
+
+    fn completed() -> Self {
+        Self::Completed
+    }
+
+    fn unexpected_exit() -> Self {
+        Self::Failed(RuntimeFailure::fatal_static(
+            "worker exited before shutdown",
+        ))
+    }
+
+    fn authority_emergency() -> Self {
+        Self::Failed(RuntimeFailure::fatal_static(
+            "worker stopped after an authority emergency",
+        ))
+    }
+}
+
+#[must_use]
+pub(crate) struct SupervisorWakeConsumerV1(SingleConsumerTransferV1<Arc<SupervisorWakeSharedV1>>);
+
+type RuntimeShutdownAtomic = AuthorityAtomic<RuntimeSupervisorV1, AtomicU64>;
+type RuntimeOutcomeState = AuthorityAtomic<RuntimeSupervisorV1, AtomicU8>;
+type RuntimeOutcomeStore = AuthorityOnceLock<RuntimeSupervisorV1, ThreadOutcome>;
+type RuntimeWorkerOutcomeCore = ThreadOutcomePublicationV1<
+    RuntimeOutcomeState,
+    RuntimeOutcomeStore,
+    ThreadOutcome,
+    WorkerOutcomeRole,
+>;
+type RuntimeShutdownPublication =
+    ShutdownPublicationV1<RuntimeShutdownAtomic, RuntimeOutcomeStore, ThreadOutcome>;
+
+pub(crate) struct RuntimeStopCoreV1 {
+    requested: AuthorityAtomic<RuntimeSupervisorV1, AtomicBool>,
+}
+
+impl ReviewedSynchronizationOwnerV1 for RuntimeStopCoreV1 {}
+
+impl ExactAtomicProtocolOwnerV1 for RuntimeStopCoreV1 {
+    const PROTOCOL_ID: crate::authority::AtomicProtocolId = RuntimeStopPublicationV1;
+    const TYPE_IDENTITY: TypeIdentity = TypeIdentity::RuntimeStopCoreV1;
+}
+
+impl RuntimeStopCoreV1 {
     const fn new() -> Self {
         Self {
-            core: ThreadOutcomeCore::new_control(
-                crate::authority::AuthorityAtomic::new_u8(
-                    0,
-                    crate::authority::AtomicProtocolId::ThreadOutcome,
-                ),
-                crate::authority::AuthorityOnceLock::new(),
+            requested: AuthorityAtomic::new_bool(
+                false,
+                <Self as ExactAtomicProtocolOwnerV1>::PROTOCOL_ID,
             ),
         }
     }
 
-    fn load(&self) -> Option<ThreadOutcome> {
-        self.core.load()
+    #[inline]
+    fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn observe_requested(&self) -> Option<ObservedRuntimeStopV1> {
+        self.requested
+            .load(Ordering::Acquire)
+            .then_some(ObservedRuntimeStopV1 { _private: () })
+    }
+
+    #[inline]
+    fn publish_requested(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+}
+
+/// Causal proof that the runtime stop core was observed after its release
+/// publication. The token carries no caller-selected outcome and cannot be
+/// constructed or cloned outside this module.
+#[must_use = "an observed runtime stop must be consumed by a terminal transition"]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct ObservedRuntimeStopV1 {
+    _private: (),
+}
+
+#[must_use = "worker runtime-stop capability must remain live through packet finality"]
+pub(crate) struct RuntimeStopViewV1 {
+    core: Arc<RuntimeStopCoreV1>,
+}
+
+impl Clone for RuntimeStopViewV1 {
+    fn clone(&self) -> Self {
+        Self {
+            core: clone_shared_owner(&self.core),
+        }
+    }
+}
+
+mod runtime_stop_source_sealed {
+    pub trait Sealed {}
+}
+
+pub(crate) trait RuntimeStopSourceV1: runtime_stop_source_sealed::Sealed {
+    fn is_requested(&self) -> bool;
+
+    fn observe_requested(&self) -> Option<ObservedRuntimeStopV1>;
+}
+
+impl runtime_stop_source_sealed::Sealed for RuntimeStopViewV1 {}
+
+impl RuntimeStopSourceV1 for RuntimeStopViewV1 {
+    #[inline]
+    fn is_requested(&self) -> bool {
+        self.core.is_requested()
+    }
+
+    #[inline]
+    fn observe_requested(&self) -> Option<ObservedRuntimeStopV1> {
+        self.core.observe_requested()
+    }
+}
+
+pub(crate) struct WorkerCleanup;
+
+impl WorkerCleanup {
+    pub(crate) const fn none() -> Self {
+        Self
+    }
+
+    pub(crate) const fn run(self) {}
+}
+
+#[must_use]
+pub(crate) struct ShutdownSupervisionV1<'shutdown> {
+    transaction: ShutdownSupervisionTransactionV1<
+        'shutdown,
+        RuntimeShutdownAtomic,
+        RuntimeOutcomeStore,
+        ThreadOutcome,
+    >,
+}
+
+impl ShutdownSupervisionV1<'_> {
+    pub(crate) fn finish_or_force_exit(
+        self,
+        mut supervisor: ThreadSupervisorV1,
+    ) -> JoinedRuntimeEvidenceV1 {
+        let Some(guard) = supervisor.process_deadline.take() else {
+            immediate_exit(INVARIANT_EXIT_STATUS);
+        };
+        let shutdown = clone_shared_owner(&supervisor.shutdown);
+        let Some(deadline) = shutdown.process_deadline.absolute_deadline() else {
+            immediate_exit(INVARIANT_EXIT_STATUS);
+        };
+        let completed = supervisor.finish_until(deadline);
+        let final_state = self.transaction.complete();
+        let status = if completed {
+            decode_exit_status(final_state).unwrap_or(INVARIANT_EXIT_STATUS)
+        } else {
+            INVARIANT_EXIT_STATUS
+        };
+        JoinedRuntimeEvidenceV1::new(shutdown, guard, status)
     }
 }
 
@@ -404,16 +586,14 @@ struct WorkerOutcomeSlot {
 impl WorkerOutcomeSlot {
     const fn new() -> Self {
         Self {
-            core: ThreadOutcomeCore::new_worker(
-                crate::authority::AuthorityAtomic::new_u8(
-                    0,
-                    crate::authority::AtomicProtocolId::ThreadOutcome,
-                ),
-                crate::authority::AuthorityOnceLock::new(),
+            core: ThreadOutcomePublicationV1::new_worker(
+                AuthorityAtomic::new_u8(0, ThreadOutcomeProtocol),
+                AuthorityOnceLock::new(),
             ),
         }
     }
 
+    #[cfg(test)]
     fn load(&self) -> Option<ThreadOutcome> {
         self.core.load()
     }
@@ -423,60 +603,63 @@ impl WorkerOutcomeSlot {
     }
 }
 
-struct WorkerCleanupLease<'shutdown> {
-    shutdown: &'shutdown ShutdownController,
-    slot: usize,
-    transaction: RuntimeWorkerTermination<'shutdown>,
+pub(crate) struct ShutdownControllerV1 {
+    #[cfg(unix)]
+    signal_handle: AuthorityOnceLock<RuntimeSupervisorV1, signal_hook::iterator::Handle>,
+    process_deadline: process_deadline::ProcessDeadlineRuntimeV1,
+    publication: RuntimeShutdownPublication,
+    stop_core: Arc<RuntimeStopCoreV1>,
+    worker_outcomes: Box<[WorkerOutcomeSlot]>,
+    supervisor_wake: Arc<SupervisorWakeSharedV1>,
+    startup_wake: AuthorityOnceLock<RuntimeSupervisorV1, readiness::RuntimeReadinessWakeProducerV1>,
+    audit_workers: WorkerAuditRegistry,
+    control_wake: AuthorityOnceLock<WakeGeneration, PendingControlWakeProducerV1>,
 }
 
-impl WorkerCleanupLease<'_> {
-    fn complete<Resource>(self, resource: &mut Resource, cleanup: impl FnOnce(&mut Resource)) {
-        let shutdown = self.shutdown;
-        let slot = self.slot;
-        let (_, terminal_published) = self.transaction.complete(|| {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| cleanup(resource))) {
-                shutdown.request_panic(panic_report(payload.as_ref()));
-            }
-        });
-        if terminal_published {
-            shutdown.notify_thread_terminal(slot);
-        } else {
-            fatal_invariant_or_shutdown(format_args!(
-                "worker terminal cleanup lost its consuming publication token"
-            ));
-        }
-        shutdown.wait_authority.notify_all();
+impl ReviewedSynchronizationOwnerV1 for ShutdownControllerV1 {}
+
+#[must_use = "fatal publisher capability must remain bound to its registered runtime owner"]
+pub(crate) struct RuntimeOwnerFatalPublisherV1<Owner> {
+    shutdown: Arc<ShutdownControllerV1>,
+    _owner: std::marker::PhantomData<fn(Owner)>,
+}
+
+pub(crate) type RuntimeFatalPublisherV1 = RuntimeOwnerFatalPublisherV1<RuntimeOwnerV1>;
+
+pub(crate) trait FatalOwnerCapabilityV1: Sized {
+    fn publisher(
+        core: &RuntimeShutdownPublication,
+    ) -> FatalPublisherV1<'_, Self, RuntimeShutdownAtomic, RuntimeOutcomeStore, ThreadOutcome>;
+}
+
+impl FatalOwnerCapabilityV1 for RuntimeOwnerV1 {
+    fn publisher(
+        core: &RuntimeShutdownPublication,
+    ) -> FatalPublisherV1<'_, Self, RuntimeShutdownAtomic, RuntimeOutcomeStore, ThreadOutcome> {
+        core.runtime_fatal_publisher()
     }
 }
 
-pub(crate) struct ShutdownController {
-    publication: ShutdownPublicationCore<RuntimeShutdownAtomic>,
-    control_outcome: ControlOutcomeSlot,
-    worker_outcomes: Box<[WorkerOutcomeSlot]>,
-    event_sender: crate::authority::AuthorityChannelSender<
-        crate::authority::tags::RuntimeSupervisor,
-        SupervisorEvent,
-    >,
-    shutdown_event_pending:
-        crate::authority::AuthorityAtomic<crate::authority::tags::RuntimeSupervisor, AtomicBool>,
-    secondary_failures: crate::authority::AuthorityQueue<
-        crate::authority::tags::RuntimeSupervisor,
-        SecondaryFailure,
-    >,
-    secondary_failure_overflow:
-        crate::authority::AuthorityAtomic<crate::authority::tags::DiagnosticCounter, AtomicU64>,
-    wait_authority: Arc<WaitAuthorityWake>,
-    audit_workers: crate::authority::WorkerAuditRegistry,
+impl FatalOwnerCapabilityV1 for SupervisorOwnerV1 {
+    fn publisher(
+        core: &RuntimeShutdownPublication,
+    ) -> FatalPublisherV1<'_, Self, RuntimeShutdownAtomic, RuntimeOutcomeStore, ThreadOutcome> {
+        core.supervisor_fatal_publisher()
+    }
 }
 
-impl ShutdownController {
+impl ShutdownControllerV1 {
+    pub(crate) fn bootstrap_from_workspace(
+        dimension: ShutdownWorkspaceDimensionV1,
+    ) -> io::Result<(Arc<Self>, SupervisorWakeConsumerV1)> {
+        Self::bootstrap_inner(dimension)
+    }
+
+    #[cfg(test)]
     pub(crate) fn bootstrap(
         thread_slots: usize,
-    ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
-        let event_capacity = thread_slots
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("supervisor event capacity exceeds usize"))?;
-        Self::bootstrap_with_event_capacity(thread_slots, event_capacity)
+    ) -> io::Result<(Arc<Self>, SupervisorWakeConsumerV1)> {
+        Self::bootstrap_inner(ShutdownWorkspaceDimensionV1::for_test(thread_slots))
     }
 
     #[cfg(test)]
@@ -484,39 +667,17 @@ impl ShutdownController {
         Self::bootstrap(thread_slots).map(|(shutdown, _events)| shutdown)
     }
 
-    #[cfg(test)]
-    fn bootstrap_with_event_capacity_for_test(
-        thread_slots: usize,
-        event_capacity: usize,
-    ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
-        Self::bootstrap_with_event_capacity(thread_slots, event_capacity)
-    }
-
-    fn bootstrap_with_event_capacity(
-        thread_slots: usize,
-        event_capacity: usize,
-    ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
+    fn bootstrap_inner(
+        dimension: ShutdownWorkspaceDimensionV1,
+    ) -> io::Result<(Arc<Self>, SupervisorWakeConsumerV1)> {
+        let capacity = dimension.into_capacity();
+        let thread_slots = capacity.get();
         if thread_slots == 0 {
             return Err(io::Error::other(
                 "shutdown supervision requires a main outcome slot",
             ));
         }
-        if event_capacity == 0 {
-            return Err(io::Error::other(
-                "shutdown supervision requires a nonzero event capacity",
-            ));
-        }
-        let secondary_capacity = thread_slots
-            .checked_mul(2)
-            .ok_or_else(|| io::Error::other("secondary failure capacity exceeds usize"))?;
-        let (event_sender, event_receiver) = crate::authority::bounded_authority_channel(
-            event_capacity,
-            crate::authority::AuthorityInstance::singleton(
-                crate::authority::AuthorityId::RuntimeSupervisor,
-            ),
-            crate::authority::OperationId::SupervisorHintSend,
-            crate::authority::OperationId::ChannelReceive,
-        );
+        let supervisor_wake = SupervisorWakeSharedV1::new();
         let worker_slots = thread_slots
             .checked_sub(1)
             .ok_or_else(|| io::Error::other("shutdown supervision requires a main outcome slot"))?;
@@ -526,43 +687,34 @@ impl ShutdownController {
             .map_err(|_| io::Error::other("could not allocate supervised thread outcomes"))?;
         worker_outcomes.resize_with(worker_slots, WorkerOutcomeSlot::new);
         let shutdown = Arc::new(Self {
-            publication: ShutdownPublicationCore::new(crate::authority::AuthorityAtomic::new_u64(
-                SHUTDOWN_RUNNING,
-                crate::authority::AtomicProtocolId::ShutdownPublication,
-            )),
-            control_outcome: ControlOutcomeSlot::new(),
+            process_deadline: process_deadline::ProcessDeadlineRuntimeV1::new(),
+            publication: ShutdownPublicationV1::new(
+                AuthorityAtomic::new_u64(SHUTDOWN_RUNNING, ShutdownPublication),
+                AuthorityAtomic::new_u64(0, DiagnosticCounter),
+                AuthorityOnceLock::new(),
+            ),
+            stop_core: Arc::new(RuntimeStopCoreV1::new()),
             worker_outcomes: worker_outcomes.into_boxed_slice(),
-            event_sender,
-            shutdown_event_pending: crate::authority::AuthorityAtomic::new_bool(
-                false,
-                crate::authority::AtomicProtocolId::WakeCoalescing,
-            ),
-            secondary_failures: crate::authority::AuthorityQueue::new(
-                secondary_capacity,
-                crate::authority::AuthorityInstance::singleton(
-                    crate::authority::AuthorityId::RuntimeSupervisor,
-                ),
-            ),
-            secondary_failure_overflow: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::DiagnosticCounter,
-            ),
-            wait_authority: WaitAuthorityWake::new(crate::authority::WaitId::SupervisorTerminal),
-            audit_workers: crate::authority::WorkerAuditRegistry::new(thread_slots)?,
+            supervisor_wake: clone_shared_owner(&supervisor_wake),
+            startup_wake: AuthorityOnceLock::new(),
+            audit_workers: WorkerAuditRegistry::from_workspace(capacity)?,
+            control_wake: AuthorityOnceLock::new(),
+            #[cfg(unix)]
+            signal_handle: AuthorityOnceLock::new(),
         });
         Ok((
             shutdown,
-            SupervisorEventReceiver(crate::authority::SingleConsumerBootstrap::new(
-                event_receiver,
-            )),
+            SupervisorWakeConsumerV1(SingleConsumerTransferV1::new(supervisor_wake)),
         ))
     }
 
     #[cfg(any(test, feature = "authority-audit"))]
-    pub(crate) fn audit_worker_records(
+    pub(crate) fn audit_worker_records_into(
         &self,
-    ) -> Result<Vec<crate::authority::AuditThreadRecord>, &'static str> {
-        self.audit_workers.records()
+        expected: &[WorkerAuditIdentity],
+        records: &mut Vec<AuditThreadRecord>,
+    ) -> Result<(), WorkerAuditAggregationError> {
+        self.audit_workers.aggregate_into(expected, records)
     }
 
     #[inline]
@@ -570,165 +722,132 @@ impl ShutdownController {
         self.publication.is_requested()
     }
 
-    pub(crate) fn request_graceful(&self, status: i32) {
-        let encoded = encode_shutdown(SHUTDOWN_GRACEFUL, normalize_exit_status(status));
-        if !self.publication.request_graceful(encoded) {
+    pub(crate) fn stop_view(&self) -> RuntimeStopViewV1 {
+        RuntimeStopViewV1 {
+            core: clone_shared_owner(&self.stop_core),
+        }
+    }
+
+    pub(crate) fn request_graceful(&self) {
+        self.process_deadline.arm_before_publication();
+        if !self.publication.request_graceful() {
             // A concurrent graceful or fatal publication already has authority.
         }
         self.notify_shutdown_changed();
     }
 
-    pub(crate) fn request_fatal(&self, failure: RuntimeFailure) {
-        let owner = 0;
-        let outcome = ThreadOutcome::Failed(failure);
-        let publication = self.publish_fatal(outcome);
-        if !publication.cause_installed || !publication.primary_won {
-            self.record_secondary_failure(owner, outcome);
+    pub(crate) fn request_signal(&self, observation: ObservedShutdownSignalV1) {
+        self.process_deadline.arm_before_publication();
+        if !self.publication.request_signal(observation) {
+            // A concurrent graceful or fatal publication already has authority.
         }
-    }
-
-    pub(crate) fn request_current_fatal(&self, failure: RuntimeFailure) {
-        self.request_fatal(failure);
-    }
-
-    pub(crate) fn store(&self, publication: u32, _ordering: Ordering) {
-        match publication {
-            CLEAN_EXIT => self.request_graceful(0),
-            SIGINT_EXIT => self.request_graceful(130),
-            FATAL_EXIT => self.request_current_fatal(RuntimeFailure::fatal(format_args!(
-                "worker requested fatal shutdown"
-            ))),
-            _ => self.request_current_fatal(RuntimeFailure::fatal(format_args!(
-                "invalid shutdown publication {publication}"
-            ))),
-        }
-    }
-
-    fn request_panic(&self, report: BoundedFailureMessage) {
-        let owner = 0;
-        let outcome = ThreadOutcome::Panicked(report);
-        let publication = self.publish_fatal(outcome);
-        if !publication.cause_installed || !publication.primary_won {
-            self.record_secondary_failure(owner, outcome);
-        }
-    }
-
-    fn publish_fatal(
-        &self,
-        outcome: ThreadOutcome,
-    ) -> crate::shutdown_publication::FatalPublication {
-        let publication = self.publication.publish_fatal(
-            &self.control_outcome.core,
-            outcome,
-            1_u64 << SHUTDOWN_VALUE_SHIFT,
-        );
         self.notify_shutdown_changed();
-        publication
     }
 
-    fn begin_worker_termination(
+    pub(crate) fn register_control_wake(
         &self,
-        slot: usize,
-        role: ThreadRole,
-        outcome: ThreadOutcome,
-    ) -> WorkerCleanupLease<'_> {
-        let owner = self.valid_worker_owner(slot);
-        let encoded_owner = u64::try_from(owner)
-            .ok()
-            .and_then(|owner| owner.checked_add(1))
-            .unwrap_or(1)
-            << SHUTDOWN_VALUE_SHIFT;
-        let destination = self.worker_outcome(owner).unwrap_or_else(|| {
-            fatal_invariant_or_shutdown(format_args!(
-                "worker termination selected an unavailable outcome slot"
-            ))
-        });
-        let run_failure = (!matches!(outcome, ThreadOutcome::Completed)).then_some(outcome);
-        let publication = self
-            .publication
-            .begin_worker_termination(
-                &destination.core,
-                &crate::authority::emergency_failure_source(),
-                WorkerTerminationDecision::new(
-                    run_failure,
-                    ThreadOutcome::Completed,
-                    ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
-                        "{role:?} exited before shutdown"
-                    ))),
-                    |emergency_code| {
-                        ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
-                            "{role:?} stopped after {}",
-                            crate::authority::emergency_failure_report(emergency_code)
-                        )))
-                    },
-                    encoded_owner,
-                ),
-            )
-            .unwrap_or_else(|error| {
-                fatal_invariant_or_shutdown(format_args!(
-                    "{role:?} terminal transaction lost ownership: {error:?}"
-                ))
-            });
-        if let Some(fatal) = publication.fatal() {
-            if !fatal.primary_won {
-                self.record_secondary_failure(owner, publication.outcome());
-            }
-            self.notify_shutdown_changed();
+        wake: PendingControlWakeProducerV1,
+    ) -> io::Result<()> {
+        self.control_wake
+            .set(wake)
+            .map_err(|_| io::Error::other("control-plane wake was registered twice"))
+    }
+
+    pub(crate) fn register_startup_wake(
+        &self,
+        wake: readiness::RuntimeReadinessWakeProducerV1,
+    ) -> io::Result<()> {
+        self.startup_wake
+            .set(wake)
+            .map_err(|_| io::Error::other("runtime-startup wake was registered twice"))
+    }
+
+    pub(crate) fn runtime_fatal_publisher(
+        self: &Arc<Self>,
+    ) -> RuntimeOwnerFatalPublisherV1<RuntimeOwnerV1> {
+        self.owner_fatal_publisher()
+    }
+
+    fn supervisor_fatal_publisher(
+        self: &Arc<Self>,
+    ) -> RuntimeOwnerFatalPublisherV1<SupervisorOwnerV1> {
+        self.owner_fatal_publisher()
+    }
+
+    fn owner_fatal_publisher<Owner>(self: &Arc<Self>) -> RuntimeOwnerFatalPublisherV1<Owner> {
+        RuntimeOwnerFatalPublisherV1 {
+            shutdown: clone_shared_owner(self),
+            _owner: std::marker::PhantomData,
         }
-        WorkerCleanupLease {
-            shutdown: self,
-            slot: owner,
-            transaction: publication,
+    }
+
+    fn finish_fatal_publication(&self, publication: FatalPublicationV1) {
+        if !publication.primary_won && !publication.secondary_recorded {
+            publish_process_fatal_static("fatal publication produced no terminal disposition");
         }
+        self.notify_shutdown_changed();
+    }
+
+    fn publish_thread_panic_abandonment(source: PanicAbandonmentTerminationSourceV1<'_, '_>) {
+        let shutdown = source.source.shutdown;
+        shutdown.process_deadline.arm_before_publication();
+        let slot = source.source.slot;
+        let role = source.source.role;
+        if shutdown.worker_outcome(slot).is_none() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(runtime_fatal_emergency_failure_code(3));
+            return;
+        };
+        let panic_message = match role {
+            ThreadRole::ClientWorker => "supervised client worker panicked",
+            ThreadRole::UpstreamWorker => "supervised upstream worker panicked",
+            ThreadRole::DiagnosticPrinter => "supervised diagnostic printer panicked",
+            ThreadRole::Watchdog => "supervised watchdog panicked",
+            ThreadRole::StatsPrinter => "supervised stats printer panicked",
+            ThreadRole::ControlPlane => "supervised control plane panicked",
+            ThreadRole::TopologyPreparation => "supervised topology preparation panicked",
+            #[cfg(unix)]
+            ThreadRole::SignalHandler => "supervised signal handler panicked",
+        };
+        let evidence = BoundThreadTerminalCauseV1 {
+            outcome: ThreadOutcome::Panicked(BoundedFailureMessage::from_static(panic_message)),
+            cleanup: WorkerCleanup::none(),
+        };
+        if let Ok(abandonment) =
+            WorkerStartedGenerationSourceV1::bind_worker_termination(source, evidence).publish()
+        {
+            abandonment.publish_fixed_abandonment();
+        } else {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(runtime_fatal_emergency_failure_code(5));
+        }
+        // This function is reachable from `PanicTerminalGuardV1::drop`.  The
+        // wake is a preallocated atomic publication plus `Thread::unpark`;
+        // normal resource cleanup remains owned by consuming terminal paths.
+        shutdown.notify_thread_terminal();
     }
 
     fn notify_shutdown_changed(&self) {
-        self.wait_authority.notify_all();
-        wake_registered_wait_authorities();
-        if self
-            .shutdown_event_pending
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        #[cfg(unix)]
+        if let Some(handle) = self.signal_handle.get() {
+            handle.close();
+        }
+        self.stop_core.publish_requested();
+        #[cfg(not(test))]
         {
-            match self.event_sender.try_send(SupervisorEvent::ShutdownChanged) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => {
-                    self.shutdown_event_pending.store(false, Ordering::Release);
-                }
-            }
+            PROCESS_SHUTDOWN_REQUESTED.publish_requested();
+        }
+        self.supervisor_wake.notify();
+        if let Some(wake) = self.startup_wake.get() {
+            wake.notify_all();
+        }
+        if let Some(wake) = self.control_wake.get() {
+            wake.notify();
         }
     }
 
-    fn notify_thread_terminal(&self, slot: usize) {
-        match self
-            .event_sender
-            .try_send(SupervisorEvent::ThreadTerminal(slot))
-        {
-            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
-        }
-    }
-
-    fn record_secondary_failure(&self, slot: usize, outcome: ThreadOutcome) {
-        if self
-            .secondary_failures
-            .push(SecondaryFailure { slot, outcome })
-            .is_err()
-        {
-            self.increment_secondary_failure_overflow();
-        }
-    }
-
-    fn increment_secondary_failure_overflow(&self) {
-        match self.secondary_failure_overflow.try_update(
-            Ordering::Release,
-            Ordering::Acquire,
-            |count| count.checked_add(1),
-        ) {
-            Ok(_) => {}
-            Err(_) => {
-                // The counter is already at its exact representable maximum.
-            }
-        }
+    fn notify_thread_terminal(&self) {
+        self.supervisor_wake.notify();
     }
 
     fn valid_worker_owner(&self, requested: usize) -> usize {
@@ -752,7 +871,7 @@ impl ShutdownController {
     #[cfg(test)]
     pub(crate) fn outcome(&self, slot: usize) -> Option<ThreadOutcome> {
         if slot == 0 {
-            self.control_outcome.load()
+            self.publication.first_cause()
         } else {
             self.worker_outcome(slot).and_then(WorkerOutcomeSlot::load)
         }
@@ -764,19 +883,25 @@ impl ShutdownController {
     }
 
     #[cfg(test)]
-    fn secondary_failure_count(&self) -> usize {
-        self.secondary_failures.len()
+    pub(crate) fn terminal_outcome_for_test(&self, slot: usize) -> Option<ThreadOutcome> {
+        self.terminal_outcome(slot)
     }
 
     #[cfg(test)]
-    fn secondary_failure_overflow(&self) -> u64 {
-        self.secondary_failure_overflow.load(Ordering::Acquire)
+    fn secondary_failure_count(&self) -> usize {
+        usize::try_from(self.publication.secondary_failure_count()).unwrap_or(usize::MAX)
     }
 
-    pub(crate) fn begin_supervision(&self) -> Option<ShutdownSupervision<'_>> {
+    pub(crate) fn begin_supervision(&self) -> Option<ShutdownSupervisionV1<'_>> {
+        #[cfg(unix)]
+        if self.is_requested()
+            && let Some(handle) = self.signal_handle.get()
+        {
+            handle.close();
+        }
         self.publication
             .begin_supervision()
-            .map(|transaction| ShutdownSupervision { transaction })
+            .map(|transaction| ShutdownSupervisionV1 { transaction })
     }
 
     #[cfg(test)]
@@ -784,209 +909,147 @@ impl ShutdownController {
         decode_exit_status(self.publication.state_snapshot())
     }
 
+    #[cfg(test)]
+    pub(crate) fn fatal_owner_ordinal(&self) -> Option<u64> {
+        self.publication.fatal_owner_value()
+    }
+
     pub(crate) fn primary_fatal_outcome(&self) -> Option<ThreadOutcome> {
-        let owner = self.publication.fatal_owner_value()?.checked_sub(1)?;
-        let slot = usize::try_from(owner).ok()?;
-        if slot == 0 {
-            self.control_outcome.load()
-        } else {
-            self.worker_outcome(slot).and_then(WorkerOutcomeSlot::load)
+        self.publication.first_cause()
+    }
+
+    pub(crate) fn wait_for_change(&self) {
+        self.supervisor_wake.begin_drain();
+        if self.is_requested() || emergency_failure_code() != 0 {
+            return;
         }
-    }
-
-    pub(crate) fn wait_for_change(&self, deadline: Instant) {
-        self.wait_authority
-            .wait_until(deadline, RUNTIME_WAIT_FALLBACK);
+        self.supervisor_wake.wait();
     }
 }
 
-const fn decode_exit_status(state: u64) -> Option<i32> {
-    match state & SHUTDOWN_KIND_MASK {
-        SHUTDOWN_RUNNING => None,
-        SHUTDOWN_GRACEFUL => Some(decode_shutdown_value(state) as i32),
-        SHUTDOWN_FATAL_PUBLISHING | SHUTDOWN_FATAL_PUBLISHED => Some(1),
-        _ => Some(1),
+impl runtime_stop_source_sealed::Sealed for ShutdownControllerV1 {}
+
+impl RuntimeStopSourceV1 for ShutdownControllerV1 {
+    #[inline]
+    fn is_requested(&self) -> bool {
+        ShutdownControllerV1::is_requested(self)
+    }
+
+    #[inline]
+    fn observe_requested(&self) -> Option<ObservedRuntimeStopV1> {
+        self.stop_core.observe_requested()
     }
 }
 
-pub(crate) fn register_shutdown_controller(shutdown: &Arc<ShutdownController>) -> io::Result<()> {
-    ACTIVE_SHUTDOWN
-        .set(Arc::downgrade(shutdown))
-        .map_err(|_| io::Error::other("runtime shutdown controller was registered twice"))
-}
+impl<T> runtime_stop_source_sealed::Sealed for Arc<T> where T: RuntimeStopSourceV1 + ?Sized {}
 
-pub(crate) fn publish_process_fatal(arguments: fmt::Arguments<'_>) {
-    let _operation = crate::authority::AuditedOperationScope::enter_fatal_publication();
-    if let Some(shutdown) = ACTIVE_SHUTDOWN.get().and_then(Weak::upgrade) {
-        shutdown.request_current_fatal(RuntimeFailure::fatal(arguments));
-    }
-}
-
-#[inline]
-pub(crate) fn process_shutdown_requested() -> bool {
-    crate::authority::emergency_failure_code() != 0
-        || ACTIVE_SHUTDOWN
-            .get()
-            .and_then(Weak::upgrade)
-            .is_some_and(|shutdown| shutdown.is_requested())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InvariantError {
-    authority: &'static str,
-    cause: crate::authority::AuthorityError,
-}
-
-impl fmt::Display for InvariantError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} authority acquisition failed: {}",
-            self.authority, self.cause
-        )
-    }
-}
-
-impl std::error::Error for InvariantError {}
-
-/// Locks registered protocol authority without recovering poisoned state.
-pub(crate) fn lock_authority<'a, Tag, T>(
-    mutex: &'a crate::authority::AuthorityMutex<Tag, T>,
-    authority: &'static str,
-) -> Result<crate::authority::AuthorityMutexGuard<'a, Tag, T>, InvariantError>
+impl<T> RuntimeStopSourceV1 for Arc<T>
 where
-    Tag: crate::authority::AuthoritySpec,
+    T: RuntimeStopSourceV1 + ?Sized,
 {
-    mutex.lock().map_err(|lock_error| {
-        let error = InvariantError {
-            authority,
-            cause: lock_error,
+    #[inline]
+    fn is_requested(&self) -> bool {
+        self.as_ref().is_requested()
+    }
+
+    #[inline]
+    fn observe_requested(&self) -> Option<ObservedRuntimeStopV1> {
+        self.as_ref().observe_requested()
+    }
+}
+
+impl<Owner: FatalOwnerCapabilityV1> RuntimeOwnerFatalPublisherV1<Owner> {
+    pub(crate) fn publish_failure_message(&self, message: std::fmt::Arguments<'_>) {
+        self.shutdown.process_deadline.arm_before_publication();
+        let Some(scope) = begin_fatal_publication_scope() else {
+            return;
         };
-        publish_process_fatal(format_args!("{error}"));
-        error
-    })
-}
+        let publication =
+            Owner::publisher(&self.shutdown.publication).publish(RuntimeFailure::fatal(message));
+        scope.terminal_release();
+        self.shutdown.finish_fatal_publication(publication);
+    }
 
-pub(crate) fn lock_authority_or_shutdown<'a, Tag, T>(
-    mutex: &'a crate::authority::AuthorityMutex<Tag, T>,
-    authority: &'static str,
-) -> crate::authority::AuthorityMutexGuard<'a, Tag, T>
-where
-    Tag: crate::authority::AuthoritySpec,
-{
-    match lock_authority(mutex, authority) {
-        Ok(guard) => guard,
-        Err(error) => stop_poisoned_thread(error),
+    pub(crate) fn publish_failure_static(&self, message: &'static str) {
+        self.publish_failure_message(format_args!("{message}"));
+    }
+
+    fn publish_panic(&self, report: BoundedFailureMessage) {
+        self.shutdown.process_deadline.arm_before_publication();
+        let Some(scope) = begin_fatal_publication_scope() else {
+            return;
+        };
+        let publication = Owner::publisher(&self.shutdown.publication).publish(report);
+        scope.terminal_release();
+        self.shutdown.finish_fatal_publication(publication);
+    }
+
+    pub(crate) fn publish_emergency(&self, emergency_code: u64) {
+        self.publish_failure_message(format_args!(
+            "{}",
+            crate::authority::emergency_failure_report(emergency_code)
+        ));
     }
 }
 
-#[cfg(not(test))]
-pub(crate) fn fatal_invariant_or_shutdown(arguments: fmt::Arguments<'_>) -> ! {
-    publish_process_fatal(arguments);
-    stop_failing_thread()
-}
-
+mod process_deadline;
+mod process_finality;
+pub(crate) use process_deadline::JoinedRuntimeEvidenceV1;
 #[cfg(test)]
-pub(crate) fn fatal_invariant_or_shutdown(arguments: fmt::Arguments<'_>) -> ! {
-    publish_process_fatal(arguments);
-    panic!("{arguments}")
-}
-
-#[cfg(test)]
-fn stop_poisoned_thread(error: InvariantError) -> ! {
-    panic!("{error}");
-}
-
-#[cfg(not(test))]
-fn stop_poisoned_thread(_error: InvariantError) -> ! {
-    stop_failing_thread()
-}
-
-#[cfg(not(test))]
-fn stop_failing_thread() -> ! {
-    if ACTIVE_SHUTDOWN.get().and_then(Weak::upgrade).is_none() {
-        immediate_exit(INVARIANT_EXIT_STATUS);
-    }
-    loop {
-        // The supervisor owns the two-second terminal deadline. Parking
-        // avoids CPU consumption and guarantees no poisoned mutation.
-        thread::park_timeout(RUNTIME_WAIT_FALLBACK);
-    }
-}
+pub(crate) use process_deadline::exit_retired_runtime;
+#[cfg(all(test, not(loom)))]
+pub(crate) use process_deadline::process_deadline_fault_reached_for_test;
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+pub(crate) use process_deadline::{ModeledRetirementCompletionV1, modeled_retirement_deadline_v1};
+use process_finality::{begin_fatal_publication_scope, decode_exit_status, stop_poisoned_thread};
+pub(crate) use process_finality::{
+    fatal_invariant_or_shutdown, fatal_invariant_or_shutdown_static, immediate_exit,
+    process_shutdown_requested, register_shutdown_controller,
+};
 
 struct SupervisedThread {
     slot: usize,
     role: ThreadRole,
-    handle: Option<JoinHandle<()>>,
+    handle: Option<JoinHandle<crate::app_runtime::ReturnedWorkerResourcesV1>>,
 }
 
-pub(crate) struct ThreadSupervisor {
-    shutdown: Arc<ShutdownController>,
-    events: crate::authority::AuthorityChannelReceiver<
-        crate::authority::tags::RuntimeSupervisor,
-        SupervisorEvent,
-    >,
+#[must_use]
+pub(crate) struct ThreadSupervisorV1 {
+    process_deadline: Option<process_deadline::ProcessDeadlineGuardV1>,
+    shutdown: std::mem::ManuallyDrop<Arc<ShutdownControllerV1>>,
+    fatal_publisher: RuntimeOwnerFatalPublisherV1<SupervisorOwnerV1>,
+    wake: Arc<SupervisorWakeSharedV1>,
     threads: Vec<SupervisedThread>,
+    startup_transfers: std::mem::ManuallyDrop<Box<[Arc<supervisor::StartupTaskTransferV1>]>>,
+    never_started_cancellations: Vec<supervisor::NeverStartedTaskCancellationReceiptV1>,
     next_slot: usize,
+    expected_audit_workers: Vec<WorkerAuditIdentity>,
+    #[cfg(any(test, feature = "authority-audit"))]
+    audit_records: Vec<AuditThreadRecord>,
+    deferred_observability: Option<SupervisorDiagnosticsV1>,
+    #[cfg(test)]
+    reject_next_os_spawn: bool,
+    #[cfg(test)]
+    panic_after_os_spawn_before_publish: bool,
+    thread_borrow_anchors_released: bool,
 }
 
+mod panic_boundary;
+mod readiness;
 mod supervisor;
-
-pub(crate) fn immediate_exit(status: i32) -> ! {
-    let _operation =
-        crate::authority::audited_operation(crate::authority::OperationId::ProcessImmediateExit);
-    #[cfg(unix)]
-    {
-        // SAFETY: the bounded supervisor deadline has expired. `_exit` is the
-        // reviewed process-fatal path that deliberately skips destructors and
-        // potentially blocking stdio cleanup.
-        unsafe { libc::_exit(status) }
-    }
-    #[cfg(windows)]
-    {
-        let status = u32::try_from(status).unwrap_or(1);
-        // SAFETY: this is the Windows process-fatal equivalent of `_exit`.
-        unsafe { windows_sys::Win32::System::Threading::ExitProcess(status) }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        std::process::exit(status)
-    }
-}
-
-fn panic_report(payload: &(dyn Any + Send)) -> BoundedFailureMessage {
-    let rendered = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(message) = payload.downcast_ref::<&str>() {
-            BoundedFailureMessage::new(format_args!("{message}"))
-        } else if let Some(message) = payload.downcast_ref::<String>() {
-            BoundedFailureMessage::new(format_args!("{message}"))
-        } else {
-            BoundedFailureMessage::from_static("thread panicked with a non-string payload")
-        }
-    }));
-    match rendered {
-        Ok(report) => report,
-        Err(_) => BoundedFailureMessage::REPORTING_FAILED,
-    }
-}
-
-const fn encode_shutdown(kind: u64, value: u64) -> u64 {
-    (value << SHUTDOWN_VALUE_SHIFT) | kind
-}
-
-const fn decode_shutdown_value(state: u64) -> u64 {
-    state >> SHUTDOWN_VALUE_SHIFT
-}
-
-const fn normalize_exit_status(status: i32) -> u64 {
-    if status < 0 {
-        1
-    } else if status > 255 {
-        255
-    } else {
-        status as u64
-    }
-}
+mod supervisor_workspace;
+pub(crate) use panic_boundary::PanicTerminalGuardV1;
+#[cfg(test)]
+#[cfg(not(loom))]
+pub(crate) use readiness::ControlPlaneReadyV1;
+pub(crate) use readiness::readiness_workspace_bytes_v1;
+pub(crate) use readiness::{
+    ControlPlaneBootstrapTokenV1, ReadyWorkerV1, RuntimeConstructedV1, RuntimeServingV1,
+    WorkerBootstrapTokenV1,
+};
+#[cfg(test)]
+pub(crate) use supervisor::terminalize_client_worker_stats_for_test;
+pub(crate) use supervisor_workspace::{shutdown_workspace_bytes_v1, supervisor_inventory_bytes_v1};
 
 #[cfg(test)]
 mod tests;

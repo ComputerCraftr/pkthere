@@ -1,23 +1,33 @@
 use super::{
-    RealizedUpstreamSocket, SocketCreationAttempt, UpstreamSocketRequest,
+    ListenerSocketRequestV1, RealizedUpstreamSocket, SocketCreationAttempt, UpstreamSocketRequest,
     create_socket_from_policy_using, create_socket_with_retry_using, make_socket,
     make_upstream_socket_for, resolve_listener_endpoint_identity, resolve_route_local_ip,
-    resolve_upstream_endpoint_identity, resolve_upstream_socket_identity_plan, set_reuse_address,
+    resolve_upstream_endpoint_identity, resolve_upstream_socket_identity_plan,
 };
-use crate::cli::{SupportedProtocol, TimeoutAction::Drop};
+use crate::cli::{IcmpReplyIdRequest, SupportedProtocol, TimeoutAction::Drop};
 use crate::endpoint::LogicalEndpoint;
-use pkthere_socket_policy::{
-    DisconnectBindShape, IcmpPolicyIntent, ProtocolPolicyIntent, ResolvedSocketPolicy,
-    SocketCreateSpec, SocketCreationFailureClass, SocketCreationPath, SocketCreationPlan,
-    SocketFallbackPolicy, SocketLifecycleContext, SocketPathContext, SocketPolicyContext,
-    SocketRole, UpstreamWorkerDistribution, current_icmp_platform_capabilities,
-    listener_worker_socket_policy, resolve_socket_policy_for_creation_path_with_lifecycle,
+use crate::net::managed_socket::SocketAuthorityIdentity;
+use crate::net::managed_socket::realization::RealizingSocket;
+use crate::net::managed_socket::realization::SocketRealizationError::Setup;
+use crate::net::sock_mgr::ResolvedUpstreamSocketPlanV1;
+use crate::net::socket::SocketCreationError::Candidate;
+use pkthere_socket_policy::v1::{
+    DisconnectBindShape, IcmpPolicyIntent, IcmpSocketIdCapability, ProtocolPolicyIntent,
+    ResolvedSocketPolicy, SocketCreateSpec, SocketCreationFailureClass, SocketCreationPath,
+    SocketCreationPlan, SocketFallbackPolicy, SocketLifecycleContext, SocketPathContext,
+    SocketPolicyContext, SocketRole, UpstreamWorkerDistribution, listener_worker_socket_policy,
+    resolve_socket_policy_for_creation_path_with_lifecycle,
     resolve_socket_policy_for_creation_path_with_protocol_intent,
     resolve_socket_policy_with_protocol_intent, upstream_socket_creation_policy,
 };
 use socket2::{Domain, Type};
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{
+    WSAEAFNOSUPPORT, WSAEMFILE, WSAENOBUFS, WSAEPROTONOSUPPORT, WSAEPROTOTYPE, WSAESOCKTNOSUPPORT,
+};
 
 #[cfg(unix)]
 const UNSUPPORTED_CANDIDATE_ERROR: i32 = libc::EAFNOSUPPORT;
@@ -29,15 +39,16 @@ fn socket_creation_fallback_accepts_only_unsupported_candidates() {
     let plan = upstream_socket_creation_policy(SupportedProtocol::ICMP, Domain::IPV4, 0, 0, false);
     let fallback = plan.fallback.expect("eligible ICMP DGRAM fallback");
     assert!(
-        fallback.permits(pkthere_socket_policy::SocketCreationFailureClass::UnsupportedCandidate)
+        fallback
+            .permits(pkthere_socket_policy::v1::SocketCreationFailureClass::UnsupportedCandidate)
     );
     for class in [
-        pkthere_socket_policy::SocketCreationFailureClass::UnavailableInCurrentExecutionDomain,
-        pkthere_socket_policy::SocketCreationFailureClass::PermissionDenied,
-        pkthere_socket_policy::SocketCreationFailureClass::TransientInterrupted,
-        pkthere_socket_policy::SocketCreationFailureClass::ResourceExhausted,
-        pkthere_socket_policy::SocketCreationFailureClass::InvalidSpecification,
-        pkthere_socket_policy::SocketCreationFailureClass::Unexpected,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::UnavailableInCurrentExecutionDomain,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::PermissionDenied,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::TransientInterrupted,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::ResourceExhausted,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::InvalidSpecification,
+        pkthere_socket_policy::v1::SocketCreationFailureClass::Unexpected,
     ] {
         assert!(
             !fallback.permits(class),
@@ -48,7 +59,7 @@ fn socket_creation_fallback_accepts_only_unsupported_candidates() {
 
 #[test]
 fn creation_plan_falls_back_only_after_an_unsupported_primary_creation() {
-    let primary = pkthere_socket_policy::socket_create_spec(
+    let primary = pkthere_socket_policy::v1::socket_create_spec(
         SocketCreationPath::Datagram,
         SupportedProtocol::UDP,
         Domain::IPV4,
@@ -65,16 +76,16 @@ fn creation_plan_falls_back_only_after_an_unsupported_primary_creation() {
             eligible_failures: &[SocketCreationFailureClass::UnsupportedCandidate],
         }),
     };
-    let mut attempts = Vec::new();
-    let (_, selected) = create_socket_from_policy_using(plan, |spec| {
-        attempts.push(spec);
-        if spec == primary {
-            Err(io::Error::from_raw_os_error(UNSUPPORTED_CANDIDATE_ERROR))
-        } else {
-            socket2::Socket::new(Domain::IPV4, Type::DGRAM, None)
-        }
-    })
-    .expect("unsupported primary should select its reviewed fallback");
+    let fallback_socket = socket2::Socket::new(Domain::IPV4, Type::DGRAM, None)
+        .expect("create scripted fallback descriptor");
+    let (result, attempts) = create_socket_from_policy_using(
+        plan,
+        VecDeque::from([
+            Err(io::Error::from_raw_os_error(UNSUPPORTED_CANDIDATE_ERROR)),
+            Ok(fallback_socket),
+        ]),
+    );
+    let (_, selected) = result.expect("unsupported primary should select its reviewed fallback");
 
     assert_eq!(attempts, vec![primary, fallback]);
     assert_eq!(selected, fallback);
@@ -82,7 +93,7 @@ fn creation_plan_falls_back_only_after_an_unsupported_primary_creation() {
 
 #[test]
 fn creation_plan_never_falls_back_for_noneligible_failures() {
-    let primary = pkthere_socket_policy::socket_create_spec(
+    let primary = pkthere_socket_policy::v1::socket_create_spec(
         SocketCreationPath::Datagram,
         SupportedProtocol::UDP,
         Domain::IPV4,
@@ -107,15 +118,13 @@ fn creation_plan_never_falls_back_for_noneligible_failures() {
         io::ErrorKind::Unsupported,
         io::ErrorKind::Other,
     ] {
-        let mut attempts = Vec::new();
-        let error = create_socket_from_policy_using(plan, |spec| {
-            attempts.push(spec);
-            Err(io::Error::from(kind))
-        })
-        .err()
-        .expect("noneligible primary failure must not select fallback");
+        let (result, attempts) =
+            create_socket_from_policy_using(plan, VecDeque::from([Err(io::Error::from(kind))]));
+        let error = result
+            .err()
+            .expect("noneligible primary failure must not select fallback");
         assert_eq!(attempts, vec![primary]);
-        let super::SocketCreationError::Candidate(failure) = error else {
+        let Candidate(failure) = error else {
             panic!("noneligible primary failure lost its exact candidate error");
         };
         assert_eq!(failure.spec, primary);
@@ -129,43 +138,57 @@ fn creation_plan_never_falls_back_for_noneligible_failures() {
 
 #[test]
 fn interrupted_socket_creation_retries_same_candidate_and_stops_at_bound() {
-    let spec = pkthere_socket_policy::socket_create_spec(
-        pkthere_socket_policy::SocketCreationPath::Datagram,
+    let spec = pkthere_socket_policy::v1::socket_create_spec(
+        pkthere_socket_policy::v1::SocketCreationPath::Datagram,
         SupportedProtocol::UDP,
         Domain::IPV4,
     );
-    let mut attempts = 0_u8;
-    let result = create_socket_with_retry_using(spec, |observed| {
-        assert_eq!(observed, spec);
-        attempts = attempts.checked_add(1).expect("bounded attempt count");
-        Err(io::Error::from(io::ErrorKind::Interrupted))
-    })
-    .expect("retry deadline arithmetic");
+    let outcomes = std::iter::repeat_with(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+        .take(usize::from(super::MAX_INTERRUPTED_SOCKET_CREATE_ATTEMPTS))
+        .collect::<VecDeque<_>>();
+    let (result, attempts) = create_socket_with_retry_using(spec, outcomes);
+    let result = result.expect("retry deadline arithmetic");
     let SocketCreationAttempt::Failed(failure) = result else {
         panic!("interrupted creation unexpectedly produced a descriptor");
     };
-    assert_eq!(attempts, super::MAX_INTERRUPTED_SOCKET_CREATE_ATTEMPTS);
-    assert_eq!(failure.attempts, attempts);
+    assert_eq!(
+        attempts,
+        vec![spec; usize::from(super::MAX_INTERRUPTED_SOCKET_CREATE_ATTEMPTS)]
+    );
+    assert_eq!(
+        failure.attempts,
+        super::MAX_INTERRUPTED_SOCKET_CREATE_ATTEMPTS
+    );
     assert_eq!(
         failure.class,
-        pkthere_socket_policy::SocketCreationFailureClass::TransientInterrupted
+        pkthere_socket_policy::v1::SocketCreationFailureClass::TransientInterrupted
     );
 }
 
 #[test]
 fn socket_creation_failure_classes_are_typed_without_fallback_inference() {
-    use pkthere_socket_policy::SocketCreationFailureClass as Class;
-
     for (kind, expected) in [
-        (io::ErrorKind::PermissionDenied, Class::PermissionDenied),
-        (io::ErrorKind::Interrupted, Class::TransientInterrupted),
-        (io::ErrorKind::OutOfMemory, Class::ResourceExhausted),
-        (io::ErrorKind::InvalidInput, Class::InvalidSpecification),
+        (
+            io::ErrorKind::PermissionDenied,
+            SocketCreationFailureClass::PermissionDenied,
+        ),
+        (
+            io::ErrorKind::Interrupted,
+            SocketCreationFailureClass::TransientInterrupted,
+        ),
+        (
+            io::ErrorKind::OutOfMemory,
+            SocketCreationFailureClass::ResourceExhausted,
+        ),
+        (
+            io::ErrorKind::InvalidInput,
+            SocketCreationFailureClass::InvalidSpecification,
+        ),
         (
             io::ErrorKind::Unsupported,
-            Class::UnavailableInCurrentExecutionDomain,
+            SocketCreationFailureClass::UnavailableInCurrentExecutionDomain,
         ),
-        (io::ErrorKind::Other, Class::Unexpected),
+        (io::ErrorKind::Other, SocketCreationFailureClass::Unexpected),
     ] {
         assert_eq!(
             super::classify_creation_error(&io::Error::from(kind)),
@@ -177,8 +200,6 @@ fn socket_creation_failure_classes_are_typed_without_fallback_inference() {
 #[cfg(unix)]
 #[test]
 fn unix_socket_creation_errno_classes_are_exact() {
-    use pkthere_socket_policy::SocketCreationFailureClass as Class;
-
     for errno in [
         libc::EAFNOSUPPORT,
         libc::EPROTONOSUPPORT,
@@ -187,13 +208,13 @@ fn unix_socket_creation_errno_classes_are_exact() {
     ] {
         assert_eq!(
             super::classify_creation_error(&io::Error::from_raw_os_error(errno)),
-            Class::UnsupportedCandidate
+            SocketCreationFailureClass::UnsupportedCandidate
         );
     }
     for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ENOBUFS] {
         assert_eq!(
             super::classify_creation_error(&io::Error::from_raw_os_error(errno)),
-            Class::ResourceExhausted
+            SocketCreationFailureClass::ResourceExhausted
         );
     }
 }
@@ -201,12 +222,6 @@ fn unix_socket_creation_errno_classes_are_exact() {
 #[cfg(windows)]
 #[test]
 fn windows_socket_creation_errno_classes_are_exact() {
-    use pkthere_socket_policy::SocketCreationFailureClass as Class;
-    use windows_sys::Win32::Networking::WinSock::{
-        WSAEAFNOSUPPORT, WSAEMFILE, WSAENOBUFS, WSAEPROTONOSUPPORT, WSAEPROTOTYPE,
-        WSAESOCKTNOSUPPORT,
-    };
-
     for error in [
         WSAEAFNOSUPPORT,
         WSAEPROTONOSUPPORT,
@@ -215,13 +230,13 @@ fn windows_socket_creation_errno_classes_are_exact() {
     ] {
         assert_eq!(
             super::classify_creation_error(&io::Error::from_raw_os_error(error)),
-            Class::UnsupportedCandidate
+            SocketCreationFailureClass::UnsupportedCandidate
         );
     }
     for error in [WSAEMFILE, WSAENOBUFS] {
         assert_eq!(
             super::classify_creation_error(&io::Error::from_raw_os_error(error)),
-            Class::ResourceExhausted
+            SocketCreationFailureClass::ResourceExhausted
         );
     }
 }
@@ -230,21 +245,51 @@ fn windows_socket_creation_errno_classes_are_exact() {
 fn realizing_socket_setup_failure_closes_the_unpublished_descriptor() {
     let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve probe address");
     let address = probe.local_addr().expect("probe address");
-    drop(probe);
-    let spec = pkthere_socket_policy::socket_create_spec(
-        pkthere_socket_policy::SocketCreationPath::Datagram,
+    let spec = pkthere_socket_policy::v1::socket_create_spec(
+        pkthere_socket_policy::v1::SocketCreationPath::Datagram,
         SupportedProtocol::UDP,
         Domain::IPV4,
     );
     let socket = socket2::Socket::new(spec.domain, spec.socket_type, spec.protocol)
         .expect("create realizing socket");
-    let realizing = crate::net::managed_socket::realization::RealizingSocket::new(socket, spec);
-    let result = realizing.configure(|socket| {
-        socket.bind(&socket2::SockAddr::from(address))?;
-        set_reuse_address(socket)?;
-        Err(std::io::Error::other("injected setup failure"))
-    });
+    let realizing = RealizingSocket::new(
+        socket,
+        spec,
+        #[cfg(windows)]
+        None,
+    );
+    let worker_policy = listener_worker_socket_policy(1, false);
+    let setup = pkthere_socket_policy::v1::listener_socket_setup_policy(worker_policy, spec.path);
+    let policy =
+        pkthere_socket_policy::v1::resolve_listener_socket_policy_for_creation_path_with_lifecycle(
+            ProtocolPolicyIntent::Udp,
+            spec.socket_type,
+            Drop,
+            false,
+            SocketPolicyContext {
+                path: SocketPathContext {
+                    family: Domain::IPV4,
+                    creation_path: spec.path,
+                },
+                lifecycle: SocketLifecycleContext::for_requested_bind(address, false, false),
+            },
+            worker_policy,
+        );
+    let result = realizing
+        .prepare_listener_before_bind(
+            SocketAuthorityIdentity::for_role(SocketRole::Listener, 0, 1),
+            address,
+            setup,
+            policy,
+        )
+        .and_then(|prepared| {
+            prepared
+                .bind_and_verify(address)
+                .map(|_| ())
+                .map_err(|error| Setup(spec, std::io::Error::other(error)))
+        });
     assert!(result.is_err());
+    drop(probe);
     UdpSocket::bind(address).expect("failed realization must release its exact bind");
 }
 
@@ -271,12 +316,13 @@ fn upstream_request(dest: LogicalEndpoint, proto: SupportedProtocol) -> Upstream
         dest,
         proto,
         req_local_id: 0,
+        creation: upstream_socket_creation_policy(proto, dest.domain(), dest.id(), 0, false),
         timeout_act: Drop,
         debug_unconnected: false,
         force_raw_wildcard_icmp: false,
         allow_debug_kernel_echo_self_handshake: false,
         worker_socket_policy: Default::default(),
-        authority_identity: None,
+        authority_identity: (0, 1, false),
     }
 }
 
@@ -407,7 +453,10 @@ fn upstream_icmp_dgram_wildcard_defers_then_collapses_to_kernel_id() {
     let policy = test_policy(SocketRole::Upstream, SupportedProtocol::ICMP, Type::DGRAM);
     let plan = resolve_upstream_socket_identity_plan(0, 0, policy);
     let pre_kernel = (plan.local_id, plan.remote_id);
-    if current_icmp_platform_capabilities().kernel_assigned_dgram_ids {
+    if policy
+        .icmp
+        .is_some_and(|icmp| icmp.id_capability == IcmpSocketIdCapability::KernelAssignedCollapsedId)
+    {
         assert_eq!(pre_kernel, (0, 0));
         assert_eq!(plan.bind.kernel_id, 0);
     } else {
@@ -501,13 +550,23 @@ fn upstream_endpoint_identity_ignores_untrusted_raw_kernel_id() {
 
 #[test]
 #[ignore = "privileged RAW socket construction runs through the explicit capability owner"]
+#[doc = "pkthere-release|native-raw-wildcard-identity-semantic|PLAT-RAW-WILDCARD-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-raw|native|net::socket::tests::debug_forced_raw_wildcard_upstream_uses_collapsed_ids_when_available|raw_receive_layout_kernel_identity_and_disjoint_ids"]
 fn debug_forced_raw_wildcard_upstream_uses_collapsed_ids_when_available() {
     let dest =
         LogicalEndpoint::from_socket_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-    let result = make_upstream_socket_for(UpstreamSocketRequest {
-        force_raw_wildcard_icmp: true,
-        ..upstream_request(dest, SupportedProtocol::ICMP)
-    });
+    let request = ResolvedUpstreamSocketPlanV1::resolve(
+        dest,
+        IcmpReplyIdRequest::Wildcard,
+        IcmpReplyIdRequest::Wildcard,
+        SupportedProtocol::ICMP,
+        true,
+        1,
+        false,
+    )
+    .expect("resolve forced RAW wildcard identity")
+    .bind_socket_request(Drop, false, false, (0, 1, false))
+    .execute();
+    let result = make_upstream_socket_for(request);
     let realized =
         result.unwrap_or_else(|err| panic!("debug forced RAW wildcard upstream socket: {err}"));
 
@@ -554,16 +613,26 @@ fn connected_udp_upstream_local_identity_is_concrete_immediately() {
 #[test]
 fn udp_listener_reports_logical_and_kernel_identity() {
     let listen_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let (_sock, logical, kernel, sock_type, _policy) = make_socket(
-        listen_addr,
-        SupportedProtocol::UDP,
-        listener_worker_socket_policy(1, false),
-        Drop,
-        false,
-        false,
-    )
+    let super::RealizedListenerSocketV1 {
+        socket,
+        logical_local: logical,
+        kernel_local: kernel,
+        socket_type: sock_type,
+        policy,
+    } = make_socket(ListenerSocketRequestV1 {
+        bind_addr: listen_addr,
+        socket_slot: 0,
+        generation: 1,
+        protocol: SupportedProtocol::UDP,
+        worker_policy: listener_worker_socket_policy(1, false),
+        timeout_action: Drop,
+        debug_unconnected: false,
+        allow_debug_kernel_echo_self_handshake: false,
+    })
     .expect("udp listener socket");
 
+    assert!(socket.local_addr().is_ok());
+    assert!(!policy.reuse.starts_connected());
     assert_eq!(sock_type, Type::DGRAM);
     assert_eq!(logical, LogicalEndpoint::from_socket_addr(kernel));
     assert_eq!(logical.ip(), listen_addr.ip());
@@ -679,7 +748,7 @@ fn collapsed_icmp_identity_preserves_logical_ids_independently_of_kernel_capabil
 #[test]
 fn selected_icmp_worker_distribution_classifies_identity_authority() {
     let (policy, selected_socket_type) = selected_upstream_icmp_policy(0);
-    let worker_socket_policy = pkthere_socket_policy::upstream_worker_socket_policy(
+    let worker_socket_policy = pkthere_socket_policy::v1::upstream_worker_socket_policy(
         3,
         false,
         SupportedProtocol::ICMP,
@@ -722,6 +791,8 @@ fn selected_icmp_worker_distribution_classifies_identity_authority() {
 }
 
 #[test]
+#[ignore = "native ICMP wildcard realization runs through the canonical capability-owned socket-reality phase"]
+#[doc = "pkthere-release|native-icmp-wildcard-identity-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-base|native|net::socket::tests::unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id() {
     for destination_ip in [
         IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -733,13 +804,9 @@ fn unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id() {
             allow_debug_kernel_echo_self_handshake: true,
             ..upstream_request(dest, SupportedProtocol::ICMP)
         });
-        let realized = match result {
-            Ok(value) => value,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
-            Err(error) => panic!(
-                "make unconnected wildcard ICMP upstream socket for {destination_ip}: {error}"
-            ),
-        };
+        let realized = result.unwrap_or_else(|error| {
+            panic!("make unconnected wildcard ICMP upstream socket for {destination_ip}: {error}")
+        });
         let RealizedUpstreamSocket {
             local_filter: local,
             remote_filter: remote,
@@ -749,21 +816,13 @@ fn unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id() {
             ..
         } = realized;
 
-        let expected_type = if cfg!(any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "macos"
-        )) {
-            Type::DGRAM
-        } else {
-            Type::RAW
-        };
-        assert_eq!(socket_type, expected_type, "family={destination_ip}");
+        let icmp_policy = policy.icmp.expect("ICMP policy");
         assert_eq!(
-            policy
-                .icmp
-                .expect("ICMP policy")
-                .requires_raw_packet_admission(),
+            icmp_policy.socket_type, socket_type,
+            "family={destination_ip}"
+        );
+        assert_eq!(
+            icmp_policy.requires_raw_packet_admission(),
             socket_type == Type::RAW,
             "family={destination_ip}"
         );

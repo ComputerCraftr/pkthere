@@ -1,27 +1,52 @@
+use crate::app_runtime::RuntimeWorkspaceCapacityV1;
+use crate::authority::OperationId::SocketBind;
+use crate::authority::OperationId::SocketConfigure;
+#[cfg(not(windows))]
+use crate::authority::OperationId::SocketCreate;
+use crate::authority::OperationId::SocketLocalInspection;
+use crate::authority::audited_operation;
 use crate::cli::{SupportedProtocol, TimeoutAction};
 use crate::endpoint::LogicalEndpoint;
 use crate::net::icmp_support::choose_upstream_icmp_ids;
 use crate::net::managed_socket::ManagedSocket;
-use crate::net::managed_socket::realization::{Created, RealizationRequirements, RealizingSocket};
-use pkthere_socket_policy::{
-    IcmpPolicyIntent, Ipv4HeaderAction, ListenerSocketSetupPolicy, ListenerWorkerSocketPolicy,
-    ProtocolPolicyIntent, ResolvedIcmpSocketPolicy, ResolvedSocketPolicy, ReusePortAction,
-    SocketCreateSpec, SocketCreationFailureClass, SocketCreationPlan, SocketLifecycleContext,
-    SocketPathContext, SocketPolicyContext, SocketPostBindPolicy, SocketRole, UpstreamBindAddress,
+use crate::net::managed_socket::PreparedManagedListenerSocketV1;
+use crate::net::managed_socket::PreparedManagedUpstreamSocketV1;
+use crate::net::managed_socket::PreparedWorkerManagedListenerSocketV1;
+use crate::net::managed_socket::SocketAuthorityIdentity;
+use crate::net::managed_socket::realization::{Created, RealizingSocket};
+#[cfg(windows)]
+use crate::windows_restricted_runtime::WindowsSocketTransferV1;
+#[cfg(windows)]
+use crate::windows_restricted_runtime::create_socket_v1;
+use pkthere_socket_policy::v1::{
+    IcmpPolicyIntent, ListenerSocketSetupPolicy, ListenerWorkerSocketPolicy, ProtocolPolicyIntent,
+    ResolvedIcmpSocketPolicy, ResolvedSocketPolicy, ReusePortAction, SocketCreateSpec,
+    SocketCreationFailureClass, SocketCreationPlan, SocketLifecycleContext, SocketPathContext,
+    SocketPolicyContext, SocketPostBindPolicy, SocketRole, UpstreamBindAddress,
     UpstreamSocketBindPolicy, UpstreamWorkerSocketPolicy, listener_socket_bind_policy,
     listener_socket_creation_policy, listener_socket_setup_policy,
     resolve_listener_socket_policy_for_creation_path_with_lifecycle,
     resolve_socket_policy_for_creation_path_with_lifecycle, reuse_port_action,
-    socket_post_bind_policy, upstream_socket_bind_policy, upstream_socket_creation_policy,
+    socket_post_bind_policy, upstream_socket_bind_policy,
 };
 use socket2::{Domain, SockAddr, Socket, Type};
 
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 
+mod addressing;
 mod platform;
+
+use addressing::apply_post_bind_policy;
+use addressing::resolve_route_local_ip;
+use addressing::socket_addr_for_domain;
+use addressing::wildcard_bind_addr;
+#[cfg(not(windows))]
+pub(in crate::net) use platform::unavailable_platform_io_error;
+pub(crate) use platform::{family_changed, resolve_first};
 
 const MAX_INTERRUPTED_SOCKET_CREATE_ATTEMPTS: u8 = 8;
 const SOCKET_CREATION_RETRY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
@@ -140,17 +165,18 @@ fn resolve_upstream_endpoint_identity(
 
 #[inline]
 fn set_best_effort_socket_buffers(sock: &Socket) {
-    let _operation =
-        crate::authority::audited_operation(crate::authority::OperationId::SocketConfigure);
+    let operation = audited_operation(SocketConfigure);
     // Buffer sizing is an optimization; some platforms cap or reject these values.
     drop(sock.set_recv_buffer_size(1 << 20));
     drop(sock.set_send_buffer_size(1 << 20));
+    operation.terminal_release();
 }
 
 fn set_reuse_address(sock: &Socket) -> io::Result<()> {
-    let _operation =
-        crate::authority::audited_operation(crate::authority::OperationId::SocketConfigure);
-    sock.set_reuse_address(true)
+    let operation = audited_operation(SocketConfigure);
+    let result = sock.set_reuse_address(true);
+    operation.terminal_release();
+    result
 }
 
 fn set_reuse_port_from_policy(sock: &Socket, requested: bool, role: &str) -> io::Result<()> {
@@ -163,40 +189,152 @@ fn set_reuse_port_from_policy(sock: &Socket, requested: bool, role: &str) -> io:
     }
 }
 
-/// Create a socket (UDP datagram or ICMP) bound to `bind_addr`.
-/// Returns the socket and the actual local SocketAddr after bind (for ICMP
-/// datagram sockets the kernel may assign an identifier/port). Socket type,
-/// protocol, fallback, and post-bind setup come from `socket-policy`.
+/// Create a UDP or ICMP socket bound to `bind_addr`, returning its policy-derived kernel identity.
+#[must_use = "a realized listener socket and its verified policy must remain together"]
+pub(crate) struct RealizedListenerSocketV1 {
+    pub(crate) socket: ManagedSocket,
+    pub(crate) logical_local: LogicalEndpoint,
+    pub(crate) kernel_local: SocketAddr,
+    pub(crate) socket_type: Type,
+    pub(crate) policy: ResolvedSocketPolicy,
+}
+
+/// Complete listener construction intent. Keeping the authority identity and
+/// policy inputs in one value prevents positional call sites from mixing a
+/// generation or debug policy belonging to another listener realization.
+#[derive(Clone, Copy)]
+pub(crate) struct ListenerSocketRequestV1 {
+    pub(crate) bind_addr: SocketAddr,
+    pub(crate) socket_slot: u32,
+    pub(crate) generation: u64,
+    pub(crate) protocol: SupportedProtocol,
+    pub(crate) worker_policy: ListenerWorkerSocketPolicy,
+    pub(crate) timeout_action: TimeoutAction,
+    pub(crate) debug_unconnected: bool,
+    pub(crate) allow_debug_kernel_echo_self_handshake: bool,
+}
+
+/// Unpublished listener descriptor and heap-backed state prepared before gate closure.
+#[must_use = "prepared listener must be bound and verified or retired"]
+pub(crate) struct PreparedListenerSocketV1 {
+    socket: PreparedManagedListenerSocketV1,
+    requested_bind: SocketAddr,
+    kernel_bind: SocketAddr,
+    socket_type: Type,
+    policy: ResolvedSocketPolicy,
+}
+
+/// Preallocated replacement listener consumed into one fully bound, verified socket.
+#[must_use = "worker-prepared listener must be bound and verified or retired"]
+pub(crate) struct PreparedWorkerListenerSocketV1 {
+    socket: PreparedWorkerManagedListenerSocketV1,
+    requested_bind: SocketAddr,
+    kernel_bind: SocketAddr,
+    socket_type: Type,
+    policy: ResolvedSocketPolicy,
+}
+
+impl PreparedListenerSocketV1 {
+    pub(crate) fn configure_worker_publication(
+        self,
+        socket_slot: u32,
+        generation: u64,
+        worker_count: RuntimeWorkspaceCapacityV1,
+    ) -> Result<PreparedWorkerListenerSocketV1, io::Error> {
+        Ok(PreparedWorkerListenerSocketV1 {
+            socket: self
+                .socket
+                .configure_worker_publication(socket_slot, generation, worker_count)
+                .map_err(io::Error::other)?,
+            requested_bind: self.requested_bind,
+            kernel_bind: self.kernel_bind,
+            socket_type: self.socket_type,
+            policy: self.policy,
+        })
+    }
+
+    pub(crate) fn bind_and_verify(self) -> io::Result<RealizedListenerSocketV1> {
+        bind_prepared_listener(
+            self.socket,
+            self.requested_bind,
+            self.kernel_bind,
+            self.socket_type,
+            self.policy,
+        )
+    }
+}
+
+impl PreparedWorkerListenerSocketV1 {
+    pub(crate) fn bind_and_verify(self) -> io::Result<RealizedListenerSocketV1> {
+        bind_prepared_listener(
+            self.socket.into_prepared(),
+            self.requested_bind,
+            self.kernel_bind,
+            self.socket_type,
+            self.policy,
+        )
+    }
+
+    pub(crate) fn retire_unpublished(self) -> io::Result<()> {
+        self.socket.retire_unpublished().map_err(io::Error::other)
+    }
+}
+
+fn bind_prepared_listener(
+    socket: PreparedManagedListenerSocketV1,
+    requested_bind: SocketAddr,
+    kernel_bind: SocketAddr,
+    socket_type: Type,
+    policy: ResolvedSocketPolicy,
+) -> io::Result<RealizedListenerSocketV1> {
+    let (socket, kernel_local) = socket
+        .bind_and_verify(kernel_bind)
+        .map_err(io::Error::other)?;
+    let identity = resolve_listener_endpoint_identity(requested_bind, kernel_local, policy);
+    Ok(RealizedListenerSocketV1 {
+        socket,
+        logical_local: identity.logical_filter,
+        kernel_local: identity.kernel_addr,
+        socket_type,
+        policy,
+    })
+}
+
 pub(crate) fn make_socket(
-    bind_addr: SocketAddr,
-    proto: SupportedProtocol,
-    worker_socket_policy: ListenerWorkerSocketPolicy,
-    timeout_act: TimeoutAction,
-    debug_unconnected: bool,
-    allow_debug_kernel_echo_self_handshake: bool,
-) -> io::Result<(
-    ManagedSocket,
-    LogicalEndpoint,
-    SocketAddr,
-    Type,
-    ResolvedSocketPolicy,
-)> {
+    request: ListenerSocketRequestV1,
+) -> io::Result<RealizedListenerSocketV1> {
+    prepare_socket(request)?.bind_and_verify()
+}
+
+pub(crate) fn prepare_socket(
+    request: ListenerSocketRequestV1,
+) -> io::Result<PreparedListenerSocketV1> {
+    let ListenerSocketRequestV1 {
+        bind_addr,
+        socket_slot,
+        generation,
+        protocol,
+        worker_policy,
+        timeout_action,
+        debug_unconnected,
+        allow_debug_kernel_echo_self_handshake,
+    } = request;
     let domain = Domain::for_address(bind_addr);
-    let creation = listener_socket_creation_policy(proto, domain);
+    let creation = listener_socket_creation_policy(protocol, domain);
     let (realizing, created) = create_socket_from_policy(creation).map_err(io::Error::other)?;
     let sock_type = created.socket_type;
-    let setup = listener_socket_setup_policy(worker_socket_policy, created.path);
+    let setup = listener_socket_setup_policy(worker_policy, created.path);
 
     let policy = resolve_listener_socket_policy_for_creation_path_with_lifecycle(
         protocol_policy_intent(
-            proto,
+            protocol,
             IcmpPolicyIntent {
                 disable_disjoint_ids: false,
                 allow_debug_kernel_echo_self_handshake,
             },
         ),
         sock_type,
-        timeout_act,
+        timeout_action,
         debug_unconnected,
         SocketPolicyContext {
             path: SocketPathContext {
@@ -205,50 +343,125 @@ pub(crate) fn make_socket(
             },
             lifecycle: SocketLifecycleContext::for_requested_bind(
                 bind_addr,
-                worker_socket_policy.reuse_address,
-                worker_socket_policy.reuse_port,
+                worker_policy.reuse_address,
+                worker_policy.reuse_port,
             ),
         },
-        worker_socket_policy,
+        worker_policy,
     );
 
     let kernel_bind_addr = SocketAddr::new(
         bind_addr.ip(),
         listener_socket_bind_policy(created.path, bind_addr.port()).kernel_id,
     );
-    let configured = realizing.configure(|sock| {
-        set_best_effort_socket_buffers(sock);
-        apply_listener_socket_setup_policy(sock, kernel_bind_addr, setup)?;
-        let kernel_local_sa = inspect_inet_local_addr(sock, "listener setup")?;
-        Ok(RealizationRequirements::unconnected(kernel_local_sa))
-    })?;
-    let verified = configured.verify(policy)?;
-    let kernel_local_sa = verified.required_local_bind();
-    let identity = resolve_listener_endpoint_identity(bind_addr, kernel_local_sa, policy);
-
-    Ok((
-        verified.into_managed().map_err(io::Error::other)?,
-        identity.logical_filter,
-        identity.kernel_addr,
-        sock_type,
+    let construction_authority_identity =
+        SocketAuthorityIdentity::for_role(SocketRole::Listener, socket_slot, generation);
+    let socket = realizing.prepare_listener_before_bind(
+        construction_authority_identity,
+        kernel_bind_addr,
+        setup,
         policy,
-    ))
+    )?;
+    Ok(PreparedListenerSocketV1 {
+        socket,
+        requested_bind: bind_addr,
+        kernel_bind: kernel_bind_addr,
+        socket_type: sock_type,
+        policy,
+    })
 }
 
 fn create_socket_from_policy(
     policy: SocketCreationPlan,
 ) -> Result<(RealizingSocket<Created>, SocketCreateSpec), SocketCreationError> {
-    create_socket_from_policy_using(policy, create_socket)
+    create_socket_from_policy_with(policy, &mut SystemSocketCreatorV1)
 }
 
+trait SocketCreatorV1 {
+    fn create(&mut self, spec: SocketCreateSpec) -> io::Result<CreatedSocketOwnershipV1>;
+}
+
+struct SystemSocketCreatorV1;
+
+#[must_use = "created descriptor ownership must enter socket realization"]
+struct CreatedSocketOwnershipV1 {
+    socket: Socket,
+    #[cfg(windows)]
+    transfer: Option<WindowsSocketTransferV1>,
+}
+
+impl CreatedSocketOwnershipV1 {
+    fn system(spec: SocketCreateSpec) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let (socket, transfer) = create_socket_v1(spec)?;
+            Ok(Self {
+                socket,
+                transfer: Some(transfer),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self {
+                socket: create_socket_locally(spec)?,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    fn scripted(socket: Socket) -> Self {
+        Self {
+            socket,
+            #[cfg(windows)]
+            transfer: None,
+        }
+    }
+
+    fn into_realizing(self, spec: SocketCreateSpec) -> RealizingSocket<Created> {
+        #[cfg(windows)]
+        {
+            RealizingSocket::new(self.socket, spec, self.transfer)
+        }
+        #[cfg(not(windows))]
+        {
+            RealizingSocket::new(self.socket, spec)
+        }
+    }
+}
+
+impl SocketCreatorV1 for SystemSocketCreatorV1 {
+    fn create(&mut self, spec: SocketCreateSpec) -> io::Result<CreatedSocketOwnershipV1> {
+        CreatedSocketOwnershipV1::system(spec)
+    }
+}
+
+#[cfg(test)]
+type SocketCreationAttemptV1 = (
+    Result<(RealizingSocket<Created>, SocketCreateSpec), SocketCreationError>,
+    Vec<SocketCreateSpec>,
+);
+
+#[cfg(test)]
 fn create_socket_from_policy_using(
     policy: SocketCreationPlan,
-    mut create: impl FnMut(SocketCreateSpec) -> io::Result<Socket>,
+    outcomes: VecDeque<io::Result<Socket>>,
+) -> SocketCreationAttemptV1 {
+    let mut creator = TestSocketCreatorV1 {
+        outcomes,
+        attempts: Vec::new(),
+    };
+    let result = create_socket_from_policy_with(policy, &mut creator);
+    (result, creator.attempts)
+}
+
+fn create_socket_from_policy_with(
+    policy: SocketCreationPlan,
+    create: &mut impl SocketCreatorV1,
 ) -> Result<(RealizingSocket<Created>, SocketCreateSpec), SocketCreationError> {
-    let primary = create_socket_with_retry_using(policy.primary, &mut create)?;
+    let primary = create_socket_with_retry(policy.primary, create)?;
     match primary {
         SocketCreationAttempt::Created(socket) => {
-            Ok((RealizingSocket::new(socket, policy.primary), policy.primary))
+            Ok((socket.into_realizing(policy.primary), policy.primary))
         }
         SocketCreationAttempt::Failed(primary_error) => {
             let Some(fallback) = policy.fallback else {
@@ -257,9 +470,9 @@ fn create_socket_from_policy_using(
             if fallback.from != policy.primary || !fallback.permits(primary_error.class) {
                 return Err(SocketCreationError::Candidate(primary_error));
             }
-            match create_socket_with_retry_using(fallback.to, &mut create)? {
+            match create_socket_with_retry(fallback.to, create)? {
                 SocketCreationAttempt::Created(socket) => {
-                    Ok((RealizingSocket::new(socket, fallback.to), fallback.to))
+                    Ok((socket.into_realizing(fallback.to), fallback.to))
                 }
                 SocketCreationAttempt::Failed(fallback_error) => {
                     Err(SocketCreationError::CandidatesExhausted {
@@ -272,8 +485,29 @@ fn create_socket_from_policy_using(
     }
 }
 
+#[cfg(test)]
+struct TestSocketCreatorV1 {
+    outcomes: VecDeque<io::Result<Socket>>,
+    attempts: Vec<SocketCreateSpec>,
+}
+
+#[cfg(test)]
+impl SocketCreatorV1 for TestSocketCreatorV1 {
+    fn create(&mut self, spec: SocketCreateSpec) -> io::Result<CreatedSocketOwnershipV1> {
+        self.attempts.push(spec);
+        self.outcomes
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(io::Error::other(
+                    "scripted socket creator exhausted its exact outcomes",
+                ))
+            })
+            .map(CreatedSocketOwnershipV1::scripted)
+    }
+}
+
 enum SocketCreationAttempt {
-    Created(Socket),
+    Created(CreatedSocketOwnershipV1),
     Failed(SocketCreationFailure),
 }
 
@@ -338,9 +572,9 @@ impl std::error::Error for SocketCreationError {
     }
 }
 
-fn create_socket_with_retry_using(
+fn create_socket_with_retry(
     spec: SocketCreateSpec,
-    mut create: impl FnMut(SocketCreateSpec) -> io::Result<Socket>,
+    create: &mut impl SocketCreatorV1,
 ) -> Result<SocketCreationAttempt, SocketCreationError> {
     let deadline = std::time::Instant::now()
         .checked_add(SOCKET_CREATION_RETRY_DEADLINE)
@@ -350,7 +584,7 @@ fn create_socket_with_retry_using(
         attempts = attempts
             .checked_add(1)
             .ok_or(SocketCreationError::RetryDeadlineOverflow)?;
-        match create(spec) {
+        match create.create(spec) {
             Ok(socket) => return Ok(SocketCreationAttempt::Created(socket)),
             Err(error)
                 if classify_creation_error(&error)
@@ -369,25 +603,46 @@ fn create_socket_with_retry_using(
     }
 }
 
+#[cfg(test)]
+fn create_socket_with_retry_using(
+    spec: SocketCreateSpec,
+    outcomes: VecDeque<io::Result<Socket>>,
+) -> (
+    Result<SocketCreationAttempt, SocketCreationError>,
+    Vec<SocketCreateSpec>,
+) {
+    let mut creator = TestSocketCreatorV1 {
+        outcomes,
+        attempts: Vec::new(),
+    };
+    let result = create_socket_with_retry(spec, &mut creator);
+    (result, creator.attempts)
+}
+
 fn classify_creation_error(error: &io::Error) -> SocketCreationFailureClass {
     platform::classify_socket_creation_error(error)
 }
 
-fn create_socket(spec: SocketCreateSpec) -> io::Result<Socket> {
-    let _operation =
-        crate::authority::audited_operation(crate::authority::OperationId::SocketCreate);
-    Socket::new(spec.domain, spec.socket_type, spec.protocol)
+#[cfg(not(windows))]
+fn create_socket_locally(spec: SocketCreateSpec) -> io::Result<Socket> {
+    let operation = audited_operation(SocketCreate);
+    let result = Socket::new(spec.domain, spec.socket_type, spec.protocol);
+    operation.terminal_release();
+    result
 }
 
 fn bind_socket(socket: &Socket, address: SocketAddr) -> io::Result<()> {
-    let _operation = crate::authority::audited_operation(crate::authority::OperationId::SocketBind);
-    socket.bind(&SockAddr::from(address))
+    let operation = audited_operation(SocketBind);
+    let result = socket.bind(&SockAddr::from(address));
+    operation.terminal_release();
+    result
 }
 
 fn inspect_local_addr(socket: &Socket) -> io::Result<SockAddr> {
-    let _operation =
-        crate::authority::audited_operation(crate::authority::OperationId::SocketLocalInspection);
-    socket.local_addr()
+    let operation = audited_operation(SocketLocalInspection);
+    let result = socket.local_addr();
+    operation.terminal_release();
+    result
 }
 
 fn inspect_inet_local_addr(socket: &Socket, stage: &str) -> io::Result<SocketAddr> {
@@ -398,11 +653,11 @@ fn inspect_inet_local_addr(socket: &Socket, stage: &str) -> io::Result<SocketAdd
     })
 }
 
-fn apply_listener_socket_setup_policy(
+pub(in crate::net) fn configure_unpublished_listener_socket_before_bind(
     sock: &Socket,
-    bind_addr: SocketAddr,
     policy: ListenerSocketSetupPolicy,
 ) -> io::Result<()> {
+    set_best_effort_socket_buffers(sock);
     if policy.worker.reuse_address {
         set_reuse_address(sock)?;
     }
@@ -412,75 +667,35 @@ fn apply_listener_socket_setup_policy(
             "listener setup policy omitted its required bind operation",
         ));
     }
-    bind_socket(sock, bind_addr)?;
-    apply_post_bind_policy(sock, policy.post_bind)
-}
-
-fn apply_post_bind_policy(sock: &Socket, policy: SocketPostBindPolicy) -> io::Result<()> {
-    platform::apply_capture_action(sock, policy.capture)?;
-    match policy.ipv4_header {
-        Ipv4HeaderAction::KernelManaged => {}
-        Ipv4HeaderAction::ApplicationIncluded => {
-            let _operation =
-                crate::authority::audited_operation(crate::authority::OperationId::SocketConfigure);
-            sock.set_header_included_v4(true)?;
-        }
-    }
     Ok(())
 }
 
-fn wildcard_bind_addr(domain: Domain, id: u16) -> SocketAddr {
-    if domain == Domain::IPV6 {
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), id)
-    } else {
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), id)
-    }
+pub(in crate::net) fn finish_unpublished_listener_socket_bind(
+    sock: &Socket,
+    bind_addr: SocketAddr,
+    post_bind: SocketPostBindPolicy,
+) -> io::Result<()> {
+    bind_socket(sock, bind_addr)?;
+    apply_post_bind_policy(sock, post_bind)
 }
 
-fn socket_addr_for_domain(domain: Domain, ip: IpAddr, id: u16) -> io::Result<SocketAddr> {
-    match (domain, ip) {
-        (Domain::IPV6, IpAddr::V6(ip)) => Ok(SocketAddr::new(IpAddr::V6(ip), id)),
-        (Domain::IPV4, IpAddr::V4(ip)) => Ok(SocketAddr::new(IpAddr::V4(ip), id)),
-        _ => Err(io::Error::other("socket bind IP family mismatch")),
+pub(in crate::net) fn configure_unpublished_upstream_socket(
+    sock: &Socket,
+    spec: SocketCreateSpec,
+    requested_bind: SocketAddr,
+    bind_policy: UpstreamSocketBindPolicy,
+    worker_policy: UpstreamWorkerSocketPolicy,
+    should_connect: bool,
+) -> io::Result<()> {
+    set_best_effort_socket_buffers(sock);
+    if worker_policy.reuse_address {
+        set_reuse_address(sock)?;
     }
-}
-
-fn resolve_route_local_ip(dest: SocketAddr) -> io::Result<IpAddr> {
-    // UDP connect performs a local routing-table lookup without transmitting a
-    // datagram. Keep this separate from the unconnected production socket: RAW
-    // receive filtering must remain under application policy, and Windows IPv4
-    // must know the concrete interface before bind + SIO_RCVALL.
-    let domain = Domain::for_address(dest);
-    let route_spec = pkthere_socket_policy::socket_create_spec(
-        pkthere_socket_policy::SocketCreationPath::Datagram,
-        SupportedProtocol::UDP,
-        domain,
-    );
-    let route_socket = create_socket(route_spec)?;
-    let mut route_probe_dest = dest;
-    if route_probe_dest.port() == 0 {
-        // ICMP identifier 0 is valid, but UDP connect(2) rejects destination
-        // port 0 on some platforms. This lookup never sends, so use a nonzero
-        // placeholder UDP port.
-        route_probe_dest.set_port(9);
+    set_reuse_port_from_policy(sock, worker_policy.reuse_port, "upstream worker")?;
+    if !should_connect || bind_policy.bind_before_connect {
+        bind_socket(sock, requested_bind)?;
     }
-    if inspect_local_addr(&route_socket).is_err() {
-        bind_socket(&route_socket, wildcard_bind_addr(domain, 0))?;
-        inspect_inet_local_addr(&route_socket, "route-probe bind")?;
-    }
-    {
-        let _operation =
-            crate::authority::audited_operation(crate::authority::OperationId::SocketConnect);
-        route_socket.connect(&SockAddr::from(route_probe_dest))?;
-    }
-    let local_ip = inspect_inet_local_addr(&route_socket, "route-probe connect")?.ip();
-    if local_ip.is_unspecified() {
-        Err(io::Error::other(
-            "route lookup did not yield a concrete local address",
-        ))
-    } else {
-        Ok(local_ip)
-    }
+    apply_post_bind_policy(sock, socket_post_bind_policy(spec.path))
 }
 
 /// Create and connect a socket suitable for forwarding data to `dest`.
@@ -489,12 +704,13 @@ pub(crate) struct UpstreamSocketRequest {
     pub(crate) dest: LogicalEndpoint,
     pub(crate) proto: SupportedProtocol,
     pub(crate) req_local_id: u16,
+    pub(crate) creation: pkthere_socket_policy::v1::SocketCreationPlan,
     pub(crate) timeout_act: TimeoutAction,
     pub(crate) debug_unconnected: bool,
     pub(crate) force_raw_wildcard_icmp: bool,
     pub(crate) allow_debug_kernel_echo_self_handshake: bool,
     pub(crate) worker_socket_policy: UpstreamWorkerSocketPolicy,
-    pub(crate) authority_identity: Option<(u32, u64, bool)>,
+    pub(crate) authority_identity: (u32, u64, bool),
 }
 
 /// Fully realized upstream descriptor and the policy-derived identities that
@@ -510,13 +726,34 @@ pub(crate) struct RealizedUpstreamSocket {
     pub(crate) policy: ResolvedSocketPolicy,
 }
 
+/// Unpublished upstream descriptor plus the exact bind, peer, policy, and
+/// authority identity prepared before topology admission closes.  Binding is
+/// deliberately deferred so a fixed local port can be reused only after the
+/// old descriptor has been physically retired.
+#[must_use = "prepared upstream socket must be realized or retired"]
+pub(crate) struct PreparedUpstreamSocketV1 {
+    socket: PreparedManagedUpstreamSocketV1,
+    socket_type: Type,
+    policy: ResolvedSocketPolicy,
+    requested_destination: SocketAddr,
+    planned_local_id: u16,
+    planned_remote_id: u16,
+}
+
 pub(crate) fn make_upstream_socket_for(
     request: UpstreamSocketRequest,
 ) -> io::Result<RealizedUpstreamSocket> {
+    prepare_upstream_socket_for(request)?.realize()
+}
+
+pub(crate) fn prepare_upstream_socket_for(
+    request: UpstreamSocketRequest,
+) -> io::Result<PreparedUpstreamSocketV1> {
     let UpstreamSocketRequest {
         dest,
         proto,
         req_local_id,
+        creation,
         timeout_act,
         debug_unconnected,
         force_raw_wildcard_icmp,
@@ -535,8 +772,12 @@ pub(crate) fn make_upstream_socket_for(
         ));
     }
 
-    let creation =
-        upstream_socket_creation_policy(proto, domain, dest.id(), req_local_id, force_raw_wildcard);
+    if creation.primary.domain != domain {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "resolved upstream socket plan belongs to a different address family",
+        ));
+    }
     let (realizing, created) = create_socket_from_policy(creation).map_err(|err| {
         if force_raw_wildcard {
             io::Error::other(format!(
@@ -617,87 +858,90 @@ pub(crate) fn make_upstream_socket_for(
         ));
     }
 
-    let final_peer = final_dest.to_socket_addr();
-    let configure = |sock: &Socket| {
-        set_best_effort_socket_buffers(sock);
-        if worker_socket_policy.reuse_address {
-            set_reuse_address(sock)?;
-        }
-        set_reuse_port_from_policy(sock, worker_socket_policy.reuse_port, "upstream worker")?;
-        if !should_connect || bind_policy.bind_before_connect {
-            bind_socket(sock, requested_bind)?;
-        }
-        apply_post_bind_policy(sock, socket_post_bind_policy(created.path))?;
-        Ok(())
-    };
-    let configured = if should_connect {
-        realizing.configure_connected(final_peer, configure)?
-    } else {
-        realizing.configure(|sock| {
-            configure(sock)?;
-            let actual_local = inspect_inet_local_addr(sock, "upstream setup")?;
-            Ok(RealizationRequirements::unconnected(actual_local))
-        })?
-    };
-    let verified = configured.verify(policy)?;
-    let managed = verified.into_managed().map_err(io::Error::other)?;
-    if let Some((socket_slot, generation, unpublished_replacement)) = authority_identity {
-        managed
-            .bind_authority_identity(
-                SocketRole::Upstream,
-                socket_slot,
-                generation,
-                unpublished_replacement,
-            )
-            .map_err(io::Error::other)?;
-    }
-    let actual_local_sa = managed
-        .local_addr()?
-        .as_socket()
-        .ok_or_else(|| io::Error::other("No socket resolved from getsockname"))?;
-
-    if !should_connect && actual_local_sa.ip().is_unspecified() {
-        return Err(io::Error::other(
-            "unconnected upstream socket must have a concrete local IP address for packet admission filtering",
-        ));
-    }
-
-    let identity = resolve_upstream_endpoint_identity(
-        dest.to_socket_addr(),
-        planned_local_id,
-        planned_remote_id,
-        actual_local_sa,
+    let (socket_slot, generation, unpublished_replacement) = authority_identity;
+    let construction_authority_identity =
+        SocketAuthorityIdentity::for_role(SocketRole::Upstream, socket_slot, generation);
+    let socket = realizing.prepare_upstream_before_bind(
+        construction_authority_identity,
+        requested_bind,
+        final_dest.to_socket_addr(),
+        bind_policy,
+        worker_socket_policy,
         policy,
-    );
-    Ok(RealizedUpstreamSocket {
-        socket: managed,
-        local_filter: identity.local.logical_filter,
-        remote_filter: identity.remote_filter,
-        local_kernel_addr: identity.local.kernel_addr,
+    )?;
+    let mut prepared = PreparedUpstreamSocketV1 {
+        socket,
         socket_type: sock_type,
         policy,
-    })
+        requested_destination: dest.to_socket_addr(),
+        planned_local_id,
+        planned_remote_id,
+    };
+    prepared.socket = prepared
+        .socket
+        .bind_authority_identity(socket_slot, generation, unpublished_replacement)
+        .map_err(io::Error::other)?
+        .into_prepared();
+    Ok(prepared)
 }
 
-#[inline]
-pub(crate) fn resolve_first(addr: &str) -> io::Result<SocketAddr> {
-    // Fast path: direct SocketAddr parse (no DNS, no allocations).
-    if let Ok(sa) = addr.parse::<SocketAddr>() {
-        return Ok(sa);
+impl PreparedUpstreamSocketV1 {
+    pub(crate) fn retire_unpublished(self) -> io::Result<()> {
+        self.socket.retire_unpublished().map_err(io::Error::other)
     }
 
-    // Fallback: resolve host:port or [IPv6]:port via DNS.
-    let mut iter = addr.to_socket_addrs()?;
-    iter.next()
-        .ok_or_else(|| io::Error::other("No address resolved"))
-}
+    pub(crate) fn configure_worker_publication(
+        self,
+        socket_slot: u32,
+        generation: u64,
+        worker_count: RuntimeWorkspaceCapacityV1,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            socket: self
+                .socket
+                .configure_worker_publication(socket_slot, generation, worker_count)
+                .map_err(io::Error::other)?
+                .into_prepared(),
+            ..self
+        })
+    }
 
-#[inline]
-pub(crate) const fn family_changed(a: SocketAddr, b: SocketAddr) -> bool {
-    !matches!(
-        (a, b),
-        (SocketAddr::V4(_), SocketAddr::V4(_)) | (SocketAddr::V6(_), SocketAddr::V6(_))
-    )
+    pub(crate) fn realize(self) -> io::Result<RealizedUpstreamSocket> {
+        let Self {
+            socket,
+            socket_type,
+            policy,
+            requested_destination,
+            planned_local_id,
+            planned_remote_id,
+        } = self;
+        let should_connect = policy.reuse.starts_connected();
+        let (managed, actual_local_sa) =
+            socket.bind_connect_and_verify().map_err(io::Error::other)?;
+
+        if !should_connect && actual_local_sa.ip().is_unspecified() {
+            managed.terminal_release();
+            return Err(io::Error::other(
+                "unconnected upstream socket must have a concrete local IP address for packet admission filtering",
+            ));
+        }
+
+        let identity = resolve_upstream_endpoint_identity(
+            requested_destination,
+            planned_local_id,
+            planned_remote_id,
+            actual_local_sa,
+            policy,
+        );
+        Ok(RealizedUpstreamSocket {
+            socket: managed,
+            local_filter: identity.local.logical_filter,
+            remote_filter: identity.remote_filter,
+            local_kernel_addr: identity.local.kernel_addr,
+            socket_type,
+            policy,
+        })
+    }
 }
 
 #[cfg(all(test, not(miri)))]

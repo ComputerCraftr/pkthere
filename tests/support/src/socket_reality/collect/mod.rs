@@ -19,10 +19,6 @@ pub use dispatch::{
 #[cfg(test)]
 pub(crate) use direct::{collect_udp_connected_filter, collect_udp_datagram};
 #[cfg(test)]
-mod dispatch_tests;
-#[cfg(test)]
 mod forwarder_tests;
 #[cfg(test)]
 mod icmp_dgram_tests;
-#[cfg(test)]
-mod receive_buffer_tests;

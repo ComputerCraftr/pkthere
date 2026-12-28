@@ -1,8 +1,12 @@
+#[path = "../flow_state.rs"]
+pub(crate) mod flow_state;
 pub(crate) mod framing_shim;
-pub(crate) mod icmp_sequence;
+pub(crate) use flow_state::icmp_sequence;
 pub(crate) mod icmp_support;
 pub(crate) mod managed_socket;
 pub(crate) mod packet_headers;
+#[path = "../packet_io/mod.rs"]
+pub(crate) mod packet_transaction;
 pub(crate) mod params;
 pub(crate) mod payload;
 pub(crate) mod session;

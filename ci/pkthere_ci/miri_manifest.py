@@ -3,6 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
+
+from ci.pkthere_ci.candidate_plan import candidate_plan_path, catalog_rows
+
+
+def exact_miri_batch_tests(expected: tuple[str, ...]) -> tuple[str, ...]:
+    if not expected:
+        raise RuntimeError("Miri batch selected zero manifest tests")
+    if len(set(expected)) != len(expected):
+        raise RuntimeError("Miri batch selected a test more than once")
+    return tuple(sorted(expected))
 
 
 @dataclass(frozen=True)
@@ -17,20 +28,6 @@ class MiriBoundarySelection:
         if self.target_name is None:
             return (self.target_flag,)
         return (self.target_flag, self.target_name)
-
-    def miri_listing_arguments(self, toolchain: str) -> tuple[str, ...]:
-        return (
-            "cargo",
-            f"+{toolchain}",
-            "miri",
-            "test",
-            "--locked",
-            "-p",
-            self.package,
-            *self.target_arguments(),
-            "--",
-            "--list",
-        )
 
     def miri_arguments(self, toolchain: str) -> tuple[str, ...]:
         return (
@@ -48,48 +45,63 @@ class MiriBoundarySelection:
             "--nocapture",
         )
 
+    def miri_batch_arguments(
+        self, toolchain: str, selected_tests: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        return (
+            "cargo",
+            f"+{toolchain}",
+            "miri",
+            "test",
+            "--locked",
+            "-p",
+            self.package,
+            *self.target_arguments(),
+            "--",
+            "--exact",
+            "--nocapture",
+            *selected_tests,
+        )
 
-MIRI_BOUNDARY_TESTS = (
-    MiriBoundarySelection(
-        "Receive sequence wrap boundary",
-        "pkthere",
-        "--bin",
-        "pkthere",
-        "net::icmp_sequence::tests::receive_sequence_space_never_wraps_within_one_session",
-    ),
-    MiriBoundarySelection(
-        "Sequence generation exhaustion boundary",
-        "pkthere",
-        "--bin",
-        "pkthere",
-        "net::icmp_sequence::tests::client_lock_sequence_reset_preflights_both_directions_before_mutation",
-    ),
-    MiriBoundarySelection(
-        "Handshake receive-time deadline boundary",
-        "pkthere",
-        "--bin",
-        "pkthere",
-        "flow_state::tests::handshake_closure::initial_ack_uses_packet_observation_time_and_preserves_expired_state",
-    ),
-    MiriBoundarySelection(
-        "Reserve ACK receive-time deadline boundary",
-        "pkthere",
-        "--bin",
-        "pkthere",
-        "flow_state::session_pool_tests::reserve_ack_deadline_uses_observation_time_without_removing_candidate",
-    ),
-    MiriBoundarySelection(
-        "Directional session allocator wrap boundary",
-        "pkthere",
-        "--bin",
-        "pkthere",
-        "net::framing_shim::tests::directional_session_allocation_fails_before_response_identity_wraps",
-    ),
-    MiriBoundarySelection(
-        "Production IPv6 extension parser boundaries",
-        "pkthere-wire",
-        "--lib",
-        None,
-        "packet_headers::kernels::kernels_tests::production_ipv6_parser_rejects_extension_chains_fragments_and_truncations",
-    ),
-)
+
+def miri_boundary_tests() -> tuple[MiriBoundarySelection, ...]:
+    registry = candidate_plan_path()
+    selections: list[MiriBoundarySelection] = []
+    for value in catalog_rows(registry, "miri_evidence"):
+        expected = {
+            "label",
+            "package",
+            "target_flag",
+            "target_name",
+            "test_name",
+        }
+        if set(value) != expected or any(
+            not isinstance(value[field], str) or not value[field] for field in expected
+        ):
+            raise RuntimeError(f"{registry}: malformed Miri record")
+        row = cast(dict[str, str], dict(value))
+        label = row["label"]
+        package = row["package"]
+        target_flag = row["target_flag"]
+        target_name = row["target_name"]
+        test_name = row["test_name"]
+        if target_flag not in {"--bin", "--lib", "--test"}:
+            raise RuntimeError(f"{registry}: unsupported target flag {target_flag}")
+        selections.append(
+            MiriBoundarySelection(
+                label,
+                package,
+                target_flag,
+                None if target_name == "-" else target_name,
+                test_name,
+            )
+        )
+    if not selections:
+        raise RuntimeError("generated Miri registry is empty")
+    identities = [
+        (selection.package, selection.target_flag, selection.target_name, selection.test_name)
+        for selection in selections
+    ]
+    if len(set(identities)) != len(identities):
+        raise RuntimeError("generated Miri test identities are not unique")
+    return tuple(selections)

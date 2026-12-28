@@ -1,8 +1,9 @@
 use super::{IcmpMalformedReason, ParsedTransport, select_packet_parser};
 use crate::cli::{SupportedProtocol, TimeoutAction};
-use pkthere_socket_policy::{
-    IcmpPolicyIntent, ProtocolPolicyIntent, ResolvedSocketPolicy, SocketRole,
-    current_icmp_platform_capabilities, resolve_socket_policy_with_protocol_intent,
+use pkthere_socket_policy::v1::{
+    IcmpPolicyIntent, IcmpSocketRealityKeyV1, ProtocolPolicyIntent, ResolvedSocketPolicy,
+    SocketCreationPath, SocketPlatform, SocketRole, icmp_socket_reality_record_v1,
+    resolve_socket_policy_with_protocol_intent,
 };
 use pkthere_wire::packet_headers::{Ipv4PacketLengthEncoding, ReceiveHeaderMode};
 use socket2::{Domain, Type};
@@ -48,16 +49,32 @@ fn parser_name(proto: SupportedProtocol, socket_type: Type, family: Domain) -> &
         .name()
 }
 
+fn ipv4_packet_parser_name(length: Ipv4PacketLengthEncoding) -> &'static str {
+    match length {
+        Ipv4PacketLengthEncoding::NetworkTotal => "ipv4-icmp-packet",
+        Ipv4PacketLengthEncoding::DarwinHostPayload => "ipv4-icmp-packet-darwin",
+    }
+}
+
 #[test]
 fn parser_selector_covers_production_socket_layouts() {
     assert_eq!(
         parser_name(SupportedProtocol::UDP, Type::DGRAM, Domain::IPV4),
         "udp-datagram-payload"
     );
+    let dgram_v4_record = icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+        platform: SocketPlatform::current(),
+        family: Domain::IPV4,
+        socket_type: Type::DGRAM,
+        creation_path: SocketCreationPath::Datagram,
+    })
+    .expect("current target has exact ICMP-DGRAM header evidence");
     assert_eq!(
         parser_name(SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV4),
-        match current_icmp_platform_capabilities().icmp_v4_dgram_receive_header {
-            ReceiveHeaderMode::IpHeaderIncluded => "ipv4-icmp-packet",
+        match dgram_v4_record.icmp_v4_dgram_receive_header {
+            ReceiveHeaderMode::IpHeaderIncluded => {
+                ipv4_packet_parser_name(dgram_v4_record.ipv4_receive_length)
+            }
             ReceiveHeaderMode::TransportHeaderOnly => "icmpv4-transport",
             ReceiveHeaderMode::PayloadOnly => {
                 panic!("ICMP DGRAM policy cannot select payload-only parsing")
@@ -68,9 +85,16 @@ fn parser_selector_covers_production_socket_layouts() {
         parser_name(SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV6),
         "icmpv6-transport"
     );
+    let raw_v4_record = icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+        platform: SocketPlatform::current(),
+        family: Domain::IPV4,
+        socket_type: Type::RAW,
+        creation_path: SocketCreationPath::RawIcmp,
+    })
+    .expect("current target has exact RAW IPv4 length evidence");
     assert_eq!(
         parser_name(SupportedProtocol::ICMP, Type::RAW, Domain::IPV4),
-        "ipv4-icmp-packet"
+        ipv4_packet_parser_name(raw_v4_record.ipv4_receive_length)
     );
     assert_eq!(
         parser_name(SupportedProtocol::ICMP, Type::RAW, Domain::IPV6),

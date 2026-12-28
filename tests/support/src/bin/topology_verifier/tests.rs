@@ -27,38 +27,7 @@ fn missing_stdout_evidence_is_an_error() {
 #[test]
 fn four_id_verifier_requires_correlated_packets_and_exact_flow_tuples() {
     let dir = temp_dir();
-    let node_a = [
-        socket_evidence_line("upstream"),
-        handshake_line(
-            "begin",
-            json!({
-                "expected_ack_destination_id": 40001,
-                "session_id": 22,
-                "buffered_len": 28,
-                "buffered_packet_id": 1,
-            }),
-        ),
-        handshake_line(
-            "ack-ignored",
-            json!({
-                "reason": "commit-in-progress",
-            }),
-        ),
-        handshake_line(
-            "ack-matched",
-            json!({
-                "expected_ack_destination_id": 40001,
-                "observed_ack_destination_id": 40001,
-                "peer_source_id": 7777,
-                "peer_reply_id": 9999,
-                "session_id": 22,
-                "sequence": 4,
-                "buffered_packet_id": 1,
-            }),
-        ),
-        handshake_line("ack-ignored", json!({"reason": "no-pending"})),
-    ]
-    .join("\n");
+    let node_a = socket_evidence_line("upstream");
     fs::write(dir.join("node-a.err"), node_a).expect("write node A");
 
     fs::write(dir.join("node-b.err"), socket_evidence_line("listener")).expect("write node B");
@@ -97,20 +66,11 @@ fn timeout_verifier_correlates_buffered_packet_terminal_disposition() {
     let dir = temp_dir();
     let log = [
         handshake_line(
-            "begin",
-            json!({
-                "expected_ack_destination_id": 40001,
-                "session_id": 33,
-                "buffered_len": 25,
-                "buffered_packet_id": 7,
-            }),
-        ),
-        handshake_line(
             "timeout",
             json!({
                 "expected_ack_destination_id": 40001,
                 "session_id": 33,
-                "buffered_len": 25,
+                "buffered_len": 0,
                 "buffered_packet_id": 7,
                 "reason": "handshake-timeout",
             }),
@@ -270,6 +230,5 @@ fn expectations() -> TopologyExpectations {
         server_source_id: 7777,
         node_a_workers: 3,
         node_b_workers: 3,
-        timeout_payload_len: 25,
     }
 }

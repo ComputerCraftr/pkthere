@@ -1,304 +1,475 @@
 use super::{
-    IcmpPayloadMeta, IcmpSequenceCache, MAX_TRACKED_RECEIVE_SESSIONS, REPLAY_WINDOW_BITS,
-    REPLAY_WINDOW_WORDS, ReceiveReplayWindow, ReceiveSequenceState, SequenceAdmissionError,
-    SequenceRangeRejection, SequenceRejectionCounters, SessionAdmissionSnapshot, SessionId,
-    SharedIcmpSequenceState, admission_error, validate_range,
+    IcmpPayloadMeta, RECEIVE_REPLAY_ACTIVE, RECEIVE_REPLAY_DRAINING, SequenceAdmissionError,
+    SequenceRangeRejection, SessionAdmissionSnapshot, SessionId, WorkerIcmpSequenceCapabilityV1,
+    WorkerIcmpSequenceSharedV1, replay_core, validate_range,
 };
+#[cfg(not(test))]
+use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
+use crate::authority::sequence_emergency_failure_code;
+use crate::flow_state::ClientFlowTransactionV1;
+use crate::flow_state::RelayReplyRestorationAuthorityV1;
+use crate::flow_state::RelayReplyStorageAuthorityV1;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
 use std::io;
 use std::sync::atomic::Ordering;
 
-pub(crate) fn remember_request_seq(
-    shared: &SharedIcmpSequenceState,
-    cache: &mut IcmpSequenceCache,
+#[derive(Debug)]
+#[must_use = "admitted request-sequence evidence must be consumed by its reply or discarded"]
+#[doc = "pkthere-semantic-classification|lifecycle-finality-owner"]
+pub(crate) struct AdmittedReplySequenceV1 {
+    flow_owner: u64,
+    receive_generation: u64,
+    replay_index: usize,
+    session_id: SessionId,
+    sequence: u16,
+}
+
+pub(super) trait ReplySequenceBindingStateV1 {
+    fn flow_owner(&self) -> u64;
+    fn receive_generation(&self) -> u64;
+    fn replay_session(&self, index: usize) -> Option<SessionId>;
+    fn replay_index(&self, session: SessionId) -> Option<usize>;
+}
+
+pub(crate) fn bind_admitted_reply_sequence(
+    capability: &WorkerIcmpSequenceCapabilityV1,
     icmp: &IcmpPayloadMeta,
-) {
-    shared
-        .reply_icmp_seq
-        .store(u32::from(icmp.seq()), Ordering::Release);
-    cache.reply_icmp_seq = icmp.seq();
-    cache.generation = shared.generation.load(Ordering::Acquire);
+) -> Result<AdmittedReplySequenceV1, SequenceAdmissionError> {
+    AdmittedReplySequenceV1::bind(&**capability.rx, icmp.session_id(), icmp.seq())
+}
+
+impl AdmittedReplySequenceV1 {
+    pub(super) fn bind<State: ReplySequenceBindingStateV1>(
+        state: &State,
+        session_id: SessionId,
+        sequence: u16,
+    ) -> Result<Self, SequenceAdmissionError> {
+        let receive_generation = state.receive_generation();
+        let replay_index = state
+            .replay_index(session_id)
+            .ok_or(SequenceAdmissionError::WrongSession)?;
+        if state.receive_generation() != receive_generation
+            || state.replay_session(replay_index) != Some(session_id)
+        {
+            return Err(SequenceAdmissionError::WrongSession);
+        }
+        Ok(Self {
+            flow_owner: state.flow_owner(),
+            receive_generation,
+            replay_index,
+            session_id,
+            sequence,
+        })
+    }
+
+    pub(super) fn consume_for_reply(
+        self,
+        capability: &WorkerIcmpSequenceCapabilityV1,
+    ) -> Result<(SessionId, u16), SequenceAdmissionError> {
+        if capability.tx.flow_owner.get() != self.flow_owner {
+            return Err(SequenceAdmissionError::WrongSession);
+        }
+        self.consume(&**capability.rx)
+    }
+
+    pub(super) fn consume<State: ReplySequenceBindingStateV1>(
+        self,
+        state: &State,
+    ) -> Result<(SessionId, u16), SequenceAdmissionError> {
+        if state.flow_owner() != self.flow_owner
+            || state.receive_generation() != self.receive_generation
+            || state.replay_session(self.replay_index) != Some(self.session_id)
+        {
+            return Err(SequenceAdmissionError::WrongSession);
+        }
+        Ok((self.session_id, self.sequence))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn admitted_reply_sequence_for_relay_test(marker: u64) -> AdmittedReplySequenceV1 {
+    AdmittedReplySequenceV1 {
+        flow_owner: marker.saturating_add(1),
+        receive_generation: marker,
+        replay_index: marker as usize,
+        session_id: SessionId::new(marker.saturating_add(1)).expect("relay fixture session"),
+        sequence: marker as u16,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn relay_marker_for_test(origin: AdmittedReplySequenceV1) -> u64 {
+    origin.receive_generation
+}
+
+impl AdmittedReplySequenceV1 {
+    pub(crate) fn into_relay_words(self, authority: RelayReplyStorageAuthorityV1) -> [u64; 5] {
+        let _authority_size = std::mem::size_of_val(&authority);
+        [
+            self.flow_owner,
+            self.receive_generation,
+            self.replay_index as u64,
+            self.session_id.get(),
+            u64::from(self.sequence),
+        ]
+    }
+
+    pub(crate) fn from_relay_words(
+        words: [u64; 5],
+        authority: RelayReplyRestorationAuthorityV1,
+    ) -> Option<Self> {
+        let _authority_size = std::mem::size_of_val(&authority);
+        Some(Self {
+            flow_owner: std::num::NonZeroU64::new(words[0])?.get(),
+            receive_generation: words[1],
+            replay_index: usize::try_from(words[2]).ok()?,
+            session_id: SessionId::new(words[3])?,
+            sequence: u16::try_from(words[4]).ok()?,
+        })
+    }
 }
 
 pub(crate) fn admit_inbound_sequence(
-    debug_packets: bool,
-    shared: &SharedIcmpSequenceState,
+    capability: &WorkerIcmpSequenceCapabilityV1,
     icmp: &IcmpPayloadMeta,
     catchup_window: Option<usize>,
-) -> io::Result<()> {
-    let transmit = catchup_window.map(|_| {
-        crate::runtime_support::lock_authority_or_shutdown(
-            &shared.transmit,
-            "ICMP transmit sequence",
-        )
-    });
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.receive,
-        "ICMP receive sequence",
-    );
-    match state.receive_session_id {
-        None => {
-            if let Some(index) = state
-                .draining_receive_sessions
-                .iter()
-                .position(|session| session.session_id == icmp.session_id())
-            {
-                return admit_tracked_receive_sequence(
-                    &mut state,
-                    index,
-                    debug_packets,
-                    icmp.seq(),
-                );
-            }
-            return Err(admission_error(SequenceAdmissionError::InactiveSession));
-        }
-        Some(active) if active != icmp.session_id() => {
-            if let Some(index) = state
-                .draining_receive_sessions
-                .iter()
-                .position(|session| session.session_id == icmp.session_id())
-            {
-                return admit_tracked_receive_sequence(
-                    &mut state,
-                    index,
-                    debug_packets,
-                    icmp.seq(),
-                );
-            }
-            return Err(admission_error(SequenceAdmissionError::WrongSession));
-        }
-        Some(_) => {}
-    }
+) -> Result<(), SequenceAdmissionError> {
+    let Some(replay) = capability
+        .rx
+        .receive_windows
+        .iter()
+        .find(|window| window.session_id() == Some(icmp.session_id()))
+    else {
+        let reason = if capability.rx.active_session.load(Ordering::Acquire) == 0 {
+            SequenceAdmissionError::InactiveSession
+        } else {
+            SequenceAdmissionError::WrongSession
+        };
+        return Err(reason);
+    };
 
     if let Some(catchup_window) = catchup_window
-        && let Some(transmit) = transmit.as_ref()
-        && let Err(reason) = validate_range(transmit, icmp.session_id(), icmp.seq(), catchup_window)
+        && let Err(reason) =
+            validate_range(capability, icmp.session_id(), icmp.seq(), catchup_window)
     {
         let reason = match reason {
             SequenceRangeRejection::Future => {
-                state.rejection_counters.future = state.rejection_counters.future.saturating_add(1);
+                capability.count_replay_future();
                 SequenceAdmissionError::FutureSync
             }
             SequenceRangeRejection::Stale => {
-                state.rejection_counters.stale = state.rejection_counters.stale.saturating_add(1);
+                capability.count_replay_stale();
                 SequenceAdmissionError::StaleSync
             }
         };
-        return Err(admission_error(reason));
+        return Err(reason);
     }
 
-    let mut replay_highest = state.replay_highest.take();
-    let mut replay_bitmap = std::mem::replace(&mut state.replay_bitmap, [0; REPLAY_WINDOW_WORDS]);
-    let result = admit_replay_sequence_window(
-        debug_packets,
-        &mut replay_highest,
-        &mut replay_bitmap,
-        &mut state.rejection_counters,
-        icmp.seq(),
-    );
-    state.replay_highest = replay_highest;
-    state.replay_bitmap = replay_bitmap;
-    result
+    match replay.admit(icmp.session_id(), icmp.seq()) {
+        replay_core::ReplayAdmissionV1::Admitted => Ok(()),
+        replay_core::ReplayAdmissionV1::Duplicate => {
+            capability.count_replay_duplicate();
+            Err(SequenceAdmissionError::Duplicate)
+        }
+        replay_core::ReplayAdmissionV1::WrongSession => Err(SequenceAdmissionError::WrongSession),
+        replay_core::ReplayAdmissionV1::OutOfRange => {
+            capability.count_replay_stale();
+            Err(SequenceAdmissionError::StaleReplay)
+        }
+    }
 }
 
-fn admit_tracked_receive_sequence(
-    state: &mut ReceiveSequenceState,
-    index: usize,
-    debug_packets: bool,
-    sequence: u16,
-) -> io::Result<()> {
-    let Some(mut session) = state.draining_receive_sessions.remove(index) else {
-        return Err(io::Error::other(
-            "ICMP receive replay index changed while holding its sequence lock",
-        ));
-    };
-    let result = admit_replay_sequence_window(
-        debug_packets,
-        &mut session.replay_highest,
-        &mut session.replay_bitmap,
-        &mut state.rejection_counters,
-        sequence,
-    );
-    state.draining_receive_sessions.insert(index, session);
-    result
-}
-
-pub(crate) fn register_receive_candidate(
-    shared: &SharedIcmpSequenceState,
-    session_id: SessionId,
-) -> io::Result<bool> {
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.receive,
-        "ICMP receive sequence",
-    );
-    if state.receive_session_id == Some(session_id)
-        || state
-            .draining_receive_sessions
-            .iter()
-            .any(|session| session.session_id == session_id)
+/// A response must name an actual successful request, not merely a sequence
+/// below the allocation high-water mark. Pending backend finality must not
+/// consume the replay winner: the worker retains the complete packet owner.
+pub(crate) fn admit_reply_sequence(
+    capability: &WorkerIcmpSequenceCapabilityV1,
+    icmp: &IcmpPayloadMeta,
+    catchup_window: Option<usize>,
+) -> Result<(), SequenceAdmissionError> {
+    if !capability
+        .rx
+        .receive_windows
+        .iter()
+        .any(|window| window.session_id() == Some(icmp.session_id()))
     {
-        return Ok(false);
+        return Err(
+            if capability.rx.active_session.load(Ordering::Acquire) == 0 {
+                SequenceAdmissionError::InactiveSession
+            } else {
+                SequenceAdmissionError::WrongSession
+            },
+        );
     }
-    if state.draining_receive_sessions.len() >= MAX_TRACKED_RECEIVE_SESSIONS - 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "ICMP receive session candidate capacity exhausted",
-        ));
+    if let Some(window) = catchup_window {
+        validate_range(capability, icmp.session_id(), icmp.seq(), window).map_err(|reason| {
+            match reason {
+                SequenceRangeRejection::Future => {
+                    capability.count_replay_future();
+                    SequenceAdmissionError::FutureSync
+                }
+                SequenceRangeRejection::Stale => {
+                    capability.count_replay_stale();
+                    SequenceAdmissionError::StaleSync
+                }
+            }
+        })?;
     }
-    state
-        .draining_receive_sessions
-        .push_back(ReceiveReplayWindow {
-            session_id,
-            replay_highest: None,
-            replay_bitmap: [0; REPLAY_WINDOW_WORDS],
-        });
-    Ok(true)
+    super::sequence_error::validate_request_submission(capability, icmp.session_id(), icmp.seq())?;
+    admit_inbound_sequence(capability, icmp, catchup_window)
 }
 
-pub(crate) fn unregister_receive_candidate(
-    shared: &SharedIcmpSequenceState,
+pub(crate) fn unregister_receive_candidate_under(
+    transition: &ClientFlowTransactionV1<'_>,
+    shared: &WorkerIcmpSequenceSharedV1,
     session_id: SessionId,
 ) -> bool {
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.receive,
-        "ICMP receive sequence",
-    );
-    if state.receive_session_id == Some(session_id) {
+    if transition.assert_current().is_err() {
+        fatal_invariant_or_shutdown_static(
+            "receive replay cancellation lost its drained flow transaction",
+        );
+    }
+    if shared.rx.active_session.load(Ordering::Acquire) == session_id.get() {
         return false;
     }
-    let Some(index) = state
-        .draining_receive_sessions
+    let Some(window) = shared
+        .rx
+        .receive_windows
         .iter()
-        .position(|session| session.session_id == session_id)
+        .find(|window| window.session_id() == Some(session_id))
     else {
         return false;
     };
-    state.draining_receive_sessions.remove(index).is_some()
+    let Ok(drain) =
+        replay_core::ReplayDrainPermitV1::from_flow_transaction(transition, &window.replay)
+    else {
+        return false;
+    };
+    let vacant = drain
+        .bind_retirement(session_id)
+        .execute()
+        .unwrap_or_else(|()| {
+            fatal_invariant_or_shutdown_static(
+                "receive replay candidate retirement lost physical ownership",
+            )
+        });
+    window.publish_role(super::RECEIVE_REPLAY_VACANT);
+    vacant.terminalize();
+    true
+}
+
+/// Armed ownership of one receive replay candidate. Normal rejection consumes
+/// `rollback`; armed Drop retains the entry and emits fixed fatal evidence.
+#[must_use = "receive-candidate registration must commit or unregister exactly once"]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+pub(crate) struct ReceiveCandidateRegistrationV1<'transaction, 'flow, 'state> {
+    _transaction: std::marker::PhantomData<&'transaction ClientFlowTransactionV1<'flow>>,
+    shared: &'state WorkerIcmpSequenceSharedV1,
+    rollback: std::mem::ManuallyDrop<Option<replay_core::ReplayBoundPermitV1<'state>>>,
+    committed: bool,
+}
+
+impl ReceiveCandidateRegistrationV1<'_, '_, '_> {
+    pub(crate) fn commit(mut self) {
+        // `None` is sealed evidence that this exact transaction observed an
+        // already-registered candidate.  Committing that observation must not
+        // demand, fabricate, or release the permit owned by the first
+        // registration.
+        if let Some(bound) = self.rollback.take() {
+            bound.terminalize();
+        }
+        self.committed = true;
+    }
+
+    pub(crate) fn rollback(mut self) {
+        if let Some(bound) = self.rollback.take() {
+            if self.shared.rx.active_session.load(Ordering::Acquire) == bound.session() {
+                fatal_invariant_or_shutdown_static(
+                    "receive replay registration could not roll back its exact candidate",
+                );
+            }
+            let Some(window) = self.shared.rx.receive_windows.iter().find(|window| {
+                window
+                    .session_id()
+                    .is_some_and(|session| session.get() == bound.session())
+            }) else {
+                fatal_invariant_or_shutdown_static(
+                    "receive replay registration lost its exact candidate",
+                )
+            };
+            let vacant = bound.bind_retirement().execute().unwrap_or_else(|()| {
+                fatal_invariant_or_shutdown_static(
+                    "receive replay registration could not retire its exact candidate",
+                )
+            });
+            window.publish_role(super::RECEIVE_REPLAY_VACANT);
+            vacant.terminalize();
+        }
+        self.committed = true;
+    }
+}
+
+impl Drop for ReceiveCandidateRegistrationV1<'_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-net-icmp-sequence-admission-receivecandidateregistration-drop|drop"]
+    fn drop(&mut self) {
+        if !self.committed {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(sequence_emergency_failure_code(7));
+        }
+    }
+}
+
+pub(crate) fn prepare_receive_candidate_registration<'transaction, 'flow, 'state>(
+    transition: &'transaction ClientFlowTransactionV1<'flow>,
+    shared: &'state WorkerIcmpSequenceSharedV1,
+    session_id: SessionId,
+) -> io::Result<ReceiveCandidateRegistrationV1<'transaction, 'flow, 'state>> {
+    transition
+        .assert_current()
+        .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+    let rollback = if shared
+        .rx
+        .receive_windows
+        .iter()
+        .any(|window| window.session_id() == Some(session_id))
+    {
+        None
+    } else {
+        let window = shared
+            .rx
+            .receive_windows
+            .iter()
+            .find(|window| window.role() == super::RECEIVE_REPLAY_VACANT)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        let drain =
+            replay_core::ReplayDrainPermitV1::from_flow_transaction(transition, &window.replay)
+                .map_err(|()| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        let bound = drain
+            .bind_identity(session_id)
+            .execute()
+            .map_err(|()| io::Error::from(io::ErrorKind::AlreadyExists))?;
+        window.publish_role(super::RECEIVE_REPLAY_CANDIDATE);
+        Some(bound)
+    };
+    Ok(ReceiveCandidateRegistrationV1 {
+        _transaction: std::marker::PhantomData,
+        shared,
+        rollback: std::mem::ManuallyDrop::new(rollback),
+        committed: false,
+    })
 }
 
 pub(crate) fn retain_admitted_receive_sessions(
-    shared: &SharedIcmpSequenceState,
+    transition: &ClientFlowTransactionV1<'_>,
+    shared: &WorkerIcmpSequenceSharedV1,
     admission: SessionAdmissionSnapshot,
 ) {
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.receive,
-        "ICMP receive sequence",
-    );
-    state
-        .draining_receive_sessions
-        .retain(|session| admission.contains(session.session_id));
+    retain_admitted_receive_sessions_inner(transition, &shared.rx, admission);
+}
+
+pub(super) fn retain_admitted_receive_sessions_on_capability(
+    transition: &ClientFlowTransactionV1<'_>,
+    capability: &WorkerIcmpSequenceCapabilityV1,
+    admission: SessionAdmissionSnapshot,
+) {
+    retain_admitted_receive_sessions_inner(transition, capability.rx(), admission);
+}
+
+fn retain_admitted_receive_sessions_inner(
+    transition: &ClientFlowTransactionV1<'_>,
+    receive: &super::IcmpSequenceRxArenaV1,
+    admission: SessionAdmissionSnapshot,
+) {
+    if transition.assert_current().is_err() {
+        fatal_invariant_or_shutdown_static(
+            "receive replay retirement lost its drained flow transaction",
+        );
+    }
+    for window in &receive.receive_windows {
+        if window.role() == RECEIVE_REPLAY_ACTIVE {
+            continue;
+        }
+        let Some(session_id) = window.session_id() else {
+            continue;
+        };
+        if admission.contains(session_id) {
+            continue;
+        } else {
+            window
+                .retire_drained(transition, session_id)
+                .unwrap_or_else(|()| {
+                    fatal_invariant_or_shutdown_static(
+                        "receive replay draining retirement lost physical ownership",
+                    )
+                });
+        }
+    }
 }
 
 pub(crate) fn activate_receive_session(
-    shared: &SharedIcmpSequenceState,
-    cache: &mut IcmpSequenceCache,
+    transition: &ClientFlowTransactionV1<'_>,
+    shared: &WorkerIcmpSequenceSharedV1,
     session_id: SessionId,
 ) {
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.receive,
-        "ICMP receive sequence",
-    );
-    if state.receive_session_id != Some(session_id) {
-        if let Some(previous) = state.receive_session_id {
-            if state.draining_receive_sessions.len() == MAX_TRACKED_RECEIVE_SESSIONS - 1 {
-                state.draining_receive_sessions.pop_front();
-            }
-            let replay_highest = state.replay_highest.take();
-            let replay_bitmap =
-                std::mem::replace(&mut state.replay_bitmap, [0; REPLAY_WINDOW_WORDS]);
-            state
-                .draining_receive_sessions
-                .push_back(ReceiveReplayWindow {
-                    session_id: previous,
-                    replay_highest,
-                    replay_bitmap,
-                });
-        }
-        if let Some(index) = state
-            .draining_receive_sessions
-            .iter()
-            .position(|session| session.session_id == session_id)
+    activate_receive_session_inner(transition, &shared.rx, session_id);
+}
+
+pub(super) fn activate_receive_session_on_capability(
+    transition: &ClientFlowTransactionV1<'_>,
+    capability: &WorkerIcmpSequenceCapabilityV1,
+    session_id: SessionId,
+) {
+    activate_receive_session_inner(transition, capability.rx(), session_id);
+}
+
+fn activate_receive_session_inner(
+    transition: &ClientFlowTransactionV1<'_>,
+    receive: &super::IcmpSequenceRxArenaV1,
+    session_id: SessionId,
+) {
+    let current_session = SessionId::new(receive.active_session.load(Ordering::Acquire));
+    if current_session != Some(session_id) {
+        if let Some(current) = current_session
+            && let Some(window) = receive
+                .receive_windows
+                .iter()
+                .find(|window| window.session_id() == Some(current))
         {
-            if let Some(restored) = state.draining_receive_sessions.remove(index) {
-                state.replay_highest = restored.replay_highest;
-                state.replay_bitmap = restored.replay_bitmap;
-            } else {
-                state.replay_highest = None;
-                state.replay_bitmap.fill(0);
-            }
-        } else {
-            state.replay_highest = None;
-            state.replay_bitmap.fill(0);
+            window.publish_role(RECEIVE_REPLAY_DRAINING);
         }
-        state.receive_session_id = Some(session_id);
-    }
-    cache.generation = state.generation;
-    cache.reply_icmp_seq = shared.reply_icmp_seq.load(Ordering::Acquire) as u16;
-}
-
-pub(super) fn admit_replay_sequence_window(
-    _debug_packets: bool,
-    replay_highest: &mut Option<u64>,
-    replay_bitmap: &mut [u64; REPLAY_WINDOW_WORDS],
-    rejection_counters: &mut SequenceRejectionCounters,
-    sequence: u16,
-) -> io::Result<()> {
-    let candidate = u64::from(sequence);
-
-    let Some(highest) = *replay_highest else {
-        *replay_highest = Some(candidate);
-        replay_bitmap[0] = 1;
-        return Ok(());
-    };
-
-    if candidate > highest {
-        let advance = usize::try_from(candidate - highest).unwrap_or(usize::MAX);
-        shift_replay_bitmap(replay_bitmap, advance);
-        *replay_highest = Some(candidate);
-        replay_bitmap[0] |= 1;
-        return Ok(());
-    }
-
-    let lag = usize::try_from(highest - candidate).unwrap_or(usize::MAX);
-    if lag >= REPLAY_WINDOW_BITS {
-        rejection_counters.stale = rejection_counters.stale.saturating_add(1);
-        return Err(admission_error(SequenceAdmissionError::StaleReplay));
-    }
-
-    let word = lag / u64::BITS as usize;
-    let mask = 1_u64 << (lag % u64::BITS as usize);
-    let Some(replay_word) = replay_bitmap.get_mut(word) else {
-        return Err(admission_error(SequenceAdmissionError::StaleReplay));
-    };
-    if *replay_word & mask != 0 {
-        rejection_counters.duplicate = rejection_counters.duplicate.saturating_add(1);
-        return Err(admission_error(SequenceAdmissionError::Duplicate));
-    }
-    *replay_word |= mask;
-    Ok(())
-}
-
-fn shift_replay_bitmap(bitmap: &mut [u64; REPLAY_WINDOW_WORDS], shift: usize) {
-    if shift >= REPLAY_WINDOW_BITS {
-        bitmap.fill(0);
-        return;
-    }
-    let word_shift = shift / u64::BITS as usize;
-    let bit_shift = shift % u64::BITS as usize;
-    for destination in (0..REPLAY_WINDOW_WORDS).rev() {
-        let shifted = destination
-            .checked_sub(word_shift)
-            .and_then(|source| bitmap.get(source))
-            .map_or(0, |source| *source << bit_shift);
-        let carry = if bit_shift == 0 {
-            0
-        } else {
-            destination
-                .checked_sub(word_shift + 1)
-                .and_then(|source| bitmap.get(source))
-                .map_or(0, |source| *source >> (u64::BITS as usize - bit_shift))
+        let active = receive
+            .receive_windows
+            .iter()
+            .find(|window| window.session_id() == Some(session_id))
+            .or_else(|| {
+                receive
+                    .receive_windows
+                    .iter()
+                    .find(|window| window.role() == super::RECEIVE_REPLAY_VACANT)
+                    .filter(|window| {
+                        let Ok(drain) = replay_core::ReplayDrainPermitV1::from_flow_transaction(
+                            transition,
+                            &window.replay,
+                        ) else {
+                            return false;
+                        };
+                        let Ok(bound) = drain.bind_identity(session_id).execute() else {
+                            return false;
+                        };
+                        bound.terminalize();
+                        window.publish_role(super::RECEIVE_REPLAY_CANDIDATE);
+                        true
+                    })
+            });
+        let Some(active) = active else {
+            fatal_invariant_or_shutdown_static(
+                "ICMP receive session activation exhausted physical replay ownership",
+            )
         };
-        if let Some(destination) = bitmap.get_mut(destination) {
-            *destination = shifted | carry;
-        }
+        active.publish_role(RECEIVE_REPLAY_ACTIVE);
+        receive
+            .active_session
+            .store(session_id.get(), Ordering::Release);
     }
 }

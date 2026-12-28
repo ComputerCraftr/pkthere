@@ -1,10 +1,13 @@
-use super::direct::{RAW_DISJOINT_SOURCE_ID, RAW_PROBE_SESSION_ID, collect_udp_connected_filter};
-use super::direct_icmp::build_disjoint_echo;
-use super::icmp_dgram::ICMP_SEQUENCE;
-use crate::socket_reality::case::{RealityCase, RealityOperation, RealitySocketPath};
+use crate::socket_reality::case::ConnectionScenario::DirectConnected;
+use crate::socket_reality::case::{RealityCase, RealityOperation, SocketCreationPath};
+use crate::socket_reality::collect::direct::{
+    RAW_DISJOINT_SOURCE_ID, RAW_PROBE_SESSION_ID, collect_udp_connected_filter,
+};
+use crate::socket_reality::collect::direct_icmp::build_disjoint_echo;
+use crate::socket_reality::collect::icmp_dgram::ICMP_SEQUENCE;
 use crate::socket_reality::evidence::SocketCall;
-use crate::timing::{DRAIN_WAIT_MS, SOCKET_REALITY_RECEIVE_WAIT};
-use pkthere_socket_policy::SocketRole;
+use crate::timing::{DRAIN_WAIT, SOCKET_REALITY_RECEIVE_WAIT};
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::parse_icmp_v4_transport;
 use socket2::{Domain, Type};
@@ -17,9 +20,9 @@ fn connected_udp_positive_receive_has_its_own_deadline() {
             target_domain: None,
             protocol: SupportedProtocol::UDP,
             socket_type: Type::DGRAM,
-            socket_path: RealitySocketPath::Datagram,
+            socket_path: SocketCreationPath::Datagram,
             policy_role,
-            connection_scenario: crate::socket_reality::case::ConnectionScenario::DirectConnected,
+            connection_scenario: DirectConnected,
             operation: RealityOperation::ConnectedPeerFiltering,
         };
         let evidence = collect_udp_connected_filter(&case)
@@ -39,7 +42,7 @@ fn connected_udp_positive_receive_has_its_own_deadline() {
         assert_eq!(
             timeouts,
             [
-                DRAIN_WAIT_MS.as_millis() as u64,
+                DRAIN_WAIT.as_millis() as u64,
                 SOCKET_REALITY_RECEIVE_WAIT.as_millis() as u64,
             ],
             "{policy_role:?} positive receive inherited its negative-filter timeout"
@@ -55,7 +58,7 @@ fn raw_disjoint_probe_uses_the_production_v3_data_shape() {
         RAW_DISJOINT_SOURCE_ID,
         destination_id,
         ICMP_SEQUENCE,
-        pkthere_socket_policy::IcmpChecksumMode::ApplicationComputed,
+        pkthere_socket_policy::v1::IcmpChecksumMode::ApplicationComputed,
     );
     let parsed = parse_icmp_v4_transport(&packet);
     let icmp = parsed.icmp.expect("valid protocol-v3 RAW probe");

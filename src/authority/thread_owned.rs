@@ -1,8 +1,14 @@
 use super::{AuthorityAtomic, AuthoritySpec, audit};
+use crate::atomic_core::AtomicBoolAuthority;
+use crate::atomic_core::AtomicObservationWord;
+use crate::atomic_core::AtomicU8Authority;
+use crate::atomic_core::AtomicU64Authority;
+use crate::atomic_core::AtomicU64Value;
+use crate::authority::AtomicProtocolId;
+use crate::authority::tags::IdentityAllocation;
 use std::marker::PhantomData;
-use std::sync::atomic::{
-    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
-};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 pub(crate) struct ThreadOwned<Tag: AuthoritySpec, T> {
     value: T,
@@ -21,6 +27,15 @@ impl<Tag: AuthoritySpec, T> ThreadOwned<Tag, T> {
 
     pub(crate) fn into_inner(self) -> T {
         self.value
+    }
+
+    /// Borrows state from its unique owning thread.
+    ///
+    /// The wrapper is deliberately `!Send` and `!Sync`; requiring an exclusive
+    /// borrow here prevents two lifecycle coordinators from projecting the
+    /// same thread-owned state concurrently.
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        &mut self.value
     }
 }
 
@@ -56,19 +71,39 @@ impl_atomic_value!(AtomicBool, bool, new_bool, AtomicBool::new);
 impl_atomic_value!(AtomicU8, u8, new_u8, AtomicU8::new);
 impl_atomic_value!(AtomicU32, u32, new_u32, AtomicU32::new);
 
+/// Closed storage owner for independent monotonic identity allocators.
+///
+/// Each allocator remains a separate static instance; this wrapper gives the
+/// atomic catalog one exact physical owner instead of attributing unrelated
+/// counters to the runtime supervisor.
+#[derive(Debug)]
+pub(crate) struct IdentityGenerationV1<Atomic> {
+    inner: AuthorityAtomic<IdentityAllocation, Atomic>,
+}
+
+impl<Atomic> super::ReviewedSynchronizationOwnerV1 for IdentityGenerationV1<Atomic> {}
+
+impl IdentityGenerationV1<AtomicU64> {
+    pub(crate) const fn new_u64(value: u64) -> Self {
+        Self {
+            inner: AuthorityAtomic::new_u64(value, AtomicProtocolId::IdentityGeneration),
+        }
+    }
+}
+
+impl<Atomic> Deref for IdentityGenerationV1<Atomic> {
+    type Target = AuthorityAtomic<IdentityAllocation, Atomic>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
 impl<Tag: AuthoritySpec> AuthorityAtomic<Tag, AtomicU64> {
-    pub(crate) fn compare_exchange_weak(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        audit::validate_atomic_access(Tag::RECORD.id, self.protocol, success);
-        audit::validate_atomic_access(Tag::RECORD.id, self.protocol, failure);
+    pub(crate) fn fetch_or(&self, value: u64, ordering: Ordering) -> u64 {
+        audit::validate_atomic_access(Tag::RECORD.id, self.protocol, ordering);
         audit::record_rmw(Tag::RECORD.id, self.protocol);
-        self.inner
-            .compare_exchange_weak(current, new, success, failure)
+        self.inner.fetch_or(value, ordering)
     }
 
     #[cfg(any(test, feature = "authority-audit"))]
@@ -85,9 +120,7 @@ impl<Tag: AuthoritySpec> AuthorityAtomic<Tag, AtomicU64> {
     }
 }
 
-impl<Tag: AuthoritySpec> crate::atomic_core::AtomicObservationWord
-    for AuthorityAtomic<Tag, AtomicU64>
-{
+impl<Tag: AuthoritySpec> AtomicObservationWord for AuthorityAtomic<Tag, AtomicU64> {
     fn load_acquire(&self) -> u64 {
         self.load(Ordering::Acquire)
     }
@@ -107,11 +140,13 @@ impl<Tag: AuthoritySpec> crate::atomic_core::AtomicObservationWord
     fn store_relaxed(&self, value: u64) {
         self.store(value, Ordering::Relaxed);
     }
+
+    fn store_release(&self, value: u64) {
+        self.store(value, Ordering::Release);
+    }
 }
 
-impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU64Authority
-    for AuthorityAtomic<Tag, AtomicU64>
-{
+impl<Tag: AuthoritySpec> AtomicU64Authority for AuthorityAtomic<Tag, AtomicU64> {
     fn load_acquire(&self) -> u64 {
         self.load(Ordering::Acquire)
     }
@@ -123,13 +158,9 @@ impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU64Authority
     fn compare_release(&self, current: u64, next: u64) -> Result<u64, u64> {
         AuthorityAtomic::compare_exchange(self, current, next, Ordering::Release, Ordering::Acquire)
     }
-
-    fn cross_atomic_fence(&self) {
-        std::sync::atomic::fence(Ordering::SeqCst);
-    }
 }
 
-impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU64Value for AuthorityAtomic<Tag, AtomicU64> {
+impl<Tag: AuthoritySpec> AtomicU64Value for AuthorityAtomic<Tag, AtomicU64> {
     fn load_acquire(&self) -> u64 {
         self.load(Ordering::Acquire)
     }
@@ -139,19 +170,7 @@ impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU64Value for AuthorityAtomic<
     }
 }
 
-impl<Tag: AuthoritySpec> crate::atomic_core::PacingAtomic for AuthorityAtomic<Tag, AtomicU64> {
-    fn load_relaxed(&self) -> u64 {
-        self.load(Ordering::Relaxed)
-    }
-
-    fn compare_relaxed_weak(&self, current: u64, next: u64) -> Result<u64, u64> {
-        self.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
-    }
-}
-
-impl<Tag: AuthoritySpec> crate::atomic_core::AtomicBoolAuthority
-    for AuthorityAtomic<Tag, AtomicBool>
-{
+impl<Tag: AuthoritySpec> AtomicBoolAuthority for AuthorityAtomic<Tag, AtomicBool> {
     fn load_acquire(&self) -> bool {
         self.load(Ordering::Acquire)
     }
@@ -166,7 +185,7 @@ impl<Tag: AuthoritySpec> crate::atomic_core::AtomicBoolAuthority
     }
 }
 
-impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU8Authority for AuthorityAtomic<Tag, AtomicU8> {
+impl<Tag: AuthoritySpec> AtomicU8Authority for AuthorityAtomic<Tag, AtomicU8> {
     fn load_acquire(&self) -> u8 {
         self.load(Ordering::Acquire)
     }
@@ -199,30 +218,5 @@ impl<Tag: AuthoritySpec> crate::atomic_core::AtomicU8Authority for AuthorityAtom
             Ok(previous) => Ok(previous),
             Err(observed) => Err(observed),
         }
-    }
-}
-
-impl<Tag: AuthoritySpec> AuthorityAtomic<Tag, AtomicU16> {
-    pub(crate) const fn new_u16(value: u16, protocol: super::AtomicProtocolId) -> Self {
-        Self {
-            inner: AtomicU16::new(value),
-            protocol,
-            _tag: PhantomData,
-        }
-    }
-}
-
-impl<Tag: AuthoritySpec> AuthorityAtomic<Tag, AtomicUsize> {
-    pub(crate) const fn new_usize(value: usize, protocol: super::AtomicProtocolId) -> Self {
-        Self {
-            inner: AtomicUsize::new(value),
-            protocol,
-            _tag: PhantomData,
-        }
-    }
-
-    pub(crate) fn load(&self, ordering: Ordering) -> usize {
-        audit::validate_atomic_access(Tag::RECORD.id, self.protocol, ordering);
-        self.inner.load(ordering)
     }
 }

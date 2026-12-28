@@ -1,14 +1,33 @@
-use super::{exact_test_policy_with_icmp_intent, resolve_listener_test_policy};
-use crate::{
-    IcmpKernelIdPolicy, IcmpPolicyIntent, IcmpSocketIdCapability, IcmpWildcardIdPolicy,
-    Ipv4HeaderAction, ListenerClearStrategy, ListenerLockLifecycle, ProtocolPolicyIntent,
-    SocketCaptureAction, SocketCreationPath, SocketLifecycleContext, SocketPathContext,
-    SocketPlatform, SocketPolicyContext, SocketRole, TimeoutAction,
-    current_icmp_platform_capabilities, listener_same_bind_replacement_lifecycle_eligible,
-    listener_socket_bind_policy, listener_socket_setup_policy, listener_worker_socket_policy,
+use super::{exact_test_policy, exact_test_policy_with_icmp_intent, resolve_listener_test_policy};
+use crate::v1::ServingReceiveErrorDispositionV1::{
+    FatalUnverified as FatalReceiveUnverified, RecoverablePeerSignal, RetrySameOperation,
+};
+use crate::v1::ServingReceiveErrorEvidenceIdV1::{
+    AppleConnectedDatagramPeerRefused, FreebsdConnectedDatagramPeerRefused,
+    LinuxConnectedDatagramPeerRefused, PosixInterrupted, WindowsConnectedDatagramPeerRefused,
+    WindowsConnectedDatagramPeerReset, WindowsInterrupted,
+};
+use crate::v1::ServingSendErrorDispositionV1::{
+    FatalUnverified as FatalSendUnverified, SwitchToDisconnectedSendTo,
+};
+use crate::v1::ServingSendErrorEvidenceIdV1::{
+    AppleDestinationRequired, FreebsdDestinationRequired, LinuxDestinationRequired,
+    WindowsDestinationRequired,
+};
+use crate::v1::ServingSendErrorStageV1::{ConnectedSend, UnconnectedSendTo};
+use crate::v1::{
+    IcmpKernelIdPolicy, IcmpPolicyIntent, IcmpSocketIdCapability, IcmpSocketRealityKeyV1,
+    IcmpWildcardIdPolicy, Ipv4HeaderAction, ListenerClearStrategy, ListenerLockLifecycle,
+    ProtocolPolicyIntent, ReusePortAction, ServingReceiveErrorStageV1,
+    SharedIcmpIdentityRealityKey, SocketCaptureAction, SocketCreationPath, SocketLifecycleContext,
+    SocketPathContext, SocketPlatform, SocketPolicyContext, SocketReresolveMode, SocketRole,
+    TimeoutAction, icmp_socket_reality_record_v1,
+    listener_same_bind_replacement_lifecycle_eligible, listener_socket_bind_policy,
+    listener_socket_setup_policy, listener_worker_socket_policy,
     resolve_icmp_socket_policy_with_intent, resolve_socket_policy_for_creation_path_with_lifecycle,
-    resolve_socket_policy_with_protocol_intent, socket_post_bind_policy,
-    upstream_reresolve_capability, upstream_socket_bind_policy,
+    resolve_socket_policy_with_protocol_intent, reuse_port_action, shared_icmp_identity_supported,
+    socket_post_bind_policy, upstream_reresolve_capability, upstream_socket_bind_policy,
+    upstream_worker_socket_policy,
 };
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
@@ -30,6 +49,192 @@ fn post_bind_setup_is_owned_by_the_protocol_zero_creation_path() {
     assert_eq!(setup.worker, worker);
     assert!(setup.bind_requested_address);
     assert_eq!(setup.post_bind, capture);
+}
+
+#[test]
+#[doc = "pkthere-evidence|serving-receive-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::serving_receive_errors_require_exact_realized_socket_evidence"]
+fn serving_receive_errors_require_exact_realized_socket_evidence() {
+    let mut policy = exact_test_policy(
+        SocketRole::Upstream,
+        SupportedProtocol::UDP,
+        Type::DGRAM,
+        TimeoutAction::Drop,
+        false,
+        Domain::IPV4,
+    );
+    for (platform, os_code, evidence) in [
+        (
+            SocketPlatform::Linux,
+            111,
+            LinuxConnectedDatagramPeerRefused,
+        ),
+        (
+            SocketPlatform::Android,
+            111,
+            LinuxConnectedDatagramPeerRefused,
+        ),
+        (SocketPlatform::Macos, 61, AppleConnectedDatagramPeerRefused),
+        (SocketPlatform::Ios, 61, AppleConnectedDatagramPeerRefused),
+        (
+            SocketPlatform::Freebsd,
+            61,
+            FreebsdConnectedDatagramPeerRefused,
+        ),
+        (
+            SocketPlatform::Windows,
+            10_054,
+            WindowsConnectedDatagramPeerReset,
+        ),
+        (
+            SocketPlatform::Windows,
+            10_061,
+            WindowsConnectedDatagramPeerRefused,
+        ),
+    ] {
+        policy.disconnect.fingerprint.platform = platform;
+        let error = std::io::Error::from_raw_os_error(os_code);
+        let resolved = policy.resolve_serving_receive_error_v1(
+            true,
+            ServingReceiveErrorStageV1::PacketReceive,
+            &error,
+        );
+        assert_eq!(resolved.disposition, RecoverablePeerSignal);
+        assert_eq!(resolved.evidence, Some(evidence));
+        assert_eq!(resolved.fingerprint, policy.disconnect.fingerprint);
+        assert!(resolved.connected);
+
+        let unconnected = policy.resolve_serving_receive_error_v1(
+            false,
+            ServingReceiveErrorStageV1::PacketReceive,
+            &error,
+        );
+        assert_eq!(unconnected.disposition, FatalReceiveUnverified);
+        assert_eq!(unconnected.evidence, None);
+
+        let wrong_stage = policy.resolve_serving_receive_error_v1(
+            true,
+            ServingReceiveErrorStageV1::ReadinessPoll,
+            &error,
+        );
+        assert_eq!(wrong_stage.disposition, FatalReceiveUnverified);
+        assert_eq!(wrong_stage.evidence, None);
+    }
+
+    let alias_without_os_evidence = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    let missing = policy.resolve_serving_receive_error_v1(
+        true,
+        ServingReceiveErrorStageV1::PacketReceive,
+        &alias_without_os_evidence,
+    );
+    assert_eq!(missing.disposition, FatalReceiveUnverified);
+    assert_eq!(missing.evidence, None);
+
+    for mut adjacent in [
+        exact_test_policy(
+            SocketRole::Listener,
+            SupportedProtocol::UDP,
+            Type::DGRAM,
+            TimeoutAction::Drop,
+            false,
+            Domain::IPV4,
+        ),
+        exact_test_policy(
+            SocketRole::Upstream,
+            SupportedProtocol::ICMP,
+            Type::DGRAM,
+            TimeoutAction::Drop,
+            false,
+            Domain::IPV4,
+        ),
+    ] {
+        adjacent.disconnect.fingerprint.platform = SocketPlatform::Linux;
+        let resolution = adjacent.resolve_serving_receive_error_v1(
+            true,
+            ServingReceiveErrorStageV1::PacketReceive,
+            &std::io::Error::from_raw_os_error(111),
+        );
+        assert_eq!(resolution.disposition, FatalReceiveUnverified);
+        assert_eq!(resolution.evidence, None);
+    }
+}
+
+#[test]
+#[doc = "pkthere-evidence|serving-send-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::destination_required_requires_exact_realized_socket_evidence"]
+fn destination_required_requires_exact_realized_socket_evidence() {
+    let mut policy = exact_test_policy(
+        SocketRole::Upstream,
+        SupportedProtocol::UDP,
+        Type::DGRAM,
+        TimeoutAction::Drop,
+        false,
+        Domain::IPV4,
+    );
+    for (platform, os_code, evidence) in [
+        (SocketPlatform::Linux, 89, LinuxDestinationRequired),
+        (SocketPlatform::Android, 89, LinuxDestinationRequired),
+        (SocketPlatform::Macos, 39, AppleDestinationRequired),
+        (SocketPlatform::Ios, 39, AppleDestinationRequired),
+        (SocketPlatform::Freebsd, 39, FreebsdDestinationRequired),
+        (SocketPlatform::Windows, 10_039, WindowsDestinationRequired),
+    ] {
+        policy.disconnect.fingerprint.platform = platform;
+        let exact = policy.resolve_serving_send_error_v1(
+            ConnectedSend,
+            &std::io::Error::from_raw_os_error(os_code),
+        );
+        assert_eq!(exact.disposition, SwitchToDisconnectedSendTo);
+        assert_eq!(exact.evidence, Some(evidence));
+        assert_eq!(exact.fingerprint, policy.disconnect.fingerprint);
+
+        let wrong_stage = policy.resolve_serving_send_error_v1(
+            UnconnectedSendTo,
+            &std::io::Error::from_raw_os_error(os_code),
+        );
+        assert_eq!(wrong_stage.disposition, FatalSendUnverified);
+        assert_eq!(wrong_stage.evidence, None);
+
+        let adjacent = policy.resolve_serving_send_error_v1(
+            ConnectedSend,
+            &std::io::Error::from_raw_os_error(os_code + 1),
+        );
+        assert_eq!(adjacent.disposition, FatalSendUnverified);
+        assert_eq!(adjacent.evidence, None);
+    }
+}
+
+#[test]
+fn interrupted_receive_retry_requires_the_exact_platform_code() {
+    let mut policy = exact_test_policy(
+        SocketRole::Listener,
+        SupportedProtocol::ICMP,
+        Type::RAW,
+        TimeoutAction::Exit,
+        false,
+        Domain::IPV4,
+    );
+    for (platform, os_code, evidence) in [
+        (SocketPlatform::Linux, 4, PosixInterrupted),
+        (SocketPlatform::Macos, 4, PosixInterrupted),
+        (SocketPlatform::Freebsd, 4, PosixInterrupted),
+        (SocketPlatform::Windows, 10_004, WindowsInterrupted),
+    ] {
+        policy.disconnect.fingerprint.platform = platform;
+        let resolved = policy.resolve_serving_receive_error_v1(
+            false,
+            ServingReceiveErrorStageV1::ReadinessPoll,
+            &std::io::Error::from_raw_os_error(os_code),
+        );
+        assert_eq!(resolved.disposition, RetrySameOperation);
+        assert_eq!(resolved.evidence, Some(evidence));
+    }
+    policy.disconnect.fingerprint.platform = SocketPlatform::Linux;
+    let wrong_code = policy.resolve_serving_receive_error_v1(
+        false,
+        ServingReceiveErrorStageV1::ReadinessPoll,
+        &std::io::Error::from_raw_os_error(5),
+    );
+    assert_eq!(wrong_code.disposition, FatalReceiveUnverified);
+    assert_eq!(wrong_code.evidence, None);
 }
 
 #[test]
@@ -58,18 +263,18 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(udp, 9999, 2002),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 2002,
             bind_before_connect: true,
-            address: crate::UpstreamBindAddress::Wildcard,
+            address: crate::v1::UpstreamBindAddress::Wildcard,
         }
     );
     assert_eq!(
         upstream_socket_bind_policy(udp, 9999, 0),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 0,
             bind_before_connect: false,
-            address: crate::UpstreamBindAddress::Wildcard,
+            address: crate::v1::UpstreamBindAddress::Wildcard,
         }
     );
     let unconnected_udp = resolve_socket_policy_with_protocol_intent(
@@ -82,7 +287,7 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(unconnected_udp, 9999, 0).address,
-        crate::UpstreamBindAddress::RouteSelected,
+        crate::v1::UpstreamBindAddress::RouteSelected,
     );
 
     let dgram = resolve_socket_policy_with_protocol_intent(
@@ -95,18 +300,18 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(dgram, 3003, 2002),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 3003,
             bind_before_connect: true,
-            address: crate::UpstreamBindAddress::Wildcard,
+            address: crate::v1::UpstreamBindAddress::Wildcard,
         }
     );
     assert_eq!(
         upstream_socket_bind_policy(dgram, 0, 2002),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 0,
             bind_before_connect: true,
-            address: crate::UpstreamBindAddress::Wildcard,
+            address: crate::v1::UpstreamBindAddress::Wildcard,
         }
     );
 
@@ -126,10 +331,10 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(raw, 3003, 2002),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 0,
             bind_before_connect: false,
-            address: crate::UpstreamBindAddress::Wildcard,
+            address: crate::v1::UpstreamBindAddress::Wildcard,
         }
     );
     let unconnected_raw = resolve_socket_policy_with_protocol_intent(
@@ -142,7 +347,7 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(unconnected_raw, 3003, 2002).address,
-        crate::UpstreamBindAddress::RouteSelected,
+        crate::v1::UpstreamBindAddress::RouteSelected,
     );
 
     let protocol_zero = resolve_socket_policy_for_creation_path_with_lifecycle(
@@ -161,10 +366,10 @@ fn upstream_bind_policy_unifies_udp_ports_and_reality_backed_ping_ids() {
     );
     assert_eq!(
         upstream_socket_bind_policy(protocol_zero, 3003, 2002),
-        crate::UpstreamSocketBindPolicy {
+        crate::v1::UpstreamSocketBindPolicy {
             kernel_id: 0,
             bind_before_connect: true,
-            address: crate::UpstreamBindAddress::RouteSelected,
+            address: crate::v1::UpstreamBindAddress::RouteSelected,
         }
     );
 }
@@ -196,7 +401,15 @@ fn dgram_upstream_id_capability_matches_platform_semantics() {
         Type::DGRAM,
         IcmpPolicyIntent::default(),
     );
-    if current_icmp_platform_capabilities().kernel_assigned_dgram_ids {
+    if icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+        platform: SocketPlatform::current(),
+        family: Domain::IPV4,
+        socket_type: Type::DGRAM,
+        creation_path: SocketCreationPath::Datagram,
+    })
+    .expect("current target has exact ICMP-DGRAM evidence")
+    .kernel_assigned_dgram_ids
+    {
         assert_eq!(
             dgram.id_capability,
             IcmpSocketIdCapability::KernelAssignedCollapsedId
@@ -286,16 +499,16 @@ fn receive_evidence_policy_is_resolved_with_socket_layout() {
         );
         assert_eq!(
             udp.evidence_policy(true),
-            crate::ReceiveEvidencePolicy {
-                peer_source: crate::PeerSourceRequirement::ConnectedKernel,
-                protocol_id: crate::ProtocolIdRequirement::None,
+            crate::v1::ReceiveEvidencePolicy {
+                peer_source: crate::v1::PeerSourceRequirement::ConnectedKernel,
+                protocol_id: crate::v1::ProtocolIdRequirement::None,
             }
         );
         assert_eq!(
             udp.evidence_policy(false),
-            crate::ReceiveEvidencePolicy {
-                peer_source: crate::PeerSourceRequirement::SourceMetadata,
-                protocol_id: crate::ProtocolIdRequirement::None,
+            crate::v1::ReceiveEvidencePolicy {
+                peer_source: crate::v1::PeerSourceRequirement::SourceMetadata,
+                protocol_id: crate::v1::ProtocolIdRequirement::None,
             }
         );
         let listener_udp = exact_test_policy_with_icmp_intent(
@@ -309,9 +522,9 @@ fn receive_evidence_policy_is_resolved_with_socket_layout() {
         );
         assert_eq!(
             listener_udp.evidence_policy(true),
-            crate::ReceiveEvidencePolicy {
-                peer_source: crate::PeerSourceRequirement::SourceMetadata,
-                protocol_id: crate::ProtocolIdRequirement::None,
+            crate::v1::ReceiveEvidencePolicy {
+                peer_source: crate::v1::PeerSourceRequirement::SourceMetadata,
+                protocol_id: crate::v1::ProtocolIdRequirement::None,
             }
         );
 
@@ -327,31 +540,31 @@ fn receive_evidence_policy_is_resolved_with_socket_layout() {
         if family == Domain::IPV4 {
             assert_eq!(
                 raw.evidence_policy(true),
-                crate::ReceiveEvidencePolicy {
-                    peer_source: crate::PeerSourceRequirement::RawPacketHeader,
-                    protocol_id: crate::ProtocolIdRequirement::ParsedTransportIdentifier,
+                crate::v1::ReceiveEvidencePolicy {
+                    peer_source: crate::v1::PeerSourceRequirement::RawPacketHeader,
+                    protocol_id: crate::v1::ProtocolIdRequirement::ParsedTransportIdentifier,
                 }
             );
             assert_eq!(
                 raw.evidence_policy(false),
-                crate::ReceiveEvidencePolicy {
-                    peer_source: crate::PeerSourceRequirement::RawPacketHeader,
-                    protocol_id: crate::ProtocolIdRequirement::ParsedTransportIdentifier,
+                crate::v1::ReceiveEvidencePolicy {
+                    peer_source: crate::v1::PeerSourceRequirement::RawPacketHeader,
+                    protocol_id: crate::v1::ProtocolIdRequirement::ParsedTransportIdentifier,
                 }
             );
         } else {
             assert_eq!(
                 raw.evidence_policy(true),
-                crate::ReceiveEvidencePolicy {
-                    peer_source: crate::PeerSourceRequirement::ConnectedKernel,
-                    protocol_id: crate::ProtocolIdRequirement::ParsedTransportIdentifier,
+                crate::v1::ReceiveEvidencePolicy {
+                    peer_source: crate::v1::PeerSourceRequirement::ConnectedKernel,
+                    protocol_id: crate::v1::ProtocolIdRequirement::ParsedTransportIdentifier,
                 }
             );
             assert_eq!(
                 raw.evidence_policy(false),
-                crate::ReceiveEvidencePolicy {
-                    peer_source: crate::PeerSourceRequirement::SourceMetadata,
-                    protocol_id: crate::ProtocolIdRequirement::ParsedTransportIdentifier,
+                crate::v1::ReceiveEvidencePolicy {
+                    peer_source: crate::v1::PeerSourceRequirement::SourceMetadata,
+                    protocol_id: crate::v1::ProtocolIdRequirement::ParsedTransportIdentifier,
                 }
             );
         }
@@ -374,9 +587,9 @@ fn ipv6_destination_scope_policy_is_explicit_and_fails_closed_to_exact_bind_evid
             assert_eq!(
                 policy.ipv6_destination_scope,
                 if family == Domain::IPV6 {
-                    crate::Ipv6DestinationScopeEvidence::ExactBoundEndpoint
+                    crate::v1::Ipv6DestinationScopeEvidence::ExactBoundEndpoint
                 } else {
-                    crate::Ipv6DestinationScopeEvidence::NotApplicable
+                    crate::v1::Ipv6DestinationScopeEvidence::NotApplicable
                 }
             );
         }
@@ -397,11 +610,11 @@ fn receive_syscall_policy_optimizes_safe_connected_roles_and_preserves_listener_
         );
         assert_eq!(
             listener_udp.receive_syscall(true),
-            crate::ReceiveSyscall::RecvFrom
+            crate::v1::ReceiveSyscall::RecvFrom
         );
         assert_eq!(
             listener_udp.receive_syscall(false),
-            crate::ReceiveSyscall::RecvFrom
+            crate::v1::ReceiveSyscall::RecvFrom
         );
         let upstream_udp = exact_test_policy_with_icmp_intent(
             SocketRole::Upstream,
@@ -414,11 +627,11 @@ fn receive_syscall_policy_optimizes_safe_connected_roles_and_preserves_listener_
         );
         assert_eq!(
             upstream_udp.receive_syscall(true),
-            crate::ReceiveSyscall::Recv
+            crate::v1::ReceiveSyscall::Recv
         );
         assert_eq!(
             upstream_udp.receive_syscall(false),
-            crate::ReceiveSyscall::RecvFrom
+            crate::v1::ReceiveSyscall::RecvFrom
         );
 
         for socket_type in [Type::DGRAM, Type::RAW] {
@@ -431,8 +644,44 @@ fn receive_syscall_policy_optimizes_safe_connected_roles_and_preserves_listener_
                 family,
                 IcmpPolicyIntent::default(),
             );
-            assert_eq!(icmp.receive_syscall(true), crate::ReceiveSyscall::Recv);
-            assert_eq!(icmp.receive_syscall(false), crate::ReceiveSyscall::RecvFrom);
+            assert_eq!(icmp.receive_syscall(true), crate::v1::ReceiveSyscall::Recv);
+            assert_eq!(
+                icmp.receive_syscall(false),
+                crate::v1::ReceiveSyscall::RecvFrom
+            );
+        }
+    }
+}
+
+#[test]
+#[doc = "pkthere-evidence|receive-oversize-policy-resolution|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::receive_oversize_policy_requires_full_capture_until_exact_native_evidence_selects_an_api_mechanism"]
+fn receive_oversize_policy_requires_full_capture_until_exact_native_evidence_selects_an_api_mechanism()
+ {
+    for family in [Domain::IPV4, Domain::IPV6] {
+        for socket_type in [Type::DGRAM, Type::RAW] {
+            let policy = exact_test_policy_with_icmp_intent(
+                SocketRole::Upstream,
+                SupportedProtocol::ICMP,
+                socket_type,
+                TimeoutAction::Drop,
+                false,
+                family,
+                IcmpPolicyIntent::default(),
+            );
+            assert_eq!(
+                policy.receive_oversize.mechanism,
+                crate::v1::ReceiveOversizeMechanismV1::FullCaptureRequired
+            );
+            assert!(
+                policy
+                    .receive_oversize
+                    .accepts_capacity(policy.receive_oversize.required_capture_bytes)
+            );
+            assert!(
+                !policy
+                    .receive_oversize
+                    .accepts_capacity(policy.receive_oversize.required_capture_bytes - 1)
+            );
         }
     }
 }
@@ -441,10 +690,10 @@ fn receive_syscall_policy_optimizes_safe_connected_roles_and_preserves_listener_
 fn listener_worker_socket_policy_limits_separate_state_to_kernel_flow_affinity() {
     assert_eq!(
         listener_worker_socket_policy(1, true),
-        crate::ListenerWorkerSocketPolicy {
+        crate::v1::ListenerWorkerSocketPolicy {
             reuse_address: false,
             reuse_port: false,
-            distribution: crate::ListenerWorkerDistribution::SingleSocket,
+            distribution: crate::v1::ListenerWorkerDistribution::SingleSocket,
         }
     );
 
@@ -452,7 +701,7 @@ fn listener_worker_socket_policy_limits_separate_state_to_kernel_flow_affinity()
     assert!(shared.supports_requested_distribution());
     assert_eq!(
         shared.distribution,
-        crate::ListenerWorkerDistribution::SharedState
+        crate::v1::ListenerWorkerDistribution::SharedState
     );
     assert!(shared.reuse_address);
     assert_eq!(shared.reuse_port, cfg!(unix));
@@ -523,9 +772,9 @@ fn listener_worker_socket_policy_limits_separate_state_to_kernel_flow_affinity()
     assert_eq!(
         separate.distribution,
         if kernel_flow_affinity {
-            crate::ListenerWorkerDistribution::KernelFlowAffinity
+            crate::v1::ListenerWorkerDistribution::KernelFlowAffinity
         } else {
-            crate::ListenerWorkerDistribution::UnsupportedSeparateState
+            crate::v1::ListenerWorkerDistribution::UnsupportedSeparateState
         }
     );
     assert_eq!(
@@ -536,21 +785,16 @@ fn listener_worker_socket_policy_limits_separate_state_to_kernel_flow_affinity()
 
 #[test]
 fn reuse_port_action_is_the_single_platform_authority() {
-    let expected = match crate::SocketPlatform::current() {
-        crate::SocketPlatform::Linux
-        | crate::SocketPlatform::Android
-        | crate::SocketPlatform::Macos
-        | crate::SocketPlatform::Ios
-        | crate::SocketPlatform::Freebsd => crate::ReusePortAction::Enable,
-        crate::SocketPlatform::Windows | crate::SocketPlatform::Other => {
-            crate::ReusePortAction::Unsupported
-        }
+    let expected = match SocketPlatform::current() {
+        SocketPlatform::Linux
+        | SocketPlatform::Android
+        | SocketPlatform::Macos
+        | SocketPlatform::Ios
+        | SocketPlatform::Freebsd => ReusePortAction::Enable,
+        SocketPlatform::Windows | SocketPlatform::Other => ReusePortAction::Unsupported,
     };
-    assert_eq!(
-        crate::reuse_port_action(false),
-        crate::ReusePortAction::Disabled
-    );
-    assert_eq!(crate::reuse_port_action(true), expected);
+    assert_eq!(reuse_port_action(false), ReusePortAction::Disabled);
+    assert_eq!(reuse_port_action(true), expected);
 }
 
 #[test]
@@ -559,33 +803,28 @@ fn upstream_reresolve_uses_only_proven_family_reconnect_capability() {
         let capability =
             upstream_reresolve_capability(SupportedProtocol::UDP, Type::DGRAM, false, family);
         let measured = matches!(
-            crate::SocketPlatform::current(),
-            crate::SocketPlatform::Linux
-                | crate::SocketPlatform::Android
-                | crate::SocketPlatform::Macos
-                | crate::SocketPlatform::Ios
-                | crate::SocketPlatform::Windows
-                | crate::SocketPlatform::Freebsd
+            SocketPlatform::current(),
+            SocketPlatform::Linux
+                | SocketPlatform::Android
+                | SocketPlatform::Macos
+                | SocketPlatform::Ios
+                | SocketPlatform::Windows
+                | SocketPlatform::Freebsd
         );
         assert_eq!(capability.can_disconnect(), measured);
         assert!(!capability.can_reconnect_to_new_target());
         assert_eq!(
             capability.reresolve_mode(),
-            crate::SocketReresolveMode::ReplaceSocket
+            SocketReresolveMode::ReplaceSocket
         );
     }
 }
 
 #[test]
 fn shared_flow_icmp_workers_use_one_policy_owned_transport_identity() {
-    let shared = crate::upstream_worker_socket_policy(
-        3,
-        false,
-        SupportedProtocol::ICMP,
-        Type::DGRAM,
-        Domain::IPV4,
-    );
-    let supported = crate::shared_icmp_identity_supported(crate::SharedIcmpIdentityRealityKey {
+    let shared =
+        upstream_worker_socket_policy(3, false, SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV4);
+    let supported = shared_icmp_identity_supported(SharedIcmpIdentityRealityKey {
         platform: SocketPlatform::current(),
         family: Domain::IPV4,
         socket_type: Type::DGRAM,
@@ -595,35 +834,20 @@ fn shared_flow_icmp_workers_use_one_policy_owned_transport_identity() {
     assert_eq!(shared.reuse_address, supported);
     assert_eq!(shared.reuse_port, supported);
 
-    let separate = crate::upstream_worker_socket_policy(
-        3,
-        true,
-        SupportedProtocol::ICMP,
-        Type::DGRAM,
-        Domain::IPV4,
-    );
+    let separate =
+        upstream_worker_socket_policy(3, true, SupportedProtocol::ICMP, Type::DGRAM, Domain::IPV4);
     assert!(separate.supports_requested_distribution());
     assert!(!separate.shares_icmp_identity());
     assert!(!separate.reuse_port);
 
-    let udp = crate::upstream_worker_socket_policy(
-        3,
-        false,
-        SupportedProtocol::UDP,
-        Type::DGRAM,
-        Domain::IPV4,
-    );
+    let udp =
+        upstream_worker_socket_policy(3, false, SupportedProtocol::UDP, Type::DGRAM, Domain::IPV4);
     assert!(udp.supports_requested_distribution());
     assert!(!udp.shares_icmp_identity());
     assert!(!udp.reuse_port);
 
-    let raw = crate::upstream_worker_socket_policy(
-        3,
-        false,
-        SupportedProtocol::ICMP,
-        Type::RAW,
-        Domain::IPV4,
-    );
+    let raw =
+        upstream_worker_socket_policy(3, false, SupportedProtocol::ICMP, Type::RAW, Domain::IPV4);
     assert!(raw.supports_requested_distribution());
     assert!(!raw.shares_icmp_identity());
     assert!(!raw.reuse_port);

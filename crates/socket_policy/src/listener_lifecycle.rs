@@ -1,10 +1,13 @@
-use super::creation::listener_worker_socket_policy_for;
 use super::{
+    SupportedProtocol, inferred_socket_creation_path, resolve_peer_verification,
+    resolve_receive_header_mode,
+};
+use crate::creation::listener_worker_socket_policy_for;
+use crate::v1::{
     DisconnectBindShape, DisconnectRealityKey, ListenerClearStrategy, ListenerLockLifecycle,
     ListenerWorkerDistribution, ListenerWorkerSocketPolicy, ResolvedDisconnectContract,
-    SocketCreationPath, SocketDisconnectEvidence, SocketPlatform, SocketReresolveMode,
-    SupportedProtocol, TimeoutAction, inferred_socket_creation_path, listener_worker_socket_policy,
-    resolve_peer_verification, resolve_receive_header_mode, socket_disconnect_evidence,
+    SocketCreationPath, SocketDisconnectEvidence, SocketPlatform, SocketReresolveMode, SocketRole,
+    TimeoutAction, listener_worker_socket_policy, socket_disconnect_evidence,
 };
 use socket2::{Domain, Type};
 
@@ -93,7 +96,7 @@ pub fn listener_relock_capability_with_worker_policy(
         family,
         protocol: proto,
         socket_type: sock_type,
-        role: super::SocketRole::Listener,
+        role: SocketRole::Listener,
         creation_path,
         bind_shape: DisconnectBindShape::ConcreteEphemeral,
         reuse_address: worker_policy.reuse_address,
@@ -115,7 +118,6 @@ pub fn listener_relock_capability_with_worker_policy(
             sock_type,
             timeout_act,
             debug_unconnected,
-            family,
             worker_policy,
             contract,
         ),
@@ -142,7 +144,7 @@ pub fn same_bind_replacement_lifecycle_supported(key: SameBindReplacementReality
     ) && matches!(disconnect.family, Domain::IPV4 | Domain::IPV6)
         && disconnect.protocol == SupportedProtocol::UDP
         && disconnect.socket_type == Type::DGRAM
-        && disconnect.role == super::SocketRole::Listener
+        && disconnect.role == SocketRole::Listener
         && disconnect.creation_path == SocketCreationPath::Datagram
         && disconnect.reuse_address == expected_worker.reuse_address
         && disconnect.reuse_port == expected_worker.reuse_port
@@ -166,7 +168,7 @@ pub fn listener_same_bind_replacement_lifecycle_eligible(
             family,
             protocol: SupportedProtocol::UDP,
             socket_type: Type::DGRAM,
-            role: super::SocketRole::Listener,
+            role: SocketRole::Listener,
             creation_path: SocketCreationPath::Datagram,
             bind_shape: DisconnectBindShape::ConcreteEphemeral,
             reuse_address: worker_policy.reuse_address,
@@ -212,7 +214,6 @@ pub(super) fn listener_lock_lifecycle_with_contract(
     sock_type: Type,
     timeout_act: TimeoutAction,
     debug_unconnected: bool,
-    _family: Domain,
     worker_policy: ListenerWorkerSocketPolicy,
     disconnect: ResolvedDisconnectContract,
 ) -> ListenerLockLifecycle {

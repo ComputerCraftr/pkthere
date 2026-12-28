@@ -1,4 +1,6 @@
-use super::forwarder::{classify_probe_reply, resolver_path, write_resolver_revision};
+use crate::socket_reality::collect::forwarder::{
+    classify_probe_reply, resolver_path, write_resolver_revision,
+};
 use crate::socket_reality::evidence::CallResult;
 use crate::socket_reality::witness::probe_payload;
 use serde_json::Value;

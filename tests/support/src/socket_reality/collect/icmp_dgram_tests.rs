@@ -1,4 +1,4 @@
-use super::icmp_dgram::{
+use crate::socket_reality::collect::icmp_dgram::{
     EchoCandidate, EchoReplyExpectation, EchoSearchDecision, ICMP_DGRAM_NOISE_PACKET_LIMIT,
     ICMP_DGRAM_NONCE_LEN, ICMP_DGRAM_NONCE_OFFSET, ICMP_DGRAM_SESSION_OFFSET, ICMP_SEQUENCE,
     build_correlated_echo, classify_echo_candidate, observe_echo_candidate,
@@ -17,7 +17,7 @@ fn reply_filter_correlates_id_nonce_source_direction_and_extent() {
         expectation.realized_echo_id,
         expectation.sequence,
         &expectation.payload_nonce,
-        pkthere_socket_policy::IcmpChecksumMode::ApplicationComputed,
+        pkthere_socket_policy::v1::IcmpChecksumMode::ApplicationComputed,
     );
     assert_eq!(
         classify_echo_candidate(Domain::IPV4, &receive(reflected.clone(), peer), expectation),

@@ -1,10 +1,11 @@
-use crate::{
+use crate::v1::{
     IcmpPolicyIntent, PeerVerification, ProtocolPolicyIntent, SocketRole, TimeoutAction,
     ip_version_for_domain, resolve_socket_policy_with_protocol_intent,
 };
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::IpVersion;
 use socket2::{Domain, Type};
+use std::net::{Ipv4Addr, SocketAddr};
 
 fn resolved_peer_verification(
     role: SocketRole,
@@ -48,8 +49,6 @@ fn resolved_peer_verification_preserves_protocol_specific_kernel_evidence() {
 
 #[test]
 fn peer_observation_validation_is_path_specific_without_weakening_unconnected_state() {
-    use std::net::{Ipv4Addr, SocketAddr};
-
     let expected = SocketAddr::from((Ipv4Addr::LOCALHOST, 41_000));
     let kernel_zero_id = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let other_address = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), 41_000));

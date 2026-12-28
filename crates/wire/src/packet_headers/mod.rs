@@ -21,6 +21,5 @@ pub use kernels::{
     parse_ipv6_icmp_packet, parse_udp_datagram_payload,
 };
 pub use receive::{
-    PacketParserFn, ReceiveHeaderMode, ReceiveParserKernel, UnsupportedReceiveLayout,
-    select_receive_parser,
+    ReceiveHeaderMode, ReceiveParserKernel, UnsupportedReceiveLayout, select_receive_parser,
 };

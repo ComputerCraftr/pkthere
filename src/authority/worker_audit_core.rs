@@ -14,20 +14,20 @@ pub(crate) trait AuditSlotPayload<Identity: Copy + Eq, Record: Copy> {
     fn terminal_record(&self) -> Result<Option<Record>, &'static str>;
 }
 
-pub(crate) struct AuditSlotPublicationCore<State, Payload, Identity, Record> {
+pub(crate) struct AuditSlotPublicationV1<State, Payload, Identity, Record> {
     state: State,
     payload: Payload,
     _types: std::marker::PhantomData<fn(Identity) -> Record>,
 }
 
-impl<State, Payload, Identity, Record> AuditSlotPublicationCore<State, Payload, Identity, Record>
+impl<State, Payload, Identity, Record> AuditSlotPublicationV1<State, Payload, Identity, Record>
 where
     State: AtomicU8Authority,
     Payload: AuditSlotPayload<Identity, Record>,
     Identity: Copy + Eq,
     Record: Copy,
 {
-    pub(crate) const fn new(state: State, payload: Payload) -> Self {
+    pub(super) const fn new(state: State, payload: Payload) -> Self {
         Self {
             state,
             payload,
@@ -35,7 +35,7 @@ where
         }
     }
 
-    pub(crate) fn register(&self, identity: Identity) -> Result<(), &'static str> {
+    pub(super) fn register(&self, identity: Identity) -> Result<(), &'static str> {
         self.payload.install_identity(identity)?;
         if self
             .state
@@ -48,7 +48,7 @@ where
         Ok(())
     }
 
-    pub(crate) fn begin(&self, identity: Identity) -> Result<(), &'static str> {
+    pub(super) fn begin(&self, identity: Identity) -> Result<(), &'static str> {
         if !self.payload.identity_matches(identity)? {
             return Err("worker audit identity changed before execution");
         }
@@ -58,7 +58,7 @@ where
             .map_err(|_| "worker audit slot did not enter running state")
     }
 
-    pub(crate) fn seal(&self, record: Record) -> Result<(), &'static str> {
+    pub(super) fn seal(&self, record: Record) -> Result<(), &'static str> {
         if self.state.load_acquire() != AUDIT_RUNNING {
             return Err("worker audit slot was not running at seal");
         }
@@ -69,17 +69,25 @@ where
             .map_err(|_| "worker audit terminal publication lost ownership")
     }
 
-    pub(crate) fn abandon(&self) {
-        let _result = self
+    #[must_use = "audit-slot abandonment must be checked for terminal ownership"]
+    pub(super) fn abandon(&self) -> bool {
+        if self
             .state
-            .compare_release(AUDIT_REGISTERED, AUDIT_ABANDONED);
+            .compare_release(AUDIT_REGISTERED, AUDIT_ABANDONED)
+            .is_ok()
+        {
+            return true;
+        }
+        self.state
+            .compare_release(AUDIT_RUNNING, AUDIT_ABANDONED)
+            .is_ok()
     }
 
-    pub(crate) fn state(&self) -> u8 {
+    pub(super) fn state(&self) -> u8 {
         self.state.load_acquire()
     }
 
-    pub(crate) fn terminal_record(&self) -> Result<Option<Record>, &'static str> {
+    pub(super) fn terminal_record(&self) -> Result<Option<Record>, &'static str> {
         if self.state() != AUDIT_TERMINAL {
             return Ok(None);
         }

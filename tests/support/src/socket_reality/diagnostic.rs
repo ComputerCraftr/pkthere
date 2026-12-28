@@ -1,11 +1,15 @@
-use super::case::RealityCase;
-use super::evidence::{
+use crate::socket_reality::case::RealityCase;
+use crate::socket_reality::evidence::RawReceiveEvidence::Direct;
+use crate::socket_reality::evidence::RawReceiveEvidence::FallbackExecuted;
+use crate::socket_reality::evidence::{
     CallResult, DirectSocketEvidence, ProbeSocketEvidence, RealityEvidence, SocketCall,
 };
-use super::policy_snapshot::bind_preservation_json;
-use super::policy_snapshot::policy_snapshot;
-use super::verify::{DerivedFacts, VerifiedReality};
-use pkthere_socket_policy::{
+use crate::socket_reality::policy_snapshot::bind_preservation_json;
+use crate::socket_reality::policy_snapshot::policy_snapshot;
+use crate::socket_reality::verify::{
+    DerivedFacts, RealityCaseTerminalResultV1, RealityExecutionFingerprintV1, VerifiedReality,
+};
+use pkthere_socket_policy::v1::{
     ListenerWorkerDistribution, ListenerWorkerSocketPolicy, SocketCreateSpec, SocketCreationPlan,
     SocketPostBindPolicy, listener_worker_socket_policy, socket_post_bind_policy,
 };
@@ -13,10 +17,10 @@ use pkthere_wire::SupportedProtocol;
 use serde_json::{Value, json};
 use socket2::{Domain, Protocol};
 
-pub(super) const fn role_name(role: pkthere_socket_policy::SocketRole) -> &'static str {
+pub(super) const fn role_name(role: pkthere_socket_policy::v1::SocketRole) -> &'static str {
     match role {
-        pkthere_socket_policy::SocketRole::Listener => "listener",
-        pkthere_socket_policy::SocketRole::Upstream => "upstream",
+        pkthere_socket_policy::v1::SocketRole::Listener => "listener",
+        pkthere_socket_policy::v1::SocketRole::Upstream => "upstream",
     }
 }
 
@@ -30,8 +34,15 @@ pub(super) fn socket_type_name(socket_type: socket2::Type) -> &'static str {
     }
 }
 
-pub fn diagnostic_json(verified: &VerifiedReality, evidence: &RealityEvidence) -> Value {
+pub fn diagnostic_json(
+    capability: &str,
+    verified: &VerifiedReality,
+    evidence: &RealityEvidence,
+) -> Value {
     json!({
+        "capability": capability,
+        "terminal_result": terminal_result_json(&verified.terminal_result),
+        "execution_fingerprint": execution_fingerprint_json(&verified.execution_fingerprint),
         "requested_case": case_json(verified.requested),
         "production_socket_creation_policy": creation_policy_json(verified.creation_policy),
         "production_post_bind_policy": post_bind_policy_json(
@@ -42,6 +53,87 @@ pub fn diagnostic_json(verified: &VerifiedReality, evidence: &RealityEvidence) -
         "listener_worker_socket_policy": listener_worker_policy_json(&verified.facts),
         "evidence": evidence_json(evidence),
     })
+}
+
+pub fn execution_fingerprint_json(fingerprint: &RealityExecutionFingerprintV1) -> Value {
+    json!({
+        "os": fingerprint.os,
+        "architecture": fingerprint.architecture,
+        "kernel_release": &fingerprint.kernel_release,
+        "requested_case": case_json(fingerprint.requested_case),
+        "requested_socket": create_spec_json(fingerprint.requested_socket),
+    })
+}
+
+pub fn failure_diagnostic_json(
+    capability: &str,
+    fingerprint: &RealityExecutionFingerprintV1,
+    failed_stage: &'static str,
+    detail: &str,
+) -> Value {
+    json!({
+        "capability": capability,
+        "terminal_result": terminal_result_json(
+            &RealityCaseTerminalResultV1::ExecutedFail { failed_stage }
+        ),
+        "execution_fingerprint": execution_fingerprint_json(fingerprint),
+        "requested_case": case_json(fingerprint.requested_case),
+        "failure_detail": detail,
+    })
+}
+
+pub fn prerequisite_unavailable_diagnostic_json(
+    capability: &str,
+    fingerprint: &RealityExecutionFingerprintV1,
+    failure_class: pkthere_socket_policy::v1::SocketCreationFailureClass,
+    os_code: Option<i32>,
+) -> Value {
+    json!({
+        "capability": capability,
+        "terminal_result": terminal_result_json(
+            &RealityCaseTerminalResultV1::Unavailable {
+                failure_class,
+                os_code,
+                failed_stage: "required-socket-capability",
+            }
+        ),
+        "execution_fingerprint": execution_fingerprint_json(fingerprint),
+        "requested_case": case_json(fingerprint.requested_case),
+    })
+}
+
+fn terminal_result_json(result: &RealityCaseTerminalResultV1) -> Value {
+    match result {
+        RealityCaseTerminalResultV1::ExecutedPass => json!({
+            "kind": "ExecutedPass",
+        }),
+        RealityCaseTerminalResultV1::ExecutedFail { failed_stage } => json!({
+            "kind": "ExecutedFail",
+            "failed_stage": failed_stage,
+        }),
+        RealityCaseTerminalResultV1::Unavailable {
+            failure_class,
+            os_code,
+            failed_stage,
+        } => json!({
+            "kind": "Unavailable",
+            "failure_class": format!("{failure_class:?}"),
+            "os_code": os_code,
+            "failed_stage": failed_stage,
+        }),
+        RealityCaseTerminalResultV1::FallbackExecuted {
+            primary_failure,
+            primary_os_code,
+            fallback_spec,
+            fallback_evidence,
+        } => json!({
+            "kind": "FallbackExecuted",
+            "primary_failure": format!("{primary_failure:?}"),
+            "primary_os_code": primary_os_code,
+            "fallback_spec": create_spec_json(*fallback_spec),
+            "fallback_evidence": fallback_evidence,
+        }),
+    }
 }
 
 fn creation_policy_json(policy: SocketCreationPlan) -> Value {
@@ -123,6 +215,22 @@ fn facts_json(facts: &DerivedFacts) -> Value {
             "sender": sender,
             "source_metadata": source_metadata,
             "byte_count": byte_count,
+        }),
+        DerivedFacts::ServingReceiveError {
+            connected_receive_os_code,
+            connected_disposition,
+            connected_retry_recovered,
+            disconnected_send_os_code,
+            disconnected_disposition,
+            send_to_recovered,
+        } => json!({
+            "kind": "serving-receive-error",
+            "connected_receive_os_code": connected_receive_os_code,
+            "connected_disposition": format!("{connected_disposition:?}"),
+            "connected_retry_recovered": connected_retry_recovered,
+            "disconnected_send_os_code": disconnected_send_os_code,
+            "disconnected_disposition": format!("{disconnected_disposition:?}"),
+            "send_to_recovered": send_to_recovered,
         }),
         DerivedFacts::ConnectedFilter {
             rejected_peer_filtered,
@@ -290,6 +398,13 @@ fn evidence_json(evidence: &RealityEvidence) -> Value {
             "sender": evidence.sender.0,
             "sockets": direct_json(&evidence.direct),
         }),
+        RealityEvidence::ServingReceiveError(evidence) => json!({
+            "kind": "serving-receive-error",
+            "connected": evidence.connected.0,
+            "unconnected": evidence.unconnected.0,
+            "sink": evidence.sink.0,
+            "sockets": direct_json(&evidence.direct),
+        }),
         RealityEvidence::ConnectedFilter(evidence) => json!({
             "kind": "connected-filter",
             "receiver": evidence.receiver.0,
@@ -395,14 +510,24 @@ fn evidence_json(evidence: &RealityEvidence) -> Value {
             "error": evidence.error,
         }),
         RealityEvidence::RawReceive(evidence) => match evidence {
-            super::evidence::RawReceiveEvidence::Direct { direct, socket } => json!({
-                "kind": "raw-receive-direct",
-                "socket": socket.0,
-                "sockets": direct_json(direct),
-            }),
-            super::evidence::RawReceiveEvidence::ProductionForwarder(evidence) => json!({
-                "kind": "raw-receive-forwarder",
-                "processes": evidence.processes.iter().map(|process| json!({
+            Direct { direct, socket } => {
+                json!({
+                    "kind": "raw-receive-direct",
+                    "socket": socket.0,
+                    "sockets": direct_json(direct),
+                })
+            }
+            FallbackExecuted {
+                primary,
+                primary_socket,
+                fallback_spec,
+                fallback,
+            } => json!({
+                "kind": "raw-receive-fallback-executed",
+                "primary_socket": primary_socket.0,
+                "primary": direct_json(primary),
+                "fallback_spec": create_spec_json(*fallback_spec),
+                "processes": fallback.processes.iter().map(|process| json!({
                     "label": process.label,
                     "command_arguments": process.command_arguments,
                     "stdout_len": process.stdout.len(),
@@ -541,4 +666,33 @@ fn protocol_number(protocol: Protocol) -> i32 {
 
 fn protocol_name(protocol: SupportedProtocol) -> &'static str {
     protocol.to_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_result_json;
+    use crate::socket_reality::verify::RealityCaseTerminalResultV1;
+    use pkthere_socket_policy::v1::SocketCreationFailureClass;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_json_is_a_closed_typed_variant_not_debug_text() {
+        assert_eq!(
+            terminal_result_json(&RealityCaseTerminalResultV1::ExecutedPass),
+            json!({"kind": "ExecutedPass"})
+        );
+        assert_eq!(
+            terminal_result_json(&RealityCaseTerminalResultV1::Unavailable {
+                failure_class: SocketCreationFailureClass::UnsupportedCandidate,
+                os_code: Some(91),
+                failed_stage: "renamed-stage-v81",
+            }),
+            json!({
+                "kind": "Unavailable",
+                "failure_class": "UnsupportedCandidate",
+                "os_code": 91,
+                "failed_stage": "renamed-stage-v81",
+            })
+        );
+    }
 }

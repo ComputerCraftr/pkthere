@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fmt;
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions, TryLockError as FileTryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
@@ -27,10 +27,12 @@ struct ProcessIcmpLockState {
     held: bool,
 }
 
+#[must_use]
 struct ProcessIcmpGuard {
     lock: &'static ProcessIcmpLock,
 }
 
+#[must_use]
 pub struct RawIcmpGuard {
     process_guard: Option<ProcessIcmpGuard>,
     file: File,
@@ -121,12 +123,12 @@ fn acquire_icmp_lock(
                     release_quiet: Duration::ZERO,
                 });
             }
-            Err(FileTryLockError::WouldBlock) if Instant::now() < deadline => {
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(
                     TEST_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
                 );
             }
-            Err(FileTryLockError::WouldBlock) => {
+            Err(TryLockError::WouldBlock) => {
                 return Err(RawIcmpLockError {
                     test_name,
                     path: path.clone(),
@@ -135,7 +137,7 @@ fn acquire_icmp_lock(
                     source: None,
                 });
             }
-            Err(FileTryLockError::Error(source)) => {
+            Err(TryLockError::Error(source)) => {
                 return Err(lock_error(
                     test_name,
                     path.clone(),

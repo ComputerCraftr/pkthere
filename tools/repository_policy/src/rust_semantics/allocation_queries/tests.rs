@@ -1,0 +1,826 @@
+use super::AllocationBindings;
+use crate::function_logic::{CanonicalFunctionInput, collect_function_records_in_module};
+use std::collections::BTreeMap;
+
+fn fixture(body: &str) -> CanonicalFunctionInput {
+    let source = format!(
+        r#"
+        mod arbitrary {{ mod nested {{
+            #[doc = "pkthere-allocation-provider|allocation-count|closure-argument-0"]
+            pub fn observe_heap<T>(operation: impl FnOnce() -> T) -> (T, usize) {{ (operation(), 0) }}
+        }}
+        }}
+        mod actual {{
+            pub struct Owner;
+            impl Owner {{
+                pub fn mint() -> Self {{ Self }}
+                #[doc = "pkthere-allocation-owner|actual-invoke|hot"]
+                pub fn execute(self) {{}}
+            }}
+            impl Drop for Owner {{
+                #[doc = "pkthere-allocation-owner|actual-drop|drop"]
+                fn drop(&mut self) {{}}
+            }}
+        }}
+        mod decoy {{ pub struct Owner; impl Owner {{ pub fn execute(self) {{}} }} }}
+        mod deep {{ mod renamed {{
+            use crate::arbitrary::nested::observe_heap as raw_measure;
+            pub enum Scenario {{ Measure, Skip }}
+            fn measured<T>(operation: impl FnOnce() -> T) -> (T, usize) {{
+                let (value, count) = raw_measure(operation);
+                assert_eq!(count, 0);
+                (value, count)
+            }}
+            use crate::actual::Owner as Active;
+            {body}
+        }} }}
+    "#
+    );
+    let syntax = syn::parse_file(&source).expect("allocation binding fixture parses");
+    CanonicalFunctionInput {
+        functions: collect_function_records_in_module(
+            "odd/location.rs",
+            &syntax,
+            false,
+            "target0".into(),
+        ),
+        modules: vec![("target0".into(), syntax)],
+        types: BTreeMap::from([
+            ("target0::actual::Owner".into(), 1),
+            ("target0::decoy::Owner".into(), 1),
+            ("target0::deep::renamed::Scenario".into(), 1),
+        ]),
+        enum_variants: BTreeMap::from([(
+            "target0::deep::renamed::Scenario".into(),
+            ["Measure".into(), "Skip".into()].into_iter().collect(),
+        )]),
+        standard_library_targets: ["target0".into()].into(),
+    }
+}
+
+fn binds(body: &str, binding: &str) -> bool {
+    let input = fixture(body);
+    let resolver = AllocationBindings::new(&input);
+    let test = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    resolver.binds(
+        &resolver.measure(test),
+        test,
+        &format!("actual-{binding}"),
+        binding,
+    )
+}
+
+#[test]
+fn unsupported_deep_destructuring_cannot_reuse_shadowed_owner_or_count_credit() {
+    for body in [
+        "#[test] fn proof() { let owner = Active; let (owner, ..) = (crate::decoy::Owner, 1, 2); measured(|| owner.execute()); }",
+        "#[test] fn proof() { let owner = Active; let [owner] = [crate::decoy::Owner]; measured(|| owner.execute()); }",
+        "struct Envelope { inner: crate::decoy::Owner } #[test] fn proof() { let owner = Active; let Envelope { inner: owner } = Envelope { inner: crate::decoy::Owner }; measured(|| owner.execute()); }",
+        "#[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); let [count] = [1]; assert_eq!(count, 0); }",
+        "#[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); let (count, ..) = (1, 2, 3); assert_eq!(count, 0); }",
+    ] {
+        assert!(!binds(body, "invoke"), "{body}");
+    }
+    assert!(binds(
+        "#[test] fn proof() { let (unused, (owner,)) = (1, (Active,)); measured(|| owner.execute()); }",
+        "invoke",
+    ));
+    for pattern in ["ref owner", "ref mut owner", "owner @ _"] {
+        for binding in ["invoke", "drop"] {
+            let operation = if binding == "drop" {
+                "drop(owner)"
+            } else {
+                "owner.execute()"
+            };
+            let body = format!(
+                "#[test] fn proof() {{ let {pattern} = Active; measured(|| {operation}); }}"
+            );
+            assert!(!binds(&body, binding), "{body}");
+        }
+    }
+}
+
+#[test]
+fn exact_renamed_owner_is_measured_through_a_shared_helper() {
+    assert!(binds(
+        "fn shared(owner: Active) { measured(|| owner.execute()); } #[test] fn proof() { shared(Active); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "fn shared(owner: Active) { measured(|| drop(owner)); } #[test] fn proof() { shared(Active); }",
+        "drop"
+    ));
+}
+
+#[test]
+fn exact_helper_runs_inside_measurement_not_just_in_test_reachability() {
+    assert!(binds(
+        "fn shared(owner: Active) { owner.execute(); } #[test] fn proof() { measured(|| shared(Active)); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn shared(owner: Active) { owner.execute(); } #[test] fn proof() { shared(Active); measured(|| {}); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn finite_enum_iteration_selects_exact_equality_branches_before_measurement() {
+    assert!(binds(
+        "#[test] fn proof() { for scenario in [Scenario::Measure, Scenario::Skip] { let owner = Active; if scenario == Scenario::Measure { assert!(true); } else { assert!(true); } let (_, count) = raw_measure(|| drop(owner)); assert_eq!(count, 0); } }",
+        "drop"
+    ));
+}
+
+#[test]
+fn exact_enum_variant_selects_only_its_measured_helper_arm() {
+    assert!(binds(
+        "enum Scenario { Measure, Skip }
+         fn helper(scenario: Scenario) { match scenario { Scenario::Measure => measured(|| drop(Active)), Scenario::Skip => {} } }
+         #[test] fn proof() { helper(Scenario::Measure); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "enum Scenario { Measure, Skip }
+         fn helper(scenario: Scenario) { match scenario { Scenario::Measure => measured(|| drop(Active)), Scenario::Skip => {} } }
+         #[test] fn proof() { helper(Scenario::Skip); }",
+        "drop"
+    ));
+}
+
+#[test]
+fn duplicate_nominal_enum_identity_cannot_select_a_measured_arm() {
+    let mut input = fixture(
+        "enum Scenario { Measure, Skip }
+         fn helper(scenario: Scenario) { match scenario { Scenario::Measure => measured(|| drop(Active)), Scenario::Skip => {} } }
+         #[test] fn proof() { helper(Scenario::Measure); }",
+    );
+    input
+        .types
+        .insert("target0::deep::renamed::Scenario".into(), 2);
+    let resolver = AllocationBindings::new(&input);
+    let test = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .expect("proof fixture exists");
+    assert!(!resolver.binds(&resolver.measure(test), test, "actual-drop", "drop"));
+}
+
+#[test]
+fn constructor_and_owner_mentions_cannot_donate_drop_credit() {
+    for body in [
+        "let mention: Option<Active> = None; measured(|| drop(17));",
+        "let owner = Active; measured(|| drop(&owner));",
+        "let owner = crate::decoy::Owner; measured(|| drop(owner));",
+        "measured(|| Active::mint().execute());",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "drop"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn exact_factory_return_binds_drop_and_method_receiver() {
+    assert!(binds(
+        "#[test] fn proof() { let owner = Active::mint(); measured(|| drop(owner)); }",
+        "drop"
+    ));
+    assert!(binds(
+        "#[test] fn proof() { let owner = Active::mint(); measured(|| owner.execute()); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn unrelated_same_named_method_and_qualified_function_are_rejected() {
+    assert!(!binds(
+        "#[test] fn proof() { measured(|| crate::decoy::Owner.execute()); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "mod other { pub fn shared() {} } fn shared() { Active.execute(); } #[test] fn proof() { measured(|| other::shared()); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn dormant_closures_helpers_branches_and_post_return_code_do_not_count() {
+    for body in [
+        "let dormant = || measured(|| Active.execute());",
+        "measured(|| { let dormant = || Active.execute(); });",
+        "fn dormant() { crate::actual::Owner.execute(); } measured(|| {});",
+        "if false { measured(|| Active.execute()); }",
+        "if true { return; } measured(|| Active.execute());",
+        "measured(|| { return; Active.execute(); });",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn called_closure_and_callback_helper_preserve_the_exact_measurement_scope() {
+    assert!(binds(
+        "#[test] fn proof() { let action = || Active.execute(); measured(|| action()); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "fn shared(action: impl FnOnce()) { measured(|| action()); } #[test] fn proof() { shared(|| Active.execute()); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn defer(action: impl FnOnce()) {} #[test] fn proof() { measured(|| defer(|| Active.execute())); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn nested_shadow_function_and_counter_decoy_do_not_impersonate_bindings() {
+    assert!(!binds(
+        "fn work() { Active.execute(); } #[test] fn proof() { fn work() {} measured(|| work()); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn count_allocations<F>(_: F) {} #[test] fn proof() { count_allocations(|| Active.execute()); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn local_import_and_qualified_lexical_shadow_cannot_donate_credit() {
+    for body in [
+        "use crate::decoy::Owner as Active; measured(|| Active.execute());",
+        "mod Active { pub fn mint() -> crate::decoy::Owner { crate::decoy::Owner } } measured(|| drop(Active::mint()));",
+        "use crate::decoy::*; measured(|| Owner.execute());",
+    ] {
+        assert!(!binds(
+            &format!("#[test] fn proof() {{ {body} }}"),
+            "invoke"
+        ));
+        assert!(!binds(&format!("#[test] fn proof() {{ {body} }}"), "drop"));
+    }
+}
+
+#[test]
+fn provider_and_owner_ambiguity_fail_closed() {
+    let mut input = fixture("#[test] fn proof() { measured(|| Active.execute()); }");
+    let provider = input
+        .functions
+        .iter()
+        .find(|function| function.name == "observe_heap")
+        .unwrap()
+        .clone();
+    input.functions.push(provider);
+    let bindings = AllocationBindings::new(&input);
+    assert!(
+        bindings
+            .provider_errors()
+            .iter()
+            .any(|error| error.contains("ambiguous"))
+    );
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    assert!(bindings.measure(proof).counters.is_empty());
+
+    let mut input = fixture("#[test] fn proof() { measured(|| drop(Active)); }");
+    input.types.insert("target0::actual::Owner".into(), 2);
+    let bindings = AllocationBindings::new(&input);
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    assert!(!bindings.binds(&bindings.measure(proof), proof, "actual-drop", "drop"));
+}
+
+#[test]
+fn external_module_context_not_physical_path_binds_shared_measurement() {
+    let mut input =
+        fixture("#[test] fn proof() { crate::elsewhere::shared(crate::actual::Owner); }");
+    let syntax = syn::parse_file(
+        r#"
+        use crate::arbitrary::nested::observe_heap as sample;
+        use crate::actual::Owner as Renamed;
+        pub fn shared(owner: Renamed) { let (_, count) = sample(|| owner.execute()); assert_eq!(count, 0); }
+    "#,
+    )
+    .unwrap();
+    input.functions.extend(collect_function_records_in_module(
+        "physical/deep/unrelated_filename.rs",
+        &syntax,
+        false,
+        "target0::elsewhere".into(),
+    ));
+    input.modules.push(("target0::elsewhere".into(), syntax));
+    let binding = AllocationBindings::new(&input);
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    assert!(binding.binds(&binding.measure(proof), proof, "actual-invoke", "invoke"));
+}
+
+#[test]
+fn allocation_zero_assertion_follows_exact_count_alias_and_tuple_origin() {
+    for body in [
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0);",
+        "let observed = raw_measure(|| Active.execute()); let count = observed.1; let alias = count; assert_eq!(0usize, alias);",
+        "let (_, count): ((), usize) = raw_measure(|| Active.execute()); assert!(count == 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); if true { assert_eq!(count, 0); }",
+    ] {
+        assert!(
+            binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn allocation_ignored_unrelated_nonzero_or_other_measurement_count_is_not_proof() {
+    for body in [
+        "raw_measure(|| Active.execute());",
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(0, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 1);",
+        "let (_, count) = raw_measure(|| Active.execute()); assert!(count > 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); let (_, unrelated) = raw_measure(|| {}); assert_eq!(unrelated, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); let count = 0; assert_eq!(count, 0);",
+        "let (_, mut count) = raw_measure(|| Active.execute()); count = 0; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); let (_, other) = (count, 0); assert_eq!(other, 0);",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn allocation_zero_assertion_must_execute_in_actual_helper_or_closure() {
+    for setup in [
+        "fn setup() -> Active { opaque_production_macro!(); Active }",
+        "fn setup() -> Active { while unknown() { work(); } Active }",
+        "fn setup() -> Active { loop { if unknown() { break; } } Active }",
+        "fn setup() -> Active { match unknown() { _ => work() } Active }",
+    ] {
+        assert!(
+            binds(
+                &format!(
+                    "{setup} #[test] fn proof() {{ let owner = setup(); let (_, count) = raw_measure(|| owner.execute()); assert_eq!(count, 0); }}"
+                ),
+                "invoke"
+            ),
+            "{setup}"
+        );
+    }
+    assert!(binds(
+        "fn setup() { if unknown() { return; } } #[test] fn proof() { setup(); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "fn check(value: usize) { assert_eq!(value, 0); } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); check(count); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "fn transfer() -> ((), usize) { raw_measure(|| Active.execute()) } #[test] fn proof() { let result = transfer(); assert_eq!(result.1, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "#[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); let check = || assert_eq!(count, 0); check(); }",
+        "invoke"
+    ));
+    for body in [
+        "let (_, count) = raw_measure(|| Active.execute()); let check = || assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); if false { assert_eq!(count, 0); }",
+        "let (_, count) = raw_measure(|| Active.execute()); if unknown() { assert_eq!(count, 0); }",
+        "let (_, count) = raw_measure(|| Active.execute()); if unknown() { return; } assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); return; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); panic!(); assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); loop {} assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); while true {} assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); debug_assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, { opaque!(); 0 });",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+    assert!(!binds(
+        "fn check(value: usize) { if false { assert_eq!(value, 0); } } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); check(count); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn stop() { panic!(); } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); stop(); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn allocation_zero_assertion_rejects_shadowed_macros_and_expected_panic() {
+    assert!(binds(
+        "#[macro_use] mod renamed { #[macro_use] mod deeper { macro_rules! unrelated { () => {} } } } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[macro_use] mod renamed { #[macro_use] mod deeper { macro_rules! assert_eq { ($($tokens:tt)*) => {} } } } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn stop() { loop {} } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); stop(); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn check(count: usize) { opaque!(); assert_eq!(count, 0); } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); check(count); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "fn check(count: usize) { while unknown() { assert_eq!(count, 0); } } #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); check(count); }",
+        "invoke"
+    ));
+    for prefix in [
+        "macro_rules! assert_eq { ($($tokens:tt)*) => {} }",
+        "mod fake { pub use std::println as assert_eq; } use fake::assert_eq;",
+        "mod fake { pub use std::println as assert_eq; } use fake::*;",
+        "use external::opaque::*;",
+    ] {
+        assert!(!binds(
+            &format!(
+                "{prefix} #[test] fn proof() {{ let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }}"
+            ),
+            "invoke"
+        ));
+    }
+    assert!(!binds(
+        "#[test] fn proof() { macro_rules! assert_eq { ($($tokens:tt)*) => {} } let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] #[should_panic] fn proof() { let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "use std::assert_eq as exact_zero; #[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); exact_zero!(count, 0); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn allocation_zero_assertion_preserves_nested_and_joined_counter_scope() {
+    assert!(binds(
+        "#[test] fn proof() { let (result, _) = raw_measure(|| raw_measure(|| Active.execute())); assert_eq!(result.1, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "#[test] fn proof() { let (_, count) = raw_measure(|| raw_measure(|| Active.execute())); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "#[test] fn proof() { let result = std::thread::spawn(|| raw_measure(|| Active.execute())).join().unwrap(); assert_eq!(result.1, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { let (_, parent) = raw_measure(|| std::thread::spawn(|| raw_measure(|| Active.execute())).join().unwrap()); assert_eq!(parent, 0); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn allocation_standard_nonzero_assertion_preserves_but_does_not_prove_zero_scope() {
+    assert!(binds(
+        "#[test] fn proof() { assert_ne!(unknown(), 0); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(binds(
+        "use std::assert_ne as different; #[test] fn proof() { different!(1, 2); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { let (_, count) = raw_measure(|| Active.execute()); assert_ne!(count, 1); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { assert_ne!(1, 1); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    assert!(!binds(
+        "macro_rules! assert_ne { ($($args:tt)*) => { return; } } #[test] fn proof() { assert_ne!(1, 2); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn allocation_pattern_macro_requires_standard_origin_and_no_unknown_guard() {
+    assert!(binds(
+        "#[test] fn proof() { assert!(matches!(unknown(), Some(_))); let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }",
+        "invoke"
+    ));
+    for before in [
+        "assert!(matches!(false, true));",
+        "assert_ne!(false, false);",
+        "assert!(matches!(unknown(), Some(_) if { return; true }));",
+        "macro_rules! matches { ($($args:tt)*) => { return; } } matches!(unknown(), _);",
+    ] {
+        assert!(!binds(
+            &format!(
+                "#[test] fn proof() {{ {before} let (_, count) = raw_measure(|| Active.execute()); assert_eq!(count, 0); }}"
+            ),
+            "invoke"
+        ));
+    }
+}
+
+#[test]
+fn allocation_value_match_continuation_never_donates_unproved_arm_evidence() {
+    assert!(binds(
+        "#[test] fn proof() { let owner: Active = match unknown() { Some(value) => value, None => panic!(\"missing\") }; let (_, count) = raw_measure(|| drop(owner)); assert_eq!(count, 0); }",
+        "drop"
+    ));
+    for value in ["()", "((1, (2, 3)), 4)", "{ ((1, 2),) }"] {
+        assert!(binds(
+            &format!(
+                "#[test] fn proof() {{ match unknown() {{ _ => {value} }}; measured(|| Active.execute()); }}"
+            ),
+            "invoke",
+        ));
+    }
+    for body in [
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { true => assert_eq!(count, 0), false => () };",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { true => return, false => () }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { _ => opaque!() }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { _ => panic!() }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| match unknown() { _ => Active.execute() }); assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { _ => diverging_helper() }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match true { true => panic!(), false => () }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { _ if { return; true } => (), _ => () }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { true => (1, (panic!(),)), false => () }; assert_eq!(count, 0);",
+        "let (_, count) = raw_measure(|| Active.execute()); match unknown() { _ => (((opaque!(),),),) }; assert_eq!(count, 0);",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn unknown_or_conflicting_provider_roles_are_not_measurement_authority() {
+    for marker in [
+        "pkthere-allocation-provider|allocation-count|closure-argument-1",
+        "pkthere-allocation-provider|invented|closure-argument-0",
+    ] {
+        let mut input = fixture("#[test] fn proof() { measured(|| Active.execute()); }");
+        let provider = input
+            .functions
+            .iter_mut()
+            .find(|function| function.name == "observe_heap")
+            .unwrap();
+        provider.attributes = vec![syn::parse_quote!(#[doc = #marker])];
+        let binding = AllocationBindings::new(&input);
+        let proof = input
+            .functions
+            .iter()
+            .find(|function| function.name == "proof")
+            .unwrap();
+        assert!(!binding.provider_errors().is_empty());
+        assert!(binding.measure(proof).counters.is_empty());
+    }
+}
+
+#[test]
+fn typed_local_resolves_exact_owner_without_borrow_or_decoy_credit() {
+    assert!(binds(
+        "fn produce() -> Option<Active> { Some(Active) } #[test] fn proof() { let owner: Active = produce().unwrap(); measured(|| drop(owner)); }",
+        "drop"
+    ));
+    assert!(binds(
+        "fn produce() -> Option<Active> { Some(Active) } #[test] fn proof() { let owner: Active = produce().unwrap(); measured(|| owner.execute()); }",
+        "invoke"
+    ));
+    for ty in ["&Active", "crate::decoy::Owner"] {
+        assert!(!binds(
+            &format!(
+                "#[test] fn proof() {{ let owner: {ty} = produce().unwrap(); measured(|| drop(owner)); }}"
+            ),
+            "drop"
+        ));
+    }
+    for body in [
+        "struct Active; let owner: Active = Active; measured(|| drop(owner));",
+        "struct Active {} let owner = Active {}; measured(|| drop(owner));",
+        "type Active = crate::decoy::Owner; let owner: Active = crate::decoy::Owner; measured(|| drop(owner));",
+    ] {
+        assert!(!binds(&format!("#[test] fn proof() {{ {body} }}"), "drop"));
+    }
+}
+
+#[test]
+fn exact_generic_inherent_owner_dispatch_rejects_competing_impls() {
+    for competing in [false, true] {
+        let extra = if competing {
+            "trait Unrelated { fn perform(self); } impl<T> Unrelated for Container<T> { fn perform(self) {} }"
+        } else {
+            ""
+        };
+        let mut input = fixture(&format!(
+            r#"
+            struct Container<T>(T);
+            impl<T> Container<T> {{
+                #[doc = "pkthere-allocation-owner|generic-operation|hot"]
+                fn perform(self) {{}}
+            }}
+            {extra}
+            fn produce() -> Option<Container<u8>> {{ Some(Container(3)) }}
+            #[test] fn proof() {{ let owner: Container<u8> = produce().unwrap(); measured(|| owner.perform()); }}
+        "#
+        ));
+        input
+            .types
+            .insert("target0::deep::renamed::Container".into(), 1);
+        let binding = AllocationBindings::new(&input);
+        let proof = input
+            .functions
+            .iter()
+            .find(|function| function.name == "proof")
+            .unwrap();
+        assert_eq!(
+            binding.binds(
+                &binding.measure(proof),
+                proof,
+                "generic-operation",
+                "invoke"
+            ),
+            !competing
+        );
+    }
+}
+
+#[test]
+fn tuple_and_standard_result_projection_keep_exact_payload_origin() {
+    for body in [
+        "fn produce() -> (Active, crate::decoy::Owner) { (Active, crate::decoy::Owner) } #[test] fn proof() { let (owner, _) = produce(); measured(|| drop(owner)); }",
+        "fn produce() -> (Active, crate::decoy::Owner) { (Active, crate::decoy::Owner) } #[test] fn proof() { let owner = produce().0; measured(|| drop(owner)); }",
+        "fn produce() -> Result<Active, ()> { Ok(Active) } #[test] fn proof() { let owner = produce().expect(\"actual payload\"); measured(|| drop(owner)); }",
+        "fn produce() -> Option<Active> { Some(Active) } #[test] fn proof() { let owner = produce().unwrap(); measured(|| drop(owner)); }",
+    ] {
+        assert!(binds(body, "drop"), "{body}");
+    }
+    for body in [
+        "fn produce() -> (Active, crate::decoy::Owner) { (Active, crate::decoy::Owner) } #[test] fn proof() { let (_, owner) = produce(); measured(|| drop(owner)); }",
+        "type Result<T> = crate::decoy::Owner; fn produce() -> Result<Active> { crate::decoy::Owner } #[test] fn proof() { let owner = produce().unwrap(); measured(|| drop(owner)); }",
+    ] {
+        assert!(!binds(body, "drop"), "{body}");
+    }
+}
+
+#[test]
+fn exact_standard_drop_alias_rejects_project_namespace_impostors() {
+    assert!(binds(
+        "use std::mem::drop as retire; #[test] fn proof() { measured(|| retire(Active)); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "mod std { pub mod mem { pub fn drop<T>(_: T) {} } } #[test] fn proof() { measured(|| std::mem::drop(Active)); }",
+        "drop"
+    ));
+}
+
+#[test]
+fn tuple_drop_visits_owned_fields_but_not_references_or_unchecked_payloads() {
+    assert!(binds(
+        "#[test] fn proof() { measured(|| drop((crate::decoy::Owner, Active))); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "#[test] fn proof() { measured(|| drop((crate::decoy::Owner, &Active))); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "fn produce() -> Option<Active> { None } #[test] fn proof() { measured(|| drop(produce())); }",
+        "drop"
+    ));
+}
+
+#[test]
+fn discarded_tail_value_cannot_impersonate_returned_counter_payload() {
+    assert!(!binds(
+        "trait Dummy { fn execute(self); } impl Dummy for () { fn execute(self) {} } fn produce() -> Active { Active } #[test] fn proof() { let (owner, _) = measured(|| { produce(); }); measured(|| owner.execute()); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn exact_borrowed_receiver_does_not_turn_borrow_into_drop_ownership() {
+    let mut input = fixture("#[test] fn proof() { measured(|| (&Active).inspect()); }");
+    let syntax = syn::parse_file(r#"impl Owner { #[doc = "pkthere-allocation-owner|borrowed-operation|hot"] fn inspect(&self) {} }"#).unwrap();
+    input.functions.extend(collect_function_records_in_module(
+        "other/borrow.rs",
+        &syntax,
+        false,
+        "target0::actual".into(),
+    ));
+    input.modules.push(("target0::actual".into(), syntax));
+    let binding = AllocationBindings::new(&input);
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    let measurement = binding.measure(proof);
+    assert!(binding.binds(&measurement, proof, "borrowed-operation", "invoke"));
+    assert!(!binding.binds(&measurement, proof, "actual-drop", "drop"));
+    assert!(!binds(
+        "#[test] fn proof() { measured(|| (&Active).execute()); }",
+        "invoke"
+    ));
+}
+
+#[test]
+fn anonymous_lifetime_impl_is_universal_but_static_specialization_is_not() {
+    for lifetime in ["'_", "'static"] {
+        let mut input = fixture(&format!(
+            r#"
+            struct Holder<'a>(&'a ());
+            impl Holder<{lifetime}> {{ #[doc = "pkthere-allocation-owner|lifetime-operation|hot"] fn inspect(&self) {{}} }}
+            #[test] fn proof() {{ let owner: Holder<'_> = Holder(&()); measured(|| owner.inspect()); }}
+        "#
+        ));
+        input
+            .types
+            .insert("target0::deep::renamed::Holder".into(), 1);
+        let binding = AllocationBindings::new(&input);
+        let proof = input
+            .functions
+            .iter()
+            .find(|function| function.name == "proof")
+            .unwrap();
+        assert_eq!(
+            binding.binds(
+                &binding.measure(proof),
+                proof,
+                "lifetime-operation",
+                "invoke"
+            ),
+            lifetime == "'_"
+        );
+    }
+}
+
+#[test]
+fn joined_standard_thread_executes_only_its_own_measured_closure() {
+    for body in [
+        "#[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())).join().unwrap(); }",
+        "use std::thread::spawn as launch; #[test] fn proof() { let actor = launch(|| measured(|| Active.execute())); actor.join().expect(\"joined\"); }",
+    ] {
+        assert!(binds(body, "invoke"), "{body}");
+    }
+    for body in [
+        "#[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())); }",
+        "#[test] fn proof() { measured(|| std::thread::spawn(|| Active.execute()).join().unwrap()); }",
+        "mod std { pub mod thread { pub fn spawn<F>(_: F) {} } } #[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())).join(); }",
+        "#[test] fn proof() { let std = (); std::thread::spawn(|| measured(|| Active.execute())).join(); }",
+    ] {
+        assert!(!binds(body, "invoke"), "{body}");
+    }
+    let mut input = fixture(
+        "#[test] fn proof() { std::thread::spawn(|| measured(|| Active.execute())).join().unwrap(); }",
+    );
+    input.standard_library_targets.clear();
+    let binding = AllocationBindings::new(&input);
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    assert!(binding.measure(proof).counters.is_empty());
+}
+
+#[test]
+fn finite_literal_array_iteration_does_not_execute_empty_or_broken_paths() {
+    assert!(binds(
+        "#[test] fn proof() { for (flag, _) in [(true, 1)] { if flag { measured(|| Active.execute()); } } }",
+        "invoke"
+    ));
+    for body in [
+        "for _ in [] { measured(|| Active.execute()); }",
+        "for _ in [1] { if true { break; } measured(|| Active.execute()); }",
+        "for flag in [false] { if flag { measured(|| Active.execute()); } }",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}

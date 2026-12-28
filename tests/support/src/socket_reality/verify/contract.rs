@@ -1,6 +1,6 @@
-use super::model::{VerificationError, VerificationErrorKind};
 use crate::socket_reality::case::{RealityCase, RealityOperation};
-use pkthere_socket_policy::SocketRole;
+use crate::socket_reality::verify::model::{VerificationError, VerificationErrorKind};
+use pkthere_socket_policy::v1::SocketRole;
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
 
@@ -11,6 +11,12 @@ pub(super) fn require_case_contract(case: RealityCase) -> Result<(), Verificatio
                 && case.socket_type == Type::DGRAM
                 && case.policy_role == SocketRole::Listener
                 && case.connection_scenario.direct_connected() == Some(false)
+        }
+        RealityOperation::ServingReceiveError => {
+            case.protocol == SupportedProtocol::UDP
+                && case.socket_type == Type::DGRAM
+                && case.policy_role == SocketRole::Upstream
+                && case.connection_scenario.direct_connected() == Some(true)
         }
         RealityOperation::DatagramDisconnect => {
             case.protocol == SupportedProtocol::UDP

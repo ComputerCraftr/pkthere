@@ -1,7 +1,8 @@
 use super::{
     ProcessIcmpLock, acquire_icmp_dgram_session_lock, acquire_raw_icmp_lock, icmp_lock_path,
 };
-use crate::timing::{RAW_ICMP_LOCK_WAIT, TEST_POLL_INTERVAL};
+use crate::timing::RAW_ICMP_LOCK_WAIT;
+use crate::timing::TEST_POLL_INTERVAL;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
@@ -23,11 +24,12 @@ fn raw_lock_path_is_scoped_and_lock_is_reacquirable() {
     )
     .expect("first RAW lock");
     drop(guard);
-    acquire_raw_icmp_lock(
+    let reacquired = acquire_raw_icmp_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
         "raw_lock_path_is_scoped_and_lock_is_reacquirable",
     )
     .expect("reacquired RAW lock");
+    drop(reacquired);
 }
 
 #[test]
@@ -50,11 +52,12 @@ fn raw_and_dgram_tests_share_one_icmp_wire_lock() {
         "RAW and DGRAM lock attempts must use the same OS lock file"
     );
     drop(raw_guard);
-    acquire_icmp_dgram_session_lock(
+    let dgram_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
         "raw_and_dgram_tests_share_one_icmp_wire_lock_reacquire",
     )
     .expect("acquire DGRAM lock after RAW guard release");
+    drop(dgram_guard);
 }
 
 #[test]

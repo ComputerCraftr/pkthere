@@ -1,18 +1,32 @@
-use super::tests::{activate_upstream_session, pending_client_lock, reserve_data_send};
-use super::{
-    DeferredPeerControl, FlowMutationError, FlowRuntimeState, PendingIcmpClientLock,
-    ReplyIdHandshakeAck, ReplyIdHandshakeBegin, ReplyIdHandshakeInvariantError, ResetChallenge,
-    UpstreamRecoveryRequest, UpstreamSessionRecovery,
-};
+#[cfg(not(any(loom, miri)))]
+use crate::allocation_test_support::count_allocations;
+use crate::allocation_test_support::count_payload_copies;
 use crate::cli::SupportedProtocol;
 use crate::diagnostics::PacketTraceId;
 use crate::endpoint::LogicalEndpoint;
 use crate::flow_key::ClientFlowKey;
+use crate::flow_state::FlowReaderLane;
+use crate::flow_state::PendingClientControl;
+use crate::flow_state::PreparedTxSessionIdentityV1;
+use crate::flow_state::RecoveryInitialSendCompletionV1;
+use crate::flow_state::ResetChallengeIssue;
+use crate::flow_state::ResetResponseBudget;
+use crate::flow_state::TxHandshakeAckExecutionV1::Observed;
+use crate::flow_state::test_support::activate_upstream_session;
+use crate::flow_state::tests::{pending_client_lock, reserve_data_send};
+use crate::flow_state::{
+    DeferredPeerControl, FlowMutationError, FlowRuntimeStateV1, PendingIcmpClientLock,
+    ReplyIdHandshakeAck, ReplyIdHandshakeBegin, ReplyIdHandshakeInvariantError, ResetChallenge,
+    UpstreamRecoveryRequest, UpstreamSessionRecovery,
+};
+use crate::net::framing_shim::ICMP_TUNNEL_EXPLICIT_RESET_REQUIRED_LEN;
 use crate::net::framing_shim::{
     PoolGeneration, RejectedFrameEvidence, ResetRequired, SessionId, SessionKey,
 };
-use crate::net::icmp_sequence::SharedIcmpSequenceState;
+use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 use crate::net::payload::PayloadEvent;
+use crate::worker_support::ScriptedCandidateAckSendHarnessV1;
+use crate::worker_support::ScriptedControlSendHarnessV1;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
@@ -25,7 +39,7 @@ fn pending_with_session(
         .inbound
         .map_or(1, |flow| flow.src.id());
     pending.session_key = Some(session_key);
-    pending.observed_control = Some(super::PendingClientControl::Negotiate { reply_id });
+    pending.observed_control = Some(PendingClientControl::Negotiate { reply_id });
     pending.reset_challenge = 0;
     pending.reset_evidence = None;
     pending
@@ -41,7 +55,7 @@ fn pending_with_challenge(
         .inbound
         .map_or(1, |flow| flow.src.id());
     pending.session_key = Some(session_key);
-    pending.observed_control = Some(super::PendingClientControl::ChallengeNegotiate {
+    pending.observed_control = Some(PendingClientControl::ChallengeNegotiate {
         reply_id,
         receiver_generation: challenge.receiver_generation,
     });
@@ -51,55 +65,67 @@ fn pending_with_challenge(
 }
 
 fn recover_upstream_session(
-    state: &FlowRuntimeState,
-    sequences: &SharedIcmpSequenceState,
+    state: &FlowRuntimeStateV1,
+    sequences: &IcmpSequenceArenaOwnerV1,
     reset: ResetRequired,
     expected_ack_destination_id: u16,
     now: Instant,
     absolute_deadline: Instant,
     started_s: u64,
 ) -> Result<UpstreamSessionRecovery, ReplyIdHandshakeInvariantError> {
+    let sequence_capability = sequences.worker_capability();
     let transition = state.reserve_client_flow();
-    let result = match state.recover_upstream_session_under(
-        &transition,
-        UpstreamRecoveryRequest {
-            sequences,
-            reset,
-            expected_ack_destination_id,
-            observed_at: now,
-            absolute_deadline,
-            started_s,
-        },
-    ) {
+    let operation = UpstreamRecoveryRequest::new(
+        &sequence_capability,
+        reset,
+        expected_ack_destination_id,
+        now,
+        absolute_deadline,
+        started_s,
+        PreparedTxSessionIdentityV1::prepared_for_test(
+            reset.rejected_session(),
+            SessionKey::for_tests_with(SessionId::new(800).expect("replacement session"), 0),
+        ),
+    )
+    .expect("test recovery identity is bound")
+    .bind_execution(transition);
+    #[cfg(not(any(loom, miri)))]
+    let result = {
+        let (result, allocations) = count_allocations(|| operation.execute());
+        assert_eq!(
+            allocations, 0,
+            "bound recovery cannot allocate while its gate is closed"
+        );
+        result
+    };
+    #[cfg(any(loom, miri))]
+    let result = operation.execute();
+    match result {
         Ok(recovery) => Ok(recovery),
         Err(FlowMutationError::Operation(error)) => Err(error),
         Err(FlowMutationError::Authority(_)) => Err(ReplyIdHandshakeInvariantError),
-    };
-    if let Ok(UpstreamSessionRecovery::Recovered {
-        retired_sessions, ..
-    }) = &result
-    {
-        sequences.retire_outbound_sessions(retired_sessions);
     }
-    result
 }
 
 fn promote_ready_with_replay(
-    state: &FlowRuntimeState,
+    state: &FlowRuntimeStateV1,
     session_id: SessionId,
-    drain_until: Instant,
+    sequence_state: &IcmpSequenceArenaOwnerV1,
 ) -> Result<bool, super::PendingIcmpClientLockMismatch> {
-    let sequence_state = SharedIcmpSequenceState::new();
-    let mut sequence_cache = sequence_state.cache();
-    let transition = state.reserve_client_flow();
-    match state.promote_ready_icmp_client_session_with_replay_under(
-        &transition,
-        session_id,
-        drain_until,
-        &sequence_state,
-        &mut sequence_cache,
-    ) {
-        Ok(promoted) => Ok(promoted),
+    let read = state
+        .try_topology_read(FlowReaderLane::new(0))
+        .map_err(|_| super::PendingIcmpClientLockMismatch)?;
+    let candidate = match state.admission_snapshot_with_read(&read) {
+        Ok(snapshot) => snapshot
+            .for_packet(Some(session_id))
+            .into_rx_promotable_candidate(),
+        Err(_) => None,
+    };
+    read.release();
+    let candidate = candidate.ok_or(super::PendingIcmpClientLockMismatch)?;
+    let worker_sequences = sequence_state.worker_shared();
+    match candidate.execute_control_plane(state, &worker_sequences) {
+        Ok(promoted) => Ok(promoted.is_some()),
         Err(FlowMutationError::Operation(error)) => Err(error),
         Err(FlowMutationError::Authority(error)) => {
             panic!("test ready-session promotion lost flow authority: {error}")
@@ -109,14 +135,14 @@ fn promote_ready_with_replay(
 
 #[test]
 fn stateless_receiver_restart_challenge_is_bounded_and_consumed_by_recovery_negotiation() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let peer = pending_client_lock();
     let rejected = RejectedFrameEvidence::Data {
         session: SessionId::new(77).expect("rejected session"),
         sequence: 12,
     };
     let now = Instant::now();
-    let super::ResetChallengeIssue::Created(challenge) = state
+    let ResetChallengeIssue::Created(challenge) = state
         .issue_client_reset_challenge(peer.flow_key, rejected, now, now + Duration::from_secs(1))
         .expect("create stateless reset challenge")
     else {
@@ -142,9 +168,8 @@ fn stateless_receiver_restart_challenge_is_bounded_and_consumed_by_recovery_nego
     );
     assert_eq!(
         state
-            .set_pending_icmp_client_lock_until(
+            .set_pending_icmp_client_lock_at(
                 recovery,
-                1,
                 PacketTraceId {
                     worker_id: 0,
                     c2u: true,
@@ -152,14 +177,13 @@ fn stateless_receiver_restart_challenge_is_bounded_and_consumed_by_recovery_nego
                 },
                 13,
                 now,
-                now + Duration::from_secs(1),
             )
             .expect("challenge-authorized recovery negotiation"),
         super::PendingIcmpClientLockSet::Started
     );
     assert!(
         state
-            .sessions
+            .session_pool_rx
             .lock()
             .unwrap()
             .reset_recovery
@@ -171,7 +195,7 @@ fn stateless_receiver_restart_challenge_is_bounded_and_consumed_by_recovery_nego
 
 #[test]
 fn stateless_receiver_restart_challenge_table_never_exceeds_protocol_capacity() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
     for index in 0..=super::MAX_STATELESS_RESET_CHALLENGES {
         let endpoint_id = u16::try_from(index + 1).expect("test endpoint ID");
@@ -198,7 +222,7 @@ fn stateless_receiver_restart_challenge_table_never_exceeds_protocol_capacity() 
     }
     assert_eq!(
         state
-            .sessions
+            .session_pool_rx
             .lock()
             .unwrap()
             .reset_recovery
@@ -210,12 +234,11 @@ fn stateless_receiver_restart_challenge_table_never_exceeds_protocol_capacity() 
 
 #[test]
 fn conflicting_generation_challenge_is_reused_and_consumed_once() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let initial = pending_client_lock();
     state
         .set_pending_icmp_client_lock(
             initial,
-            1,
             PacketTraceId {
                 worker_id: 0,
                 c2u: true,
@@ -246,7 +269,7 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
             now + Duration::from_secs(1),
         )
         .expect("create reset challenge");
-    let super::ResetChallengeIssue::Created(challenge) = first else {
+    let ResetChallengeIssue::Created(challenge) = first else {
         panic!("first conflict creates a challenge");
     };
     assert_eq!(
@@ -269,9 +292,8 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
     );
     assert_eq!(
         state
-            .set_pending_icmp_client_lock_until(
+            .set_pending_icmp_client_lock_at(
                 replacement,
-                2,
                 PacketTraceId {
                     worker_id: 0,
                     c2u: true,
@@ -279,16 +301,14 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
                 },
                 0,
                 now,
-                now + Duration::from_secs(1),
             )
             .expect("challenge-authorized replacement"),
         super::PendingIcmpClientLockSet::Started
     );
     assert_eq!(
         state
-            .set_pending_icmp_client_lock_until(
+            .set_pending_icmp_client_lock_at(
                 replacement,
-                2,
                 PacketTraceId {
                     worker_id: 0,
                     c2u: true,
@@ -296,7 +316,6 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
                 },
                 0,
                 now,
-                now + Duration::from_secs(1),
             )
             .expect("known staged replacement is idempotent"),
         super::PendingIcmpClientLockSet::Reused
@@ -305,19 +324,20 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
     assert_eq!(snapshot.reset_recovery.reset_challenges_created, 1);
     assert_eq!(snapshot.reset_recovery.reset_challenges_reused, 1);
     assert_eq!(snapshot.reset_recovery.reset_challenges_consumed, 1);
-    assert_eq!(state.client_receive_session_id(), initial.session_id());
+    assert_eq!(
+        crate::flow_state::client_receive_session_id_for_test(&state),
+        initial.session_id()
+    );
+    let replacement_sequences = state.prepared_client_sequence_state_for_candidate_fixture();
     state
-        .mark_client_candidate_acknowledged(
-            replacement.session_key.expect("replacement session key"),
-            now,
-        )
+        .admit_and_ack_client_candidate_for_test(&replacement_sequences, replacement, now)
         .expect("mark replacement ACK sent");
     assert_eq!(
-        promote_ready_with_replay(&state, replacement_session, now + Duration::from_secs(1)),
+        promote_ready_with_replay(&state, replacement_session, &replacement_sequences),
         Ok(true)
     );
     assert_eq!(
-        state.client_receive_session_id(),
+        crate::flow_state::client_receive_session_id_for_test(&state),
         Some(replacement_session),
         "the old generation remains active until first valid replacement data"
     );
@@ -325,31 +345,49 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
 
 #[test]
 fn reset_response_budget_is_independently_packet_and_byte_bounded() {
-    let state = FlowRuntimeState::new();
-    let peer_flow = pending_client_lock().flow_key;
     let now = Instant::now();
-    let response_bytes =
-        u32::try_from(crate::net::framing_shim::ICMP_TUNNEL_EXPLICIT_RESET_REQUIRED_LEN)
-            .expect("reset-required length fits u32");
-    assert!(state.reserve_client_reset_response(peer_flow, now, response_bytes));
-    assert!(state.reserve_client_reset_response(peer_flow, now, response_bytes));
-    assert!(!state.reserve_client_reset_response(peer_flow, now, response_bytes));
-    assert!(state.reserve_client_reset_response(peer_flow, now + Duration::from_secs(1), 128));
-    assert!(!state.reserve_client_reset_response(peer_flow, now + Duration::from_secs(1), 453));
-    assert_eq!(
-        state
-            .session_pool_snapshot()
-            .reset_recovery
-            .reset_responses_rate_limited,
-        2
-    );
+    let mut global = ResetResponseBudget::global();
+    let mut peer = ResetResponseBudget::new_at(now);
+    let response_bytes = u32::try_from(ICMP_TUNNEL_EXPLICIT_RESET_REQUIRED_LEN)
+        .expect("reset-required length fits u32");
+    assert!(super::ResetResponseBudget::reserve_with(
+        &mut global,
+        &mut peer,
+        now,
+        response_bytes,
+    ));
+    assert!(super::ResetResponseBudget::reserve_with(
+        &mut global,
+        &mut peer,
+        now,
+        response_bytes,
+    ));
+    assert!(!super::ResetResponseBudget::reserve_with(
+        &mut global,
+        &mut peer,
+        now,
+        response_bytes,
+    ));
+    let refilled = now + Duration::from_secs(1);
+    assert!(super::ResetResponseBudget::reserve_with(
+        &mut global,
+        &mut peer,
+        refilled,
+        128,
+    ));
+    assert!(!super::ResetResponseBudget::reserve_with(
+        &mut global,
+        &mut peer,
+        refilled,
+        453,
+    ));
 }
 
 #[test]
 fn reset_response_budget_reservation_is_all_or_nothing() {
     let now = Instant::now();
-    let mut global = super::ResetResponseBudget::with_limits(2, 0, 128, 0);
-    let mut peer = super::ResetResponseBudget::with_limits(0, 0, 128, 0);
+    let mut global = ResetResponseBudget::with_limits(2, 0, 128, 0);
+    let mut peer = ResetResponseBudget::with_limits(0, 0, 128, 0);
 
     assert!(!super::ResetResponseBudget::reserve_with(
         &mut global,
@@ -365,23 +403,49 @@ fn reset_response_budget_reservation_is_all_or_nothing() {
 
 #[test]
 fn reset_response_budget_contention_suppresses_without_waiting() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let peer_flow = pending_client_lock().flow_key;
     let now = Instant::now();
-    let session_guard = state.sessions.lock().expect("hold session authority");
-    assert!(!state.reserve_client_reset_response(peer_flow, now, 64));
-    drop(session_guard);
+    let session_entered = std::sync::Barrier::new(2);
+    let session_release = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker_state = &state;
+        let worker_entered = &session_entered;
+        let worker_release = &session_release;
+        scope.spawn(move || {
+            let _session_guard = worker_state
+                .sessions
+                .lock()
+                .expect("hold session authority");
+            worker_entered.wait();
+            worker_release.wait();
+        });
+        session_entered.wait();
+        assert!(!state.reserve_client_reset_response(peer_flow, now, 64));
+        session_release.wait();
+    });
 
-    let global_guard = super::global_reset_response_budget()
-        .lock()
-        .expect("hold global reset budget");
-    assert!(!state.reserve_client_reset_response(peer_flow, now, 64));
-    drop(global_guard);
+    let budget_entered = std::sync::Barrier::new(2);
+    let budget_release = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker_entered = &budget_entered;
+        let worker_release = &budget_release;
+        scope.spawn(move || {
+            let _global_guard = super::global_reset_response_budget()
+                .lock()
+                .expect("hold global reset budget");
+            worker_entered.wait();
+            worker_release.wait();
+        });
+        budget_entered.wait();
+        assert!(!state.reserve_client_reset_response(peer_flow, now, 64));
+        budget_release.wait();
+    });
 }
 
 #[test]
 fn reset_response_budget_retains_subsecond_refill_remainder() {
-    let mut budget = super::ResetResponseBudget::with_limits(1, 1, 64, 64);
+    let mut budget = ResetResponseBudget::with_limits(1, 1, 64, 64);
     let origin = budget.last_refill;
 
     assert!(budget.reserve(origin, 1));
@@ -394,26 +458,23 @@ fn reset_response_budget_retains_subsecond_refill_remainder() {
 
 #[test]
 fn reset_challenge_rng_failures_are_typed_and_zero_is_rejected() {
-    let failure = super::fresh_nonzero_challenge_with(|_| Err("injected failure".to_owned()))
-        .expect_err("RNG failure must not create a challenge");
+    let failure =
+        super::fresh_nonzero_challenge_from_test_result(Err("injected failure".to_owned()))
+            .expect_err("RNG failure must not create a challenge");
     assert!(failure.to_string().contains("injected failure"));
 
-    let zero = super::fresh_nonzero_challenge_with(|bytes| {
-        bytes.fill(0);
-        Ok(())
-    })
-    .expect_err("zero challenge must be rejected");
+    let zero = super::fresh_nonzero_challenge_from_test_result(Ok([0; 8]))
+        .expect_err("zero challenge must be rejected");
     assert!(zero.to_string().contains("produced zero"));
 }
 
 #[test]
 fn reset_challenge_expiry_is_absolute_and_allows_a_fresh_challenge() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let initial = pending_client_lock();
     state
         .set_pending_icmp_client_lock(
             initial,
-            1,
             PacketTraceId {
                 worker_id: 0,
                 c2u: true,
@@ -461,8 +522,24 @@ fn reset_challenge_expiry_is_absolute_and_allows_a_fresh_challenge() {
 
 #[test]
 fn sparse_candidate_expiry_does_not_retire_a_lower_ready_ordinal() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::with_handshake_timeout_for_test(Duration::from_secs(1));
     let now = Instant::now();
+    let initial = pending_client_lock();
+    state
+        .set_pending_icmp_client_lock(
+            initial,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 1,
+            },
+            0,
+        )
+        .expect("install initial client flow");
+    state
+        .reserve_client_flow()
+        .publish_locked(initial.flow_key)
+        .expect("publish initial flow");
     let generation = PoolGeneration::new(1).expect("test generation");
     let lower = SessionKey::new(
         generation.get(),
@@ -476,80 +553,70 @@ fn sparse_candidate_expiry_does_not_retire_a_lower_ready_ordinal() {
         SessionId::new(80).expect("expired session"),
     )
     .expect("expired key");
-    let transaction_key = |session_key| {
-        super::ControlTransactionKey::new(
-            state.flow_epoch(),
-            true,
-            None,
-            crate::net::payload::IcmpPayloadMeta::new_control(
-                1,
-                1,
-                0,
-                crate::net::framing_shim::IcmpTunnelControl::Negotiate(
-                    crate::net::framing_shim::ReplyIdNegotiation::negotiate_with_key(
-                        1,
-                        session_key,
-                    )
-                    .expect("test candidate negotiation"),
-                ),
-            ),
+    let sequences = state.prepared_client_sequence_state_for_candidate_fixture();
+    let lower_candidate = pending_with_session(initial, lower);
+    let lower_admission = state
+        .begin_rx_candidate_for_test(
+            &sequences,
+            lower_candidate,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 2,
+            },
+            0,
+            now,
         )
-    };
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        let mut ready = super::ReceiveCandidate::negotiating(
-            lower,
-            transaction_key(lower),
-            now + Duration::from_secs(1),
-        );
-        let mut next_installation_order = 0;
-        let permit = ready
-            .begin_ack_send(now, &mut next_installation_order)
-            .expect("lease candidate ACK")
-            .expect("candidate ACK lease");
-        ready
-            .complete_ack_send(permit, true)
-            .expect("complete candidate ACK");
-        sessions.client_pool.client_ready_sessions.push(ready);
-        sessions
-            .client_pool
-            .client_ready_sessions
-            .push(super::ReceiveCandidate::negotiating(
-                expired,
-                transaction_key(expired),
-                now,
-            ));
-    }
+        .expect("admit lower candidate");
+    state
+        .complete_candidate_reply_for_test(
+            &sequences,
+            lower_admission,
+            ScriptedCandidateAckSendHarnessV1::pass(),
+        )
+        .expect("lower candidate ACK succeeds");
+    let expired_candidate = pending_with_session(initial, expired);
+    let expired_admission = state
+        .begin_rx_candidate_for_test(
+            &sequences,
+            expired_candidate,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 3,
+            },
+            0,
+            now - Duration::from_secs(1) + Duration::from_nanos(1),
+        )
+        .expect("admit immediately expiring candidate");
+    state
+        .complete_candidate_reply_for_test(
+            &sequences,
+            expired_admission,
+            ScriptedCandidateAckSendHarnessV1::drop_send(),
+        )
+        .expect("modeled ACK loss remains coherent");
 
-    state.client_session_admission(now);
-    let sessions = state.sessions.lock().unwrap();
+    state.client_session_admission(now + Duration::from_nanos(2));
+    let lower_snapshot = state.rx_candidate_fixture_snapshot_v1(lower);
+    let expired_snapshot = state.rx_candidate_fixture_snapshot_v1(expired);
+    assert!(!lower_snapshot.0);
+    assert!(expired_snapshot.0);
+    assert_eq!(lower_snapshot.2, 1);
     assert!(
-        !sessions
-            .client_pool
-            .client_retired_ordinals
-            .is_retired(lower.ordinal())
-    );
-    assert!(
-        sessions
-            .client_pool
-            .client_retired_ordinals
-            .is_retired(expired.ordinal())
-    );
-    assert_eq!(sessions.client_pool.client_ready_sessions.len(), 1);
-    assert_eq!(
-        sessions.client_pool.client_ready_sessions[0].session_key,
-        lower
+        lower_snapshot
+            .1
+            .is_some_and(|(negotiating, _)| !negotiating)
     );
 }
 
 #[test]
 fn duplicate_candidate_negotiation_does_not_refresh_its_absolute_deadline() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::with_handshake_timeout_for_test(Duration::from_secs(1));
     let initial = pending_client_lock();
     state
         .set_pending_icmp_client_lock(
             initial,
-            1,
             PacketTraceId {
                 worker_id: 0,
                 c2u: true,
@@ -571,9 +638,8 @@ fn duplicate_candidate_negotiation_does_not_refresh_its_absolute_deadline() {
     let first_deadline = now + Duration::from_secs(1);
     assert_eq!(
         state
-            .set_pending_icmp_client_lock_until(
+            .set_pending_icmp_client_lock_at(
                 candidate,
-                2,
                 PacketTraceId {
                     worker_id: 0,
                     c2u: true,
@@ -581,16 +647,14 @@ fn duplicate_candidate_negotiation_does_not_refresh_its_absolute_deadline() {
                 },
                 0,
                 now,
-                first_deadline,
             )
             .expect("install candidate"),
         super::PendingIcmpClientLockSet::Started
     );
     assert_eq!(
         state
-            .set_pending_icmp_client_lock_until(
+            .set_pending_icmp_client_lock_at(
                 candidate,
-                3,
                 PacketTraceId {
                     worker_id: 0,
                     c2u: true,
@@ -598,16 +662,20 @@ fn duplicate_candidate_negotiation_does_not_refresh_its_absolute_deadline() {
                 },
                 0,
                 now,
-                now + Duration::from_secs(10),
             )
             .expect("duplicate candidate"),
         super::PendingIcmpClientLockSet::Reused
     );
-    let sessions = state.sessions.lock().unwrap();
-    assert!(sessions.client_pool.client_ready_sessions[0].is_negotiating());
+    let candidate_snapshot = state
+        .rx_candidate_fixture_snapshot_v1(candidate.session_key.expect("candidate session key"));
+    assert!(
+        candidate_snapshot
+            .1
+            .is_some_and(|(negotiating, _)| negotiating)
+    );
     assert_eq!(
-        sessions.client_pool.client_ready_sessions[0].absolute_deadline(),
-        first_deadline
+        candidate_snapshot.1.map(|(_, deadline)| deadline),
+        Some(first_deadline)
     );
 }
 
@@ -660,28 +728,28 @@ fn draining_overflow_evicts_the_earliest_absolute_expiry() {
 }
 
 #[test]
-fn reset_required_recovers_retained_first_payload_without_echoing_it() {
-    let state = FlowRuntimeState::new();
+#[doc = "pkthere-evidence|recovery-control-proxy-affinity|PACKET-THREAD-AFFINITY-001|production-core|native|net::flow_state::recovery_tests::reset_required_uses_zero_byte_control_proxy_without_echoing_worker_packet"]
+#[doc = "pkthere-allocation-supplement|recovery-control-proxy-no-growth-v1"]
+fn reset_required_uses_zero_byte_control_proxy_without_echoing_worker_packet() {
+    let state = FlowRuntimeStateV1::new();
     activate_upstream_session(&state, 41);
-    let sequences = SharedIcmpSequenceState::new();
+    let sequences = IcmpSequenceArenaOwnerV1::new();
     let session = SessionId::new(41).expect("active session");
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"recover-me");
     let now = Instant::now();
-    let (retention, payload_copies) = crate::allocation_test_support::count_payload_copies(|| {
+    let (retention, payload_copies) = count_payload_copies(|| {
         state.retain_first_upstream_recovery_payload(
-            session,
-            7,
             &event,
             None,
-            now,
-            now + Duration::from_secs(1),
+            (now, now + Duration::from_secs(1)),
+            RecoveryInitialSendCompletionV1::scripted_sent(session, 7),
         )
     });
     assert!(retention.owns_recovery());
     assert_eq!(payload_copies, 1);
-    let mut sequence_cache = sequences.cache();
+    let mut sequence_cache = sequences.worker_capability();
     assert_eq!(
-        reserve_data_send(&sequences, &mut sequence_cache, session, 7).complete(true),
+        reserve_data_send(&sequences, &mut sequence_cache, session, 7).complete_success(),
         None
     );
     let reset = ResetRequired::new(
@@ -690,7 +758,7 @@ fn reset_required_recovers_retained_first_payload_without_echoing_it() {
         Some(PoolGeneration::new(1).expect("receiver generation")),
         NonZeroU64::new(55).expect("challenge"),
     );
-    let (recovery, recovery_copies) = crate::allocation_test_support::count_payload_copies(|| {
+    let (recovery, recovery_copies) = count_payload_copies(|| {
         recover_upstream_session(
             &state,
             &sequences,
@@ -702,173 +770,57 @@ fn reset_required_recovers_retained_first_payload_without_echoing_it() {
         )
     });
     assert_eq!(recovery_copies, 0);
+    let UpstreamSessionRecovery::Recovered {
+        handshake,
+        sequence_publication,
+        ..
+    } = recovery.expect("generation recovery")
+    else {
+        panic!("generation recovery did not start a replacement handshake");
+    };
     assert!(matches!(
-        recovery,
-        Ok(UpstreamSessionRecovery::Recovered {
-            handshake: ReplyIdHandshakeBegin::Started {
-                buffered_len: 10,
-                ..
-            },
+        handshake,
+        ReplyIdHandshakeBegin::Started {
+            buffered_len: 0,
             ..
-        })
+        }
     ));
-    let lease = state
-        .lease_due_upstream_reply_id_negotiation(now)
-        .expect("recovery negotiation lease");
-    assert_eq!(lease.reset_challenge, 55);
-    assert_ne!(lease.session_id, session);
-}
-
-#[test]
-fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
-    let state = FlowRuntimeState::with_session_pool_size(2);
-    activate_upstream_session(&state, 41);
-    let sequences = SharedIcmpSequenceState::new();
-    let rejected = SessionId::new(41).expect("active session");
-    state
-        .maintain_upstream_session_pool(2002)
-        .expect("create same-generation reserves");
-    let mut ready = Vec::new();
-    while let Some(candidate) = state.lease_due_upstream_reply_id_negotiation(Instant::now()) {
-        let candidate_session_id = candidate.session_id;
-        let sequence = u16::try_from(ready.len()).expect("test sequence");
-        state
-            .record_upstream_negotiation_sequence(&candidate, sequence)
-            .expect("record reserve negotiation");
-        state.complete_upstream_reply_id_negotiation_send(
-            candidate,
-            sequence,
-            true,
-            Instant::now(),
-        );
-        assert!(matches!(
-            state
-                .ack_upstream_reply_id_handshake(2002, candidate_session_id.get(), sequence, None,),
-            ReplyIdHandshakeAck::ReserveReady { .. }
-        ));
-        ready.push(candidate_session_id);
-    }
-    assert_eq!(ready.len(), 2);
-
-    let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"owned");
-    let now = Instant::now();
-    assert!(
-        state
-            .retain_first_upstream_recovery_payload(
-                rejected,
-                7,
-                &event,
-                None,
-                now,
-                now + Duration::from_secs(1),
-            )
-            .owns_recovery()
-    );
-    let mut sequence_cache = sequences.cache();
-    assert_eq!(
-        reserve_data_send(&sequences, &mut sequence_cache, rejected, 7).complete(true),
-        None
-    );
-    let in_flight = reserve_data_send(&sequences, &mut sequence_cache, rejected, 8);
-    let reset = ResetRequired::new(
-        rejected,
-        7,
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .upstream_pool
-            .upstream_active_key
-            .map(SessionKey::generation),
-        NonZeroU64::new(55).expect("challenge"),
-    );
-
-    let first_recovery = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                recover_upstream_session(
-                    &state,
-                    &sequences,
-                    reset,
-                    2002,
-                    now,
-                    now + Duration::from_secs(2),
-                    2,
-                )
-            })
-            .join()
-            .expect("recovery worker completes")
-    })
-    .expect("same-generation recovery");
-    assert_eq!(
-        in_flight.complete(true),
-        None,
-        "superseded-session completion remains valid after fallback"
-    );
-    assert!(
-        matches!(
-            &first_recovery,
-            UpstreamSessionRecovery::Recovered {
-                handshake: ReplyIdHandshakeBegin::Ignored,
-                retired_sessions,
-            } if retired_sessions == &vec![rejected]
-        ),
-        "retirement supersedes new allocations while the existing Arc-backed lease remains valid"
-    );
-    assert_eq!(state.upstream_session_id(), Some(ready[0]));
-    assert_eq!(state.session_pool_snapshot().pool.ready, 1);
-    assert_eq!(state.session_pool_snapshot().metrics.normal_handoffs, 1);
-    assert!(
-        state.lease_due_upstream_reply_id_negotiation(now).is_none(),
-        "same-generation fallback must not start a replacement generation"
-    );
-    let retry = state
-        .lease_due_upstream_recovery_payload(now)
-        .expect("recovery state remains coherent")
-        .expect("owned payload follows the selected reserve");
-    assert_eq!(retry.token.session, ready[0]);
-    assert_eq!(retry.payload.payload_len(), b"owned".len());
-    state
-        .prepare_upstream_recovery_payload_send(&retry.token, 8)
-        .expect("reserve the fallback sequence");
-    let fallback_send = reserve_data_send(&sequences, &mut sequence_cache, ready[0], 8);
-    state
-        .complete_upstream_recovery_payload_send(retry, true, now)
-        .expect("complete fallback payload send");
-    assert_eq!(fallback_send.complete(true), None);
-
-    let second_reset = ResetRequired::new(
-        ready[0],
-        8,
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .upstream_pool
-            .upstream_active_key
-            .map(SessionKey::generation),
-        NonZeroU64::new(56).expect("second challenge"),
-    );
-    assert!(matches!(
-        recover_upstream_session(
-            &state,
-            &sequences,
-            second_reset,
-            2002,
-            now,
-            now + Duration::from_secs(2),
-            2,
+    let mut transport = ScriptedControlSendHarnessV1::at(now, 0);
+    transport
+        .install_recovery_control_session(
+            sequence_publication.expect("replacement control-session publication"),
         )
-        .expect("second same-generation recovery"),
-        UpstreamSessionRecovery::Recovered {
-            handshake: ReplyIdHandshakeBegin::Ignored,
-            retired_sessions,
-        } if retired_sessions == vec![ready[0]]
+        .expect("install replacement control-session storage");
+    let task = transport
+        .reserve_due(&state)
+        .expect("recovery control scan")
+        .expect("recovery negotiation task");
+    assert!(matches!(
+        task.control(),
+        crate::net::framing_shim::IcmpTunnelControl::ChallengeNegotiate(challenge)
+            if challenge.challenge().get() == 55
     ));
-    assert_eq!(state.upstream_session_id(), Some(ready[1]));
-    assert_eq!(state.session_pool_snapshot().pool.ready, 0);
-    assert_eq!(state.session_pool_snapshot().metrics.normal_handoffs, 2);
+    assert_ne!(task.session_id(), session);
+    let exchange = task
+        .complete(&mut transport)
+        .expect("complete recovery control task");
+    assert_eq!(
+        exchange.completion(),
+        crate::flow_state::ReplyIdControlSendCompletion::RetryScheduled
+    );
+    let Observed(observation) = exchange
+        .observe_peer_response()
+        .expect("recovery response retains exact receive evidence")
+    else {
+        panic!("recovery response was not an ACK");
+    };
+    assert!(matches!(
+        observation.into_parts().0,
+        ReplyIdHandshakeAck::Matched { .. }
+    ));
 }
 
+#[path = "recovery_tests/capacity_tests.rs"]
 mod capacity_tests;
+#[path = "recovery_tests/session_fallback.rs"]
 mod session_fallback;

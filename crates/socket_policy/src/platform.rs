@@ -1,5 +1,6 @@
+use crate::types::SocketCreationPath;
 use pkthere_wire::packet_headers::{IpVersion, Ipv4PacketLengthEncoding, ReceiveHeaderMode};
-use socket2::Domain;
+use socket2::{Domain, Type};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,94 +51,158 @@ impl SocketPlatform {
     pub const fn current() -> Self {
         #[cfg(target_os = "linux")]
         {
-            return Self::Linux;
+            Self::Linux
         }
         #[cfg(target_os = "android")]
         {
-            return Self::Android;
+            Self::Android
         }
         #[cfg(target_os = "macos")]
         {
-            return Self::Macos;
+            Self::Macos
         }
         #[cfg(target_os = "ios")]
         {
-            return Self::Ios;
+            Self::Ios
         }
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         {
-            return Self::Windows;
+            Self::Windows
         }
         #[cfg(target_os = "freebsd")]
         {
-            return Self::Freebsd;
+            Self::Freebsd
         }
-        #[allow(unreachable_code)]
-        Self::Other
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "windows",
+            target_os = "freebsd"
+        )))]
+        {
+            Self::Other
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IcmpPlatformCapabilities {
+pub enum IcmpSocketRealityEvidenceIdV1 {
+    LinuxAndroidDatagram,
+    LinuxAndroidRaw,
+    DarwinDatagram,
+    DarwinRaw,
+    FreebsdDatagram,
+    FreebsdRaw,
+    WindowsDatagram,
+    WindowsRaw,
+    WindowsProtocolZero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IcmpSocketRealityKeyV1 {
+    pub platform: SocketPlatform,
+    pub family: Domain,
+    pub socket_type: Type,
+    pub creation_path: SocketCreationPath,
+}
+
+/// Exact committed semantic evidence for one realized ICMP socket identity.
+///
+/// This record deliberately excludes socket availability. Creation is always
+/// attempted, and an unavailable candidate remains a typed measured outcome.
+/// These facts may be consumed only after the realized descriptor matches the
+/// complete key and carries the named native evidence identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "exact socket reality evidence must be consumed by policy resolution"]
+pub struct IcmpSocketRealityRecordV1 {
+    pub key: IcmpSocketRealityKeyV1,
+    pub evidence_id: IcmpSocketRealityEvidenceIdV1,
     pub shared_dgram_echo_id: bool,
     pub kernel_assigned_dgram_ids: bool,
     pub kernel_computed_dgram_checksum: bool,
     pub fixed_dgram_ids_honored: bool,
-    /// A DGRAM Echo Request reaches a separately bound RAW loopback socket.
-    pub dgram_to_bound_raw_loopback: bool,
-    /// A RAW Echo Request is routed to a separately bound RAW loopback socket.
-    ///
-    /// This is intentionally distinct from privileged RAW socket support and
-    /// Windows protocol-zero capture. Protocol-zero capture observes interface
-    /// traffic globally and cannot provide the isolated bound-socket topology
-    /// required by pure-RAW multi-forwarder tests.
-    pub raw_to_bound_raw_loopback: bool,
     pub icmp_v4_dgram_receive_header: ReceiveHeaderMode,
     pub ipv4_receive_length: Ipv4PacketLengthEncoding,
 }
 
-pub const fn icmp_platform_capabilities(platform: SocketPlatform) -> IcmpPlatformCapabilities {
-    IcmpPlatformCapabilities {
-        shared_dgram_echo_id: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android | SocketPlatform::Macos
-        ),
-        kernel_assigned_dgram_ids: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android
-        ),
-        kernel_computed_dgram_checksum: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android
-        ),
-        fixed_dgram_ids_honored: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android | SocketPlatform::Macos
-        ),
-        dgram_to_bound_raw_loopback: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android
-        ),
-        raw_to_bound_raw_loopback: matches!(
-            platform,
-            SocketPlatform::Linux | SocketPlatform::Android
-        ),
-        icmp_v4_dgram_receive_header: if matches!(
-            platform,
-            SocketPlatform::Macos | SocketPlatform::Ios
-        ) {
+pub fn icmp_socket_reality_record_v1(
+    key: IcmpSocketRealityKeyV1,
+) -> Option<IcmpSocketRealityRecordV1> {
+    if !matches!(key.family, Domain::IPV4 | Domain::IPV6) {
+        return None;
+    }
+    let datagram =
+        key.socket_type == Type::DGRAM && matches!(key.creation_path, SocketCreationPath::Datagram);
+    let raw = key.socket_type == Type::RAW
+        && matches!(
+            key.creation_path,
+            SocketCreationPath::RawIcmp | SocketCreationPath::WindowsProtocolZeroCapture
+        );
+    if !datagram && !raw {
+        return None;
+    }
+    let darwin = matches!(key.platform, SocketPlatform::Macos | SocketPlatform::Ios);
+    let linux = matches!(
+        key.platform,
+        SocketPlatform::Linux | SocketPlatform::Android
+    );
+    let evidence_id = match (key.platform, key.creation_path) {
+        (SocketPlatform::Linux | SocketPlatform::Android, SocketCreationPath::Datagram) => {
+            IcmpSocketRealityEvidenceIdV1::LinuxAndroidDatagram
+        }
+        (SocketPlatform::Linux | SocketPlatform::Android, SocketCreationPath::RawIcmp) => {
+            IcmpSocketRealityEvidenceIdV1::LinuxAndroidRaw
+        }
+        (SocketPlatform::Macos | SocketPlatform::Ios, SocketCreationPath::Datagram) => {
+            IcmpSocketRealityEvidenceIdV1::DarwinDatagram
+        }
+        (SocketPlatform::Macos | SocketPlatform::Ios, SocketCreationPath::RawIcmp) => {
+            IcmpSocketRealityEvidenceIdV1::DarwinRaw
+        }
+        (SocketPlatform::Freebsd, SocketCreationPath::Datagram) => {
+            IcmpSocketRealityEvidenceIdV1::FreebsdDatagram
+        }
+        (SocketPlatform::Freebsd, SocketCreationPath::RawIcmp) => {
+            IcmpSocketRealityEvidenceIdV1::FreebsdRaw
+        }
+        (SocketPlatform::Windows, SocketCreationPath::Datagram) => {
+            IcmpSocketRealityEvidenceIdV1::WindowsDatagram
+        }
+        (SocketPlatform::Windows, SocketCreationPath::RawIcmp) => {
+            IcmpSocketRealityEvidenceIdV1::WindowsRaw
+        }
+        (SocketPlatform::Windows, SocketCreationPath::WindowsProtocolZeroCapture) => {
+            IcmpSocketRealityEvidenceIdV1::WindowsProtocolZero
+        }
+        _ => return None,
+    };
+    Some(IcmpSocketRealityRecordV1 {
+        key,
+        evidence_id,
+        shared_dgram_echo_id: datagram
+            && matches!(
+                key.platform,
+                SocketPlatform::Linux | SocketPlatform::Android | SocketPlatform::Macos
+            ),
+        kernel_assigned_dgram_ids: datagram && linux,
+        kernel_computed_dgram_checksum: datagram && linux,
+        fixed_dgram_ids_honored: raw
+            || (datagram
+                && matches!(
+                    key.platform,
+                    SocketPlatform::Linux | SocketPlatform::Android | SocketPlatform::Macos
+                )),
+        icmp_v4_dgram_receive_header: if datagram && key.family == Domain::IPV4 && darwin {
             ReceiveHeaderMode::IpHeaderIncluded
         } else {
             ReceiveHeaderMode::TransportHeaderOnly
         },
-        ipv4_receive_length: if matches!(platform, SocketPlatform::Macos | SocketPlatform::Ios) {
+        ipv4_receive_length: if darwin {
             Ipv4PacketLengthEncoding::DarwinHostPayload
         } else {
             Ipv4PacketLengthEncoding::NetworkTotal
         },
-    }
-}
-
-pub const fn current_icmp_platform_capabilities() -> IcmpPlatformCapabilities {
-    icmp_platform_capabilities(SocketPlatform::current())
+    })
 }

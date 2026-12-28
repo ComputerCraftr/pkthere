@@ -1,6 +1,7 @@
 use super::{
     Domain, bind_udp_client, default_test_icmp_upstream_arg, default_test_upstream_arg,
     localhost_addr, render_canonical_ip_id, render_icmp_arg, spawn_udp_echo_server,
+    spawn_udp_multi_peer_echo_server,
 };
 use crate::timing::SOCKET_WITNESS_WAIT;
 use std::net::{IpAddr, Ipv6Addr};
@@ -62,4 +63,25 @@ fn connected_echo_server_round_trips_payload_before_shutdown() {
     server
         .shutdown(Instant::now() + SOCKET_WITNESS_WAIT)
         .expect("shutdown UDP echo server");
+}
+
+#[test]
+fn multi_peer_echo_server_remains_owned_across_client_replacement() {
+    let server = spawn_udp_multi_peer_echo_server(Domain::IPV4)
+        .expect("spawn replacement-tolerant UDP echo server");
+    for payload in [b"first".as_slice(), b"replacement".as_slice()] {
+        let client = bind_udp_client(Domain::IPV4).expect("bind replacement UDP client");
+        client
+            .connect(server.address())
+            .expect("connect replacement UDP client");
+        client.send(payload).expect("send replacement witness");
+        let mut bytes = [0_u8; 32];
+        let count = client
+            .recv(&mut bytes)
+            .expect("receive replacement witness");
+        assert_eq!(&bytes[..count], payload);
+    }
+    server
+        .shutdown(Instant::now() + SOCKET_WITNESS_WAIT)
+        .expect("replacement-tolerant UDP echo server remained healthy");
 }

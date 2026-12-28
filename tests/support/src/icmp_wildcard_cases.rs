@@ -1,11 +1,12 @@
-use crate::fixtures::{DEBUG_TRACE_LOGS, MULTIHOP_NODE_TIMEOUT_SECS, localhost_ip};
+use crate::fixtures::{DEBUG_TRACE_LOGS, localhost_ip};
 use crate::forwarder::{ForwarderConfig, launch_forwarder};
-use crate::matrix::bind_client_or_skip;
+use crate::matrix::bind_required_client;
 use crate::network::{localhost_addr, render_canonical_ip_id, render_icmp_arg, udp_listen_arg};
 use crate::raw_icmp::acquire_raw_icmp_lock;
 use crate::runtime_asserts::{expect_session_stats_matching, recv_legitimate_echo_with_retry};
-use crate::timing::RAW_ICMP_LOCK_WAIT;
-use crate::timing::{CLIENT_WAIT_MS, STATS_WAIT_MS};
+use crate::timing::{
+    CLIENT_WAIT, MULTIHOP_NODE_TIMEOUT_SECS, RAW_ICMP_LOCK_WAIT, STATS_OBSERVATION_WAIT,
+};
 use crate::worker_flow;
 use socket2::Domain;
 
@@ -20,6 +21,7 @@ fn endpoint_id(endpoint: &str) -> u16 {
 
 #[test]
 #[ignore = "privileged RAW wildcard topology runs through the explicit capability runner"]
+#[doc = "pkthere-release|raw-wildcard-upstream|PLAT-RAW-WILDCARD-001|platform-reality|pkthere-test-support|--lib|-|pkthere-test-support-test|capability-runtime|true|native-base|native|icmp_wildcard_cases::raw_icmp_wildcard_upstream_locks_on_localhost|-"]
 fn raw_icmp_wildcard_upstream_locks_on_localhost() {
     assert!(
         crate::runtime_capability::raw_icmp_enabled(),
@@ -34,9 +36,7 @@ fn raw_icmp_wildcard_upstream_locks_on_localhost() {
 }
 
 fn run_raw_icmp_wildcard_listener_case(family: Domain) {
-    let Some(client_sock) = bind_client_or_skip(family) else {
-        return;
-    };
+    let client_sock = bind_required_client(family);
     let local_ip = localhost_ip(family);
 
     // Debug RAW wildcard topology:
@@ -70,7 +70,7 @@ fn run_raw_icmp_wildcard_listener_case(family: Domain) {
 
     let stats_a_prelock = expect_session_stats_matching(
         &mut node_a,
-        STATS_WAIT_MS,
+        STATS_OBSERVATION_WAIT,
         "did not see debug RAW wildcard upstream select a concrete ID",
         |s| {
             s["worker_flows"]
@@ -103,7 +103,7 @@ fn run_raw_icmp_wildcard_listener_case(family: Domain) {
         .connect(node_a.listen_addr)
         .expect("connect client to A");
     client_sock
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("set client read timeout");
 
     let payload = format!("wildcard-icmp-lock-{family:?}");
@@ -125,7 +125,7 @@ fn run_raw_icmp_wildcard_listener_case(family: Domain) {
 
     let stats_a = expect_session_stats_matching(
         &mut node_a,
-        STATS_WAIT_MS,
+        STATS_OBSERVATION_WAIT,
         "did not see wildcard upstream stats",
         |s| {
             s["c2u_pkts"].as_u64().expect("missing c2u_pkts") >= 1

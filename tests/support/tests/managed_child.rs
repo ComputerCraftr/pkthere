@@ -3,7 +3,7 @@ use pkthere_test_support::managed_child::{
 };
 use pkthere_test_support::raw_icmp::acquire_raw_icmp_lock;
 use pkthere_test_support::timing::{
-    CHILD_CLEANUP_WAIT, MAX_WAIT_SECS, TEST_POLL_INTERVAL, TEST_RETRY_INTERVAL,
+    CHILD_CLEANUP_WAIT, HARNESS_EVENT_WAIT, TEST_POLL_INTERVAL, TEST_RETRY_INTERVAL,
 };
 
 use std::process::Command;
@@ -27,10 +27,29 @@ fn spawn_helper_with_limits(mode: &str, limits: ChildLimits) -> ManagedChild {
 #[test]
 fn delayed_exit_is_reaped_with_its_final_output() {
     let completed = spawn_helper("delayed-exit")
-        .wait_until(Instant::now() + MAX_WAIT_SECS)
+        .wait_until(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("delayed child completion");
     assert!(completed.exit.success);
     assert!(completed.output.stdout_lossy().contains("delayed-final"));
+}
+
+#[test]
+fn abandonment_reaps_an_exited_child_without_spurious_signal_failure() {
+    let completed = spawn_helper("abandon-exited-child")
+        .wait_until(Instant::now() + HARNESS_EVENT_WAIT)
+        .expect("outer fixture completes after inner abandonment");
+    assert!(completed.exit.success);
+    assert!(
+        completed
+            .output
+            .stdout_lossy()
+            .contains("exited-child-abandonment-complete")
+    );
+    assert!(
+        completed.output.stderr.is_empty(),
+        "already-exited child cleanup emitted a false failure: {}",
+        completed.output.stderr_lossy()
+    );
 }
 
 #[test]
@@ -41,7 +60,7 @@ fn first_matching_json_record_returns_without_waiting_for_process_exit() {
     let sequence = child
         .wait_for_json_record(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "JSON readiness record",
             |record| {
                 record["ready"]
@@ -51,7 +70,7 @@ fn first_matching_json_record_returns_without_waiting_for_process_exit() {
         )
         .expect("matching JSON record");
     assert_eq!(sequence, 7);
-    assert!(started.elapsed() < MAX_WAIT_SECS);
+    assert!(started.elapsed() < HARNESS_EVENT_WAIT);
     child
         .terminate_and_reap(Instant::now() + CHILD_CLEANUP_WAIT)
         .expect("terminate JSON helper");
@@ -65,7 +84,7 @@ fn line_cursor_retains_a_second_record_captured_in_the_same_batch() {
         let sequence = child
             .wait_for_json_record(
                 &mut cursor,
-                Instant::now() + MAX_WAIT_SECS,
+                Instant::now() + HARNESS_EVENT_WAIT,
                 "ordered JSON readiness record",
                 |record| record["sequence"].as_u64(),
             )
@@ -85,7 +104,7 @@ fn stderr_cursor_retains_ordered_records_without_rescanning_output() {
         let sequence = child
             .wait_for_json_record(
                 &mut cursor,
-                Instant::now() + MAX_WAIT_SECS,
+                Instant::now() + HARNESS_EVENT_WAIT,
                 "ordered stderr JSON record",
                 |record| record["sequence"].as_u64(),
             )
@@ -103,13 +122,13 @@ fn one_shot_output_snapshot_returns_without_waiting_for_a_second_change() {
     let started = Instant::now();
     let output = child
         .wait_for_output_snapshot(
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "one-shot output",
             |snapshot| snapshot.stdout_lossy().contains("\"ready\":true"),
         )
         .expect("observe one-shot output");
     assert!(output.stdout_lossy().contains("\"sequence\":7"));
-    assert!(started.elapsed() < MAX_WAIT_SECS);
+    assert!(started.elapsed() < HARNESS_EVENT_WAIT);
     child
         .terminate_and_reap(Instant::now() + CHILD_CLEANUP_WAIT)
         .expect("terminate one-shot output helper");
@@ -129,7 +148,7 @@ fn line_wait_honors_the_original_deadline() {
         )
         .expect_err("missing line must time out");
     assert!(matches!(error, ChildHarnessError::DeadlineExpired { .. }));
-    assert!(started.elapsed() < MAX_WAIT_SECS);
+    assert!(started.elapsed() < HARNESS_EVENT_WAIT);
     child
         .terminate_and_reap(Instant::now() + CHILD_CLEANUP_WAIT)
         .expect("terminate deadline helper");
@@ -138,7 +157,7 @@ fn line_wait_honors_the_original_deadline() {
 #[test]
 fn explicit_error_exit_is_completed_not_running() {
     let completed = spawn_helper("exit-error")
-        .wait_until(Instant::now() + MAX_WAIT_SECS)
+        .wait_until(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("error child completion");
     assert!(!completed.exit.success);
     assert_eq!(completed.exit.code, Some(23));
@@ -148,7 +167,7 @@ fn explicit_error_exit_is_completed_not_running() {
 fn pipe_saturation_drains_both_streams_before_waiting() {
     const EXPECTED_BYTES: usize = 256 * 1024;
     let completed = spawn_helper("pipe-flood")
-        .wait_until(Instant::now() + MAX_WAIT_SECS)
+        .wait_until(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("pipe flood completion");
     assert!(completed.exit.success);
     assert_eq!(completed.output.stdout.len(), EXPECTED_BYTES);
@@ -163,7 +182,7 @@ fn final_output_written_during_termination_is_retained() {
     child
         .wait_for_line(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "helper readiness",
             |line| line.contains("ready").then_some(()),
         )
@@ -186,7 +205,7 @@ fn raw_lock_wait_is_bounded_and_reports_holder() {
     holder
         .wait_for_line(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "RAW lock holder readiness",
             |line| line.contains("lock-ready").then_some(()),
         )
@@ -207,11 +226,12 @@ fn raw_lock_wait_is_bounded_and_reports_holder() {
     holder
         .terminate_and_reap(Instant::now() + CHILD_CLEANUP_WAIT)
         .expect("terminate lock holder");
-    acquire_raw_icmp_lock(
-        Instant::now() + MAX_WAIT_SECS,
+    let reacquired = acquire_raw_icmp_lock(
+        Instant::now() + HARNESS_EVENT_WAIT,
         "raw_lock_wait_is_bounded_and_reports_holder",
     )
     .expect("lock succeeds after holder exits");
+    drop(reacquired);
 }
 
 #[cfg(unix)]
@@ -222,7 +242,7 @@ fn process_group_termination_removes_descendants() {
     let descendant = parent
         .wait_for_line(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "descendant pid",
             |line| line.trim().strip_prefix("descendant=")?.parse::<i32>().ok(),
         )
@@ -242,7 +262,7 @@ fn capture_timeout_preserves_partial_output_from_a_pipe_holding_descendant() {
     let escaped = parent
         .wait_for_line(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "escaped descendant pid",
             |line| line.trim().strip_prefix("escaped=")?.parse::<i32>().ok(),
         )
@@ -268,7 +288,7 @@ fn zero_deadline_cleanup_remains_bounded_and_process_is_reaped() {
     let pid = child
         .wait_for_line(
             &mut cursor,
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "ignored-termination pid",
             |line| line.trim().strip_prefix("pid=")?.parse::<i32>().ok(),
         )
@@ -297,7 +317,7 @@ fn zero_deadline_cleanup_remains_bounded_and_process_is_reaped() {
 
 #[cfg(unix)]
 fn wait_for_process_termination(pid: i32) {
-    let deadline = Instant::now() + MAX_WAIT_SECS;
+    let deadline = Instant::now() + HARNESS_EVENT_WAIT;
     loop {
         if !process_is_running(pid) {
             return;
@@ -329,6 +349,8 @@ fn process_is_running(pid: i32) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_is_running(pid: i32) -> bool {
+    // SAFETY: signal zero performs existence/permission observation only, and
+    // `pid` came from the child process created by this test harness.
     let result = unsafe { libc::kill(pid, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }

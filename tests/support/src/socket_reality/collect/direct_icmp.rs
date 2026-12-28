@@ -1,22 +1,21 @@
-use super::direct::{
+use crate::socket_reality::case::icmp_dgram_probe_checksum_mode;
+use crate::socket_reality::case::{
+    ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation, SocketCreationPath,
+};
+use crate::socket_reality::collect::direct::{
     InstrumentedSocket, RAW_DISJOINT_SOURCE_ID, RAW_PROBE_SESSION_ID, REUSE_PORT_FLOWS,
     REUSE_PORT_RECEIVERS,
 };
-use super::icmp_dgram::{
-    EchoReplyExpectation, ICMP_SEQUENCE, build_correlated_echo, next_nonce,
-    observe as observe_icmp_dgram,
-};
-use crate::socket_reality::case::{
-    ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation, RealitySocketPath,
+use crate::socket_reality::collect::icmp_dgram::{
+    EchoReplyExpectation, ICMP_SEQUENCE, build_correlated_echo, next_nonce, observe,
 };
 use crate::socket_reality::evidence::{
     DirectSocketEvidence, IcmpDgramCollectionOutcome, IcmpDgramEvidence,
     ListenerOwnerReplacementEvidence, ProbeSocketId, RawReceiveEvidence, ReusePortFanoutEvidence,
 };
 use crate::timing::{SOCKET_REALITY_RECEIVE_WAIT, SOCKET_WITNESS_WAIT, TEST_POLL_INTERVAL};
-use pkthere_socket_policy::{
-    IcmpChecksumMode, SocketCreationPath, listener_socket_setup_policy,
-    listener_worker_socket_policy,
+use pkthere_socket_policy::v1::{
+    IcmpChecksumMode, listener_socket_setup_policy, listener_worker_socket_policy,
 };
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::checksum::checksum16_header_parts;
@@ -104,7 +103,7 @@ pub fn collect_icmp_dgram(case: &RealityCase) -> io::Result<IcmpDgramEvidence> {
         requested_echo_id,
         ICMP_SEQUENCE,
         &payload_nonce,
-        crate::socket_reality::case::icmp_dgram_probe_checksum_mode(case.domain),
+        icmp_dgram_probe_checksum_mode(case.domain),
     );
     socket.send(&packet);
     let post_send_addr = socket.getsockname();
@@ -179,8 +178,7 @@ pub(super) fn collect_icmp_dgram_probe(
     let deadline = Instant::now() + SOCKET_REALITY_RECEIVE_WAIT;
     let mut observed_noise_packets = 0;
     while let Some(received) = socket.recv_from_observed(2048) {
-        if let Some(outcome) =
-            observe_icmp_dgram(domain, &received, expectation, &mut observed_noise_packets)
+        if let Some(outcome) = observe(domain, &received, expectation, &mut observed_noise_packets)
         {
             return outcome;
         }
@@ -495,7 +493,7 @@ pub fn collect_raw_receive(case: &RealityCase) -> io::Result<RawReceiveEvidence>
         RAW_DISJOINT_SOURCE_ID,
         ICMP_DGRAM_FIXED_ID,
         ICMP_SEQUENCE,
-        crate::socket_reality::case::icmp_dgram_probe_checksum_mode(case.domain),
+        icmp_dgram_probe_checksum_mode(case.domain),
     );
     socket.send_to(&packet, SocketAddr::new(local, 0));
     socket.recv_from(4096);
@@ -515,9 +513,9 @@ pub(super) fn require_case(
     connected: bool,
 ) -> io::Result<()> {
     let path_supported = if socket_type == Type::DGRAM {
-        case.socket_path == RealitySocketPath::Datagram
+        case.socket_path == SocketCreationPath::Datagram
     } else {
-        case.socket_path == RealitySocketPath::RawIcmp
+        case.socket_path == SocketCreationPath::RawIcmp
     };
     if case.protocol == protocol
         && case.socket_type == socket_type

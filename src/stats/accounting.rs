@@ -8,14 +8,19 @@ pub(super) fn record_send_snapshot(
     attempted_at: Instant,
     completed_at: Instant,
 ) {
-    let duration_ns = |start: Instant, end: Instant| {
-        u64::try_from(end.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX)
+    let queue = attempted_at.checked_duration_since(received_at);
+    let service = completed_at.checked_duration_since(attempted_at);
+    let timing_valid = queue.is_some() && service.is_some();
+    let duration_ns = |duration: Option<std::time::Duration>| {
+        duration
+            .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
+            .unwrap_or(u64::MAX)
     };
-    let queue_ns = duration_ns(received_at, attempted_at);
-    let service_ns = duration_ns(attempted_at, completed_at);
+    let queue_ns = duration_ns(queue);
+    let service_ns = duration_ns(service);
     let latency_ns = u128::from(queue_ns) + u128::from(service_ns);
     let latency_max_ns = u64::try_from(latency_ns).unwrap_or(u64::MAX);
-    let mut overflowed = snapshot.accounting_overflowed;
+    let mut overflowed = snapshot.accounting_overflowed || !timing_valid;
     let (
         packets,
         total_bytes,
@@ -57,26 +62,17 @@ pub(super) fn record_send_snapshot(
     Stats::add_u64(packets, 1, &mut overflowed);
     Stats::add_u128(total_bytes, u128::from(bytes), &mut overflowed);
     *bytes_max = (*bytes_max).max(bytes);
-    Stats::add_u128(latency_sum, latency_ns, &mut overflowed);
-    *latency_max = (*latency_max).max(latency_max_ns);
-    Stats::add_u128(queue_sum, u128::from(queue_ns), &mut overflowed);
-    *queue_max = (*queue_max).max(queue_ns);
-    Stats::add_u128(service_sum, u128::from(service_ns), &mut overflowed);
-    *service_max = (*service_max).max(service_ns);
-    if service_ns == 0 {
-        Stats::add_u64(zero_resolution_samples, 1, &mut overflowed);
+    if timing_valid {
+        Stats::add_u128(latency_sum, latency_ns, &mut overflowed);
+        *latency_max = (*latency_max).max(latency_max_ns);
+        Stats::add_u128(queue_sum, u128::from(queue_ns), &mut overflowed);
+        *queue_max = (*queue_max).max(queue_ns);
+        Stats::add_u128(service_sum, u128::from(service_ns), &mut overflowed);
+        *service_max = (*service_max).max(service_ns);
+        if service_ns == 0 {
+            Stats::add_u64(zero_resolution_samples, 1, &mut overflowed);
+        }
     }
-    snapshot.accounting_overflowed = overflowed;
-}
-
-pub(super) fn record_drop_error_snapshot(snapshot: &mut Snapshot, c2u: bool) {
-    let mut overflowed = snapshot.accounting_overflowed;
-    let errors = if c2u {
-        &mut snapshot.c2u.errs
-    } else {
-        &mut snapshot.u2c.errs
-    };
-    Stats::add_u64(errors, 1, &mut overflowed);
     snapshot.accounting_overflowed = overflowed;
 }
 

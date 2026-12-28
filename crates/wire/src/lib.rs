@@ -1,4 +1,5 @@
 //! Wire-format parsing and Internet-checksum primitives shared by the
+#![deny(unused_must_use)]
 //! forwarder, socket-policy resolver, test harness, and external consumers.
 //!
 //! ```
@@ -23,4 +24,7 @@
 pub mod checksum;
 pub mod packet_headers;
 mod wire_types;
-pub use wire_types::{MAX_WIRE_PAYLOAD, SupportedProtocol, be16_16};
+pub use wire_types::{
+    MAX_WIRE_PAYLOAD, SupportedProtocol, USABLE_ICMP_SEQUENCE_CARDINALITY_V1,
+    UsableSequenceCardinalityV1, be16_16,
+};

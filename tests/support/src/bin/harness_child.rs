@@ -1,5 +1,11 @@
+use pkthere_test_support::managed_child::{
+    ChildIdentity, ChildLimits, DetachedFixtureChildV1, ManagedChild,
+};
 use pkthere_test_support::raw_icmp::acquire_raw_icmp_lock;
-use pkthere_test_support::timing::{CAPTURE_DRAIN_WAIT, RAW_ICMP_LOCK_WAIT, TEST_RETRY_INTERVAL};
+use pkthere_test_support::timing::{
+    CAPTURE_DRAIN_WAIT, HARNESS_EVENT_WAIT, RAW_ICMP_LOCK_WAIT, TEST_POLL_INTERVAL,
+    TEST_RETRY_INTERVAL,
+};
 
 use std::io::{self, Write};
 use std::process::Command;
@@ -26,6 +32,7 @@ fn main() {
         }
         "ignore-term" => ignore_term(),
         "exit-error" => std::process::exit(23),
+        "abandon-exited-child" => abandon_exited_child(),
         "sleep" => loop {
             println!("pid={}", std::process::id());
             io::stdout().flush().expect("flush sleeping pid");
@@ -33,6 +40,34 @@ fn main() {
         },
         _ => panic!("unknown harness-child mode {mode}"),
     }
+}
+
+fn abandon_exited_child() {
+    let mut command = Command::new(std::env::current_exe().expect("fixture executable"));
+    command.arg("exit-error");
+    let child = ManagedChild::spawn(
+        &mut command,
+        ChildIdentity::new("unobserved exited child"),
+        ChildLimits::default(),
+    )
+    .expect("spawn exiting child");
+    let deadline = Instant::now() + HARNESS_EVENT_WAIT;
+    loop {
+        // Inspect capture only: the lifecycle under test has not called
+        // try_status or reaped the exited process before abandonment.
+        let output = child.output_snapshot();
+        assert!(output.capture_errors.is_empty(), "capture must complete");
+        if output.stdout_closed && output.stderr_closed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exiting child's pipes stayed open"
+        );
+        std::thread::sleep(TEST_POLL_INTERVAL);
+    }
+    drop(child);
+    println!("exited-child-abandonment-complete");
 }
 
 fn pipe_flood() {
@@ -74,14 +109,9 @@ fn hold_raw_lock() {
 }
 
 fn spawn_descendant() {
-    let executable = std::env::current_exe().expect("current harness-child executable");
-    let descendant = Command::new(executable)
-        .arg("sleep")
-        .spawn()
-        .expect("spawn descendant");
-    println!("descendant={}", descendant.id());
+    let descendant = DetachedFixtureChildV1::spawn_current("sleep").expect("spawn descendant");
+    println!("descendant={}", descendant.detach());
     io::stdout().flush().expect("flush descendant pid");
-    drop(descendant);
     loop {
         std::thread::park();
     }
@@ -89,15 +119,11 @@ fn spawn_descendant() {
 
 #[cfg(unix)]
 fn spawn_escaped_pipe() {
-    use std::os::unix::process::CommandExt;
-
-    let executable = std::env::current_exe().expect("current harness-child executable");
-    let mut command = Command::new(executable);
-    command.arg("escaped-pipe-descendant").process_group(0);
-    let descendant = command.spawn().expect("spawn escaped pipe descendant");
-    println!("escaped={}", descendant.id());
+    let descendant =
+        DetachedFixtureChildV1::spawn_current_in_new_process_group("escaped-pipe-descendant")
+            .expect("spawn escaped pipe descendant");
+    println!("escaped={}", descendant.detach());
     io::stdout().flush().expect("flush escaped descendant pid");
-    drop(descendant);
     loop {
         std::thread::park();
     }

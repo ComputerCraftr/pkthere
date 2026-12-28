@@ -15,11 +15,14 @@ from ci.pkthere_ci.timing import (
     TOPOLOGY_EVENT_TIMEOUT_SECONDS,
     VERIFIER_TIMEOUT_SECONDS,
 )
+from docker.alpine.pkthere_harness.config import (
+    LOG_DIR,
+    TOPOLOGY_VERIFIER,
+    required,
+    required_int,
+)
+from docker.alpine.pkthere_harness.processes import exec_forwarder, run, wait_for
 
-from .config import LOG_DIR, TOPOLOGY_VERIFIER, required, required_int
-from .processes import exec_forwarder, run, wait_for
-
-FLOW_DEADLINE_SECONDS = TOPOLOGY_EVENT_TIMEOUT_SECONDS
 RUNNER = CommandRunner()
 
 
@@ -94,7 +97,8 @@ def driver() -> None:
 
 
 def require_udp_echo(client: socket.socket, payload: bytes, context: str) -> None:
-    deadline = time.monotonic() + FLOW_DEADLINE_SECONDS
+    deadline = time.monotonic() + TOPOLOGY_EVENT_TIMEOUT_SECONDS
+    next_send = time.monotonic()
     unexpected_replies: list[bytes] = []
     client.setblocking(False)
     while True:
@@ -103,16 +107,19 @@ def require_udp_echo(client: socket.socket, payload: bytes, context: str) -> Non
         except BlockingIOError:
             break
 
-    client.sendto(
-        payload,
-        (required("NODE_A_IP"), required_int("CLIENT_UDP_PORT")),
-    )
     while time.monotonic() < deadline:
-        client.settimeout(max(0.0, deadline - time.monotonic()))
+        now = time.monotonic()
+        if now >= next_send:
+            client.sendto(
+                payload,
+                (required("NODE_A_IP"), required_int("CLIENT_UDP_PORT")),
+            )
+            next_send = now + FLOW_RETRY_SECONDS
+        client.settimeout(min(FLOW_RETRY_SECONDS, max(0.0, deadline - now)))
         try:
             reply, _ = client.recvfrom(65_535)
         except TimeoutError:
-            break
+            continue
         if reply == payload:
             return
         unexpected_replies.append(reply)

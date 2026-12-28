@@ -1,9 +1,8 @@
 use pkthere_test_support::fixtures::{
     FORWARD_ERROR_PAYLOAD_A, FORWARD_ERROR_PAYLOAD_B, LEGIT_PAYLOAD_1, LEGIT_PAYLOAD_2,
-    QUICK_STATS_TIMEOUT_SECS, RELOCK_PAYLOAD_A, RELOCK_PAYLOAD_B, SINGLE_CLIENT_PAYLOAD_V4,
-    SINGLE_CLIENT_PAYLOAD_V6, WRONG_CLIENT_PEER_PAYLOAD, WRONG_PEER_LEGIT_PORT_ID,
-    WRONG_PEER_STRAY_PORT_ID, WRONG_PEER_TARGET_PORT_ID, WRONG_UPSTREAM_PEER_PAYLOAD,
-    udp_loopback_arg,
+    RELOCK_PAYLOAD_A, RELOCK_PAYLOAD_B, SINGLE_CLIENT_PAYLOAD_V4, SINGLE_CLIENT_PAYLOAD_V6,
+    WRONG_CLIENT_PEER_PAYLOAD, WRONG_PEER_LEGIT_PORT_ID, WRONG_PEER_STRAY_PORT_ID,
+    WRONG_PEER_TARGET_PORT_ID, WRONG_UPSTREAM_PEER_PAYLOAD, udp_loopback_arg,
 };
 use pkthere_test_support::forwarder::{
     ForwarderConfig, ForwarderSession, launch_forwarder, snapshot_forwarder_output,
@@ -11,7 +10,7 @@ use pkthere_test_support::forwarder::{
 };
 use pkthere_test_support::matrix::{
     FORCED_UNCONNECTED_DEBUG_SCENARIOS, MatrixCase, PRODUCTION_CONNECTION_SCENARIOS,
-    bind_client_or_skip, run_matrix_cases, spawn_echo_or_skip, spawn_upstream_echo_or_skip,
+    bind_required_client, run_matrix_cases, spawn_required_echo, spawn_required_upstream_echo,
 };
 use pkthere_test_support::network::{
     bind_udp_client, bind_udp_client_with_port, localhost_addr, random_unprivileged_port,
@@ -21,14 +20,14 @@ use pkthere_test_support::packet_diagnostics::{DiagnosticLogIndex, trace_key};
 use pkthere_test_support::raw_icmp::acquire_icmp_dgram_session_lock;
 use pkthere_test_support::runtime_asserts::{
     assert_recv_payload, exercise_max_payload_boundary, expect_no_echo,
-    expect_session_stats_matching, json_addr, recv_legitimate_echo_with_retry,
-    send_until_session_locked, send_until_session_stats_matching, wait_for_locked_client,
-    wait_for_session_stats_json, wait_for_session_stats_matching,
+    expect_session_stats_matching, final_session_stats_json, json_addr,
+    recv_legitimate_echo_with_retry, send_until_session_locked, send_until_session_stats_matching,
+    wait_for_locked_client, wait_for_session_stats_json, wait_for_session_stats_matching,
 };
 use pkthere_test_support::socket_matrix::assert_socket_matrix_state;
 use pkthere_test_support::timing::{
-    CLIENT_WAIT_MS, DRAIN_WAIT_MS, IDLE_TIMEOUT_GRACE, MAX_WAIT_SECS, RAW_ICMP_LOCK_WAIT,
-    STATS_WAIT_MS, TIMEOUT_SECS,
+    CLIENT_WAIT, DEFAULT_TEST_IDLE_TIMEOUT, DRAIN_WAIT, HARNESS_EVENT_WAIT, IDLE_TIMEOUT_GRACE,
+    QUICK_STATS_TIMEOUT_SECS, RAW_ICMP_LOCK_WAIT, STATS_OBSERVATION_WAIT,
 };
 use pkthere_test_support::worker_flow;
 use socket2::Domain;
@@ -38,15 +37,58 @@ mod integration_support;
 use integration_support::{
     UnconnectedWrongPeerRole, assert_only_retry_duplicates_remain,
     describe_unconnected_wrong_peer_case, panic_with_session_context,
-    routable_loopback_for_wildcard_bind, uses_kernel_echo_debug,
+    routable_loopback_for_wildcard_bind, uses_kernel_echo_debug, wait_for_rejection_record,
 };
+
+#[test]
+fn runtime_readiness_is_authoritative_without_debug_logging() {
+    let family = Domain::IPV4;
+    let (up_addr, _upstream_echo) = spawn_required_echo(family);
+    let mut session = launch_forwarder(ForwarderConfig {
+        debug_client_unconnected: false,
+        debug_upstream_unconnected: false,
+        debug_icmp_kernel_echo_self_handshake: false,
+        debug_force_raw_icmp_wildcard_upstream: false,
+        here: udp_listen_arg(localhost_addr(family, 0)),
+        there: format!("UDP:{up_addr}"),
+        here_source_id: None,
+        here_reply_id: None,
+        there_source_id: None,
+        there_reply_id: None,
+        timeout_action: "exit",
+        timeout_secs: None,
+        max_payload: None,
+        fast_stats: false,
+        stats_interval_mins: None,
+        icmp_sync_pps: None,
+        debug_logs: &[],
+        diagnostic_label: Some("readiness-no-debug"),
+        icmp_handshake_timeout_secs: None,
+    });
+    assert!(
+        !session
+            .command_arguments()
+            .iter()
+            .any(|argument| argument == "--debug-log"),
+        "readiness regression accidentally enabled a debug category",
+    );
+    let output = session.output_snapshot();
+    let startup_output = format!("{}\n{}", output.stdout_lossy(), output.stderr_lossy());
+    assert!(
+        startup_output.contains("runtime-serving"),
+        "structured serving observation was not retained after startup:\n{startup_output}",
+    );
+    assert!(session.is_running().expect("readiness process status"));
+    session
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
+        .expect("terminate readiness forwarder");
+}
 
 #[test]
 fn packet_dump_debug_log_emits_structured_udp_evidence() {
     let family = Domain::IPV4;
     let client = bind_udp_client(family).expect("client bind");
-    let (up_addr, _upstream_echo) =
-        spawn_echo_or_skip(family).expect("IPv4 UDP echo server is required");
+    let (up_addr, _upstream_echo) = spawn_required_echo(family);
 
     let mut session = launch_forwarder(ForwarderConfig {
         debug_client_unconnected: false,
@@ -72,16 +114,21 @@ fn packet_dump_debug_log_emits_structured_udp_evidence() {
 
     client.connect(session.listen_addr).expect("connect client");
     client
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("set client timeout");
     client.send(LEGIT_PAYLOAD_1).expect("send payload");
     let mut buf = [0; 2048];
-    let n = client.recv(&mut buf).expect("receive payload");
+    let n = client.recv(&mut buf).unwrap_or_else(|error| {
+        panic!(
+            "receive payload: {error}\n{}",
+            session.diagnostic_snapshot(80)
+        )
+    });
     assert_eq!(&buf[..n], LEGIT_PAYLOAD_1);
 
     session
         .wait_for_output(
-            Instant::now() + STATS_WAIT_MS,
+            Instant::now() + STATS_OBSERVATION_WAIT,
             "structured packet-dump disposition",
             |output| {
                 DiagnosticLogIndex::parse(&output.stdout_lossy(), &output.stderr_lossy())
@@ -138,7 +185,7 @@ fn packet_dump_debug_log_emits_structured_udp_evidence() {
 fn wait_for_timeout_drop(session: &mut ForwarderSession, case_desc: &str) {
     let outcome = wait_for_session_stats_matching(
         session,
-        TIMEOUT_SECS + IDLE_TIMEOUT_GRACE + STATS_WAIT_MS,
+        DEFAULT_TEST_IDLE_TIMEOUT + IDLE_TIMEOUT_GRACE + STATS_OBSERVATION_WAIT,
         |stats| !stats["locked"].as_bool().expect("missing locked field"),
     );
     assert!(
@@ -156,7 +203,18 @@ fn wait_for_timeout_drop(session: &mut ForwarderSession, case_desc: &str) {
 }
 
 #[test]
-fn enforce_max_payload() {
+fn enforce_max_payload_udp() {
+    enforce_max_payload_for_protocols(&["UDP"]);
+}
+
+#[test]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
+#[doc = "pkthere-release|native-icmp-max-payload-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|enforce_max_payload_icmp_self_echo_reserve|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+fn enforce_max_payload_icmp_self_echo_reserve() {
+    enforce_max_payload_for_protocols(&["ICMP"]);
+}
+
+fn enforce_max_payload_for_protocols(protocols: &[&str]) {
     for (family, max_payload, recv_buf_len) in [
         (Domain::IPV4, 0usize, 2048usize),
         (Domain::IPV4, 548usize, 2048usize),
@@ -164,7 +222,7 @@ fn enforce_max_payload() {
     ] {
         run_matrix_cases(
             &[family],
-            pkthere_test_support::runtime_capability::enabled_forward_protocols(),
+            protocols,
             &PRODUCTION_CONNECTION_SCENARIOS,
             &PRODUCTION_CONNECTION_SCENARIOS,
             |case| {
@@ -182,14 +240,9 @@ fn enforce_max_payload_case(case: MatrixCase, max_payload: usize, recv_buf_len: 
         )
         .expect("acquire ICMP DGRAM session lock")
     });
-    let Some(client_sock) = bind_client_or_skip(case.family) else {
-        return;
-    };
-    let Some((there_arg, _up_addr, _upstream_echo)) =
-        spawn_upstream_echo_or_skip(case.family, case.proto.to_str())
-    else {
-        return;
-    };
+    let client_sock = bind_required_client(case.family);
+    let upstream = spawn_required_upstream_echo(case.family, case.proto.to_str());
+    let there_arg = upstream.argument.clone();
 
     let mut session = launch_forwarder(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
@@ -208,7 +261,7 @@ fn enforce_max_payload_case(case: MatrixCase, max_payload: usize, recv_buf_len: 
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packets", "drops", "handles"],
+        debug_logs: &["packets", "drops", "sockets"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: None,
     });
@@ -229,20 +282,31 @@ fn enforce_max_payload_case(case: MatrixCase, max_payload: usize, recv_buf_len: 
     assert_socket_matrix_state(
         worker,
         case,
-        pkthere_socket_policy::TimeoutAction::Exit,
+        pkthere_socket_policy::v1::TimeoutAction::Exit,
         &case_desc,
     );
 }
 
 #[test]
-fn single_client_forwarding_uses_production_socket_policy() {
+fn single_client_forwarding_udp_uses_production_socket_policy() {
+    single_client_forwarding_uses_production_socket_policy_for_protocols(&["UDP"]);
+}
+
+#[test]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
+#[doc = "pkthere-release|native-icmp-forwarding-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|single_client_forwarding_icmp_self_echo_reserve_uses_production_socket_policy|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+fn single_client_forwarding_icmp_self_echo_reserve_uses_production_socket_policy() {
+    single_client_forwarding_uses_production_socket_policy_for_protocols(&["ICMP"]);
+}
+
+fn single_client_forwarding_uses_production_socket_policy_for_protocols(protocols: &[&str]) {
     for (family, payload) in [
         (Domain::IPV4, SINGLE_CLIENT_PAYLOAD_V4),
         (Domain::IPV6, SINGLE_CLIENT_PAYLOAD_V6),
     ] {
         run_matrix_cases(
             &[family],
-            pkthere_test_support::runtime_capability::enabled_forward_protocols(),
+            protocols,
             &PRODUCTION_CONNECTION_SCENARIOS,
             &PRODUCTION_CONNECTION_SCENARIOS,
             |case| {
@@ -253,7 +317,18 @@ fn single_client_forwarding_uses_production_socket_policy() {
 }
 
 #[test]
-fn single_client_forwarding_forced_unconnected_debug_scenarios() {
+fn single_client_forwarding_udp_forced_unconnected_debug_scenarios() {
+    single_client_forwarding_forced_unconnected_debug_scenarios_for_protocols(&["UDP"]);
+}
+
+#[test]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
+#[doc = "pkthere-release|native-icmp-unconnected-semantic|ICMP-REPLY-SEQUENCE-EVIDENCE-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|single_client_forwarding_icmp_self_echo_reserve_forced_unconnected_debug_scenarios|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+fn single_client_forwarding_icmp_self_echo_reserve_forced_unconnected_debug_scenarios() {
+    single_client_forwarding_forced_unconnected_debug_scenarios_for_protocols(&["ICMP"]);
+}
+
+fn single_client_forwarding_forced_unconnected_debug_scenarios_for_protocols(protocols: &[&str]) {
     for (family, payload) in [
         (Domain::IPV4, SINGLE_CLIENT_PAYLOAD_V4),
         (Domain::IPV6, SINGLE_CLIENT_PAYLOAD_V6),
@@ -273,7 +348,7 @@ fn single_client_forwarding_forced_unconnected_debug_scenarios() {
         ] {
             run_matrix_cases(
                 &[family],
-                pkthere_test_support::runtime_capability::enabled_forward_protocols(),
+                protocols,
                 client_options,
                 upstream_options,
                 |case| single_client_forwarding_case(case, payload),
@@ -293,15 +368,11 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
         .expect("acquire ICMP DGRAM session lock")
     });
 
-    let Some(client_sock) = bind_client_or_skip(case.family) else {
-        return;
-    };
+    let client_sock = bind_required_client(case.family);
     let client_local = client_sock.local_addr().expect("client local addr");
-    let Some((there_arg, up_addr, _upstream_echo)) =
-        spawn_upstream_echo_or_skip(case.family, case.proto.to_str())
-    else {
-        return;
-    };
+    let upstream = spawn_required_upstream_echo(case.family, case.proto.to_str());
+    let there_arg = upstream.argument.clone();
+    let up_addr = upstream.address;
 
     let mut session = launch_forwarder(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
@@ -329,7 +400,7 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
         .connect(session.listen_addr)
         .unwrap_or_else(|_| panic!("connect to {} forwarder (single client)", case.proto));
     client_sock
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("set single-client receive timeout");
 
     for _ in 0..COUNT {
@@ -344,16 +415,19 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
 
     let stats = expect_session_stats_matching(
         &mut session,
-        STATS_WAIT_MS,
-        "single-client packet accounting was not published before the stats deadline",
-        |stats| {
-            stats["c2u_pkts"].as_u64().expect("missing c2u_pkts") >= COUNT as u64
-                && stats["u2c_pkts"].as_u64().expect("missing u2c_pkts") >= COUNT as u64
-        },
+        STATS_OBSERVATION_WAIT,
+        "single-client replies were not published before the stats deadline",
+        |stats| stats["u2c_pkts"].as_u64().expect("missing u2c_pkts") >= COUNT as u64,
     );
     session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate single-client forwarder");
+    // The reflected ICMP fixture does not acknowledge activation. Its first
+    // packet therefore remains an owned recovery payload until shutdown (or
+    // recovery expiry). Read exact accounting after that owner and its stats
+    // frontier terminate together; keep the live snapshot for socket state.
+    let final_stats = final_session_stats_json(&session).expect("final packet accounting");
+    assert_eq!(final_stats["stats_final_flush_incomplete"], false);
     assert!(stats["uptime_s"].is_number());
     assert!(stats["locked"].as_bool().expect("missing locked field"));
     let worker = worker_flow::locked_worker_flow(&stats);
@@ -362,12 +436,12 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
     assert_socket_matrix_state(
         worker,
         case,
-        pkthere_socket_policy::TimeoutAction::Exit,
+        pkthere_socket_policy::v1::TimeoutAction::Exit,
         &case_desc,
     );
 
-    let c2u_packets = stats["c2u_pkts"].as_u64().expect("missing c2u_pkts");
-    let u2c_packets = stats["u2c_pkts"].as_u64().expect("missing u2c_pkts");
+    let c2u_packets = final_stats["c2u_pkts"].as_u64().expect("missing c2u_pkts");
+    let u2c_packets = final_stats["u2c_pkts"].as_u64().expect("missing u2c_pkts");
     assert_eq!(c2u_packets, COUNT as u64);
     assert_eq!(u2c_packets, COUNT as u64);
 
@@ -408,12 +482,16 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
     }
 
     assert_eq!(
-        stats["c2u_bytes"].as_u64().expect("missing c2u_bytes"),
+        final_stats["c2u_bytes"]
+            .as_u64()
+            .expect("missing c2u_bytes"),
         payload.len() as u64 * c2u_packets,
         "c2u byte accounting must include retry packets"
     );
     assert_eq!(
-        stats["u2c_bytes"].as_u64().expect("missing u2c_bytes"),
+        final_stats["u2c_bytes"]
+            .as_u64()
+            .expect("missing u2c_bytes"),
         payload.len() as u64 * u2c_packets,
         "u2c byte accounting must include retry replies"
     );
@@ -497,11 +575,8 @@ fn relock_after_timeout_drop_case(case: MatrixCase) {
     let case_desc = format!("{case:?}");
     let client_a = bind_udp_client(case.family).expect("client_a loopback not available");
     let client_b = bind_udp_client(case.family).expect("client_b loopback not available");
-    let Some((there_arg, _up_addr, _upstream_echo)) =
-        spawn_upstream_echo_or_skip(case.family, case.proto.to_str())
-    else {
-        return;
-    };
+    let upstream = spawn_required_upstream_echo(case.family, case.proto.to_str());
+    let there_arg = upstream.argument.clone();
     let mut session = launch_forwarder(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
         debug_upstream_unconnected: case.upstream_connection.debug_force_unconnected(),
@@ -530,7 +605,7 @@ fn relock_after_timeout_drop_case(case: MatrixCase) {
 
     let payload_a = RELOCK_PAYLOAD_A;
     client_a.send(payload_a).expect("send A");
-    let a_locked = wait_for_locked_client(&mut session, MAX_WAIT_SECS)
+    let a_locked = wait_for_locked_client(&mut session, HARNESS_EVENT_WAIT)
         .expect("did not see lock line for client A");
     assert_eq!(
         a_locked,
@@ -549,11 +624,17 @@ fn relock_after_timeout_drop_case(case: MatrixCase) {
         .expect("connect B -> forwarder");
     let payload_b = RELOCK_PAYLOAD_B;
     client_b
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("set read timeout on client B");
 
-    let b_locked = send_until_session_locked(&client_b, payload_b, &mut session, MAX_WAIT_SECS)
-        .expect("did not see lock line for client B");
+    let b_locked =
+        send_until_session_locked(&client_b, payload_b, &mut session, HARNESS_EVENT_WAIT)
+            .unwrap_or_else(|| {
+                panic!(
+                    "did not see lock line for client B\n{}",
+                    session.diagnostic_snapshot(80)
+                )
+            });
     let client_b_local = client_b.local_addr().expect("client B local addr");
     assert_eq!(
         b_locked, client_b_local,
@@ -564,10 +645,15 @@ fn relock_after_timeout_drop_case(case: MatrixCase) {
         .unwrap_or_else(|error| panic!("{error}\n{}", session.diagnostic_snapshot(80)));
     assert_eq!(&buf[..n], payload_b);
 
-    let stats = wait_for_session_stats_json(&mut session, STATS_WAIT_MS)
-        .unwrap_or_else(|| panic!("did not see stats JSON line within {:?}", STATS_WAIT_MS));
+    let stats =
+        wait_for_session_stats_json(&mut session, STATS_OBSERVATION_WAIT).unwrap_or_else(|| {
+            panic!(
+                "did not see stats JSON line within {:?}",
+                STATS_OBSERVATION_WAIT
+            )
+        });
     session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate relock forwarder");
 
     let stats_client = worker_flow::flow_tuple(
@@ -643,12 +729,12 @@ fn timeout_drop_relocks_after_forward_errors_udp_case(case: MatrixCase) {
         .connect(session.listen_addr)
         .expect("connect A -> forwarder");
     client_a
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("set read timeout on client A");
 
     let payload_a = FORWARD_ERROR_PAYLOAD_A;
     client_a.send(payload_a).expect("send A");
-    let a_locked = wait_for_locked_client(&mut session, MAX_WAIT_SECS)
+    let a_locked = wait_for_locked_client(&mut session, HARNESS_EVENT_WAIT)
         .expect("did not see lock line for client A");
     assert_eq!(
         a_locked,
@@ -661,7 +747,7 @@ fn timeout_drop_relocks_after_forward_errors_udp_case(case: MatrixCase) {
         &client_a,
         payload_a,
         &mut session,
-        MAX_WAIT_SECS,
+        HARNESS_EVENT_WAIT,
         "did not see forwarding errors in stats JSON",
         |candidate| {
             candidate["locked"].as_bool().expect("missing locked")
@@ -692,8 +778,9 @@ fn timeout_drop_relocks_after_forward_errors_udp_case(case: MatrixCase) {
         .connect(session.listen_addr)
         .expect("connect B -> forwarder");
     let payload_b = FORWARD_ERROR_PAYLOAD_B;
-    let b_locked = send_until_session_locked(&client_b, payload_b, &mut session, MAX_WAIT_SECS)
-        .expect("did not see lock line for client B");
+    let b_locked =
+        send_until_session_locked(&client_b, payload_b, &mut session, HARNESS_EVENT_WAIT)
+            .expect("did not see lock line for client B");
     assert_eq!(
         b_locked,
         client_b.local_addr().expect("client B local addr")
@@ -735,11 +822,8 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         .expect("primary client loopback not available");
     let client_secondary = bind_udp_client_with_port(case.family, WRONG_PEER_STRAY_PORT_ID)
         .expect("secondary client/stray loopback not available");
-    let Some((there_arg, _up_addr, _upstream_echo)) =
-        spawn_upstream_echo_or_skip(case.family, case.proto.to_str())
-    else {
-        return;
-    };
+    let upstream = spawn_required_upstream_echo(case.family, case.proto.to_str());
+    let there_arg = upstream.argument.clone();
 
     let here = match role {
         UnconnectedWrongPeerRole::ClientSide => {
@@ -799,7 +883,7 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
                 .send(WRONG_CLIENT_PEER_PAYLOAD)
                 .unwrap_or_else(|e| panic!("{case_desc}: send stray client packet: {e}"));
             client_secondary
-                .set_read_timeout(Some(DRAIN_WAIT_MS))
+                .set_read_timeout(Some(DRAIN_WAIT))
                 .unwrap_or_else(|e| panic!("{case_desc}: set secondary client timeout: {e}"));
             match client_secondary.recv(&mut buf) {
                 Err(e)
@@ -820,15 +904,17 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
                     );
                 }
             }
-            let stray_addr = localhost_addr(case.family, WRONG_PEER_STRAY_PORT_ID);
-            let expected_drop =
-                format!("dropping packet from unexpected client peer {}", stray_addr);
-            wait_for_drop_log(&mut session, &expected_drop, &case_desc);
+            wait_for_rejection_record(
+                &mut session,
+                UnconnectedWrongPeerRole::ClientSide,
+                WRONG_PEER_STRAY_PORT_ID,
+                &case_desc,
+            );
         }
         UnconnectedWrongPeerRole::UpstreamSide => {
             let stats = expect_session_stats_matching(
                 &mut session,
-                MAX_WAIT_SECS,
+                HARNESS_EVENT_WAIT,
                 &format!("{case_desc}: did not see locked stats for unconnected wrong-peer test"),
                 |stats| {
                     stats["locked"].as_bool().expect("missing locked")
@@ -845,12 +931,12 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
                 .send_to(WRONG_UPSTREAM_PEER_PAYLOAD, upstream_local)
                 .unwrap_or_else(|e| panic!("{case_desc}: send stray upstream packet: {e}"));
 
-            let stray_addr = localhost_addr(case.family, WRONG_PEER_STRAY_PORT_ID);
-            let expected_drop = format!(
-                "dropping packet from unexpected upstream peer {}",
-                stray_addr
+            wait_for_rejection_record(
+                &mut session,
+                UnconnectedWrongPeerRole::UpstreamSide,
+                WRONG_PEER_STRAY_PORT_ID,
+                &case_desc,
             );
-            wait_for_drop_log(&mut session, &expected_drop, &case_desc);
         }
     }
 
@@ -870,10 +956,10 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
     );
 
     session
-        .wait_for_exit_success(MAX_WAIT_SECS)
+        .wait_for_exit_success(HARNESS_EVENT_WAIT)
         .expect("forwarder exit after locked-flow test");
 
-    let stats = wait_for_session_stats_json(&mut session, STATS_WAIT_MS)
+    let stats = wait_for_session_stats_json(&mut session, STATS_OBSERVATION_WAIT)
         .unwrap_or_else(|| panic!("{case_desc}: node1 stats missing"));
     assert!(
         stats["c2u_pkts"].as_u64().expect("missing c2u_pkts") >= 2,
@@ -888,24 +974,7 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
     assert_socket_matrix_state(
         worker,
         case,
-        pkthere_socket_policy::TimeoutAction::Exit,
+        pkthere_socket_policy::v1::TimeoutAction::Exit,
         &case_desc,
     );
-}
-
-fn wait_for_drop_log(session: &mut ForwarderSession, expected: &str, case_desc: &str) {
-    session
-        .wait_for_output(
-            Instant::now() + STATS_WAIT_MS,
-            "packet drop diagnostic",
-            |output| {
-                output.stdout_lossy().contains(expected) || output.stderr_lossy().contains(expected)
-            },
-        )
-        .unwrap_or_else(|error| {
-            panic!(
-                "{case_desc}: forwarder did not log {expected:?}: {error}\n{}",
-                session.diagnostic_snapshot(80)
-            )
-        });
 }

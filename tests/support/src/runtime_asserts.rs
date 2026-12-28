@@ -1,6 +1,9 @@
-use crate::forwarder::{ForwarderSession, snapshot_forwarder_output_tail};
-use crate::runtime_io::{parse_locked_client, parse_stats_json};
-use crate::timing::{MAX_WAIT_SECS, STATS_WAIT_MS, TEST_RETRY_INTERVAL};
+use crate::forwarder::{ForwarderSession, last_stats_json, snapshot_forwarder_output_tail};
+use crate::runtime_io::parse_stats_json;
+use crate::timing::{
+    CLIENT_WAIT, DRAIN_WAIT, HARNESS_EVENT_WAIT, MULTIHOP_CLIENT_WAIT, RETRY_RECEIVE_WAIT,
+    STATS_OBSERVATION_WAIT, TEST_RETRY_INTERVAL,
+};
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -10,6 +13,7 @@ use std::time::{Duration, Instant};
 pub struct StatsWaitOutcome {
     pub matched: bool,
     pub last_seen: Option<serde_json::Value>,
+    pub wait_error: Option<String>,
     pub recent_stdout_tail: Option<String>,
     pub recent_stderr_tail: Option<String>,
 }
@@ -29,6 +33,10 @@ impl StatsWaitOutcome {
                 .map(|stats| stats.to_string())
                 .unwrap_or_else(|| "<none>".to_string())
         )];
+
+        if let Some(error) = &self.wait_error {
+            parts.push(format!("stats wait failed: {error}"));
+        }
 
         if let Some(stdout) = &self.recent_stdout_tail {
             parts.push(format!("recent stdout tail:\n{stdout}"));
@@ -60,11 +68,12 @@ pub fn wait_for_session_stats_matching(
             true
         }
         Err(error) if error.kind() == io::ErrorKind::TimedOut => false,
-        Err(_) => {
+        Err(error) => {
             let snapshot = session.diagnostic_snapshot(20);
             return StatsWaitOutcome {
                 matched: false,
                 last_seen,
+                wait_error: Some(error.to_string()),
                 recent_stdout_tail: Some(snapshot),
                 recent_stderr_tail: None,
             };
@@ -73,6 +82,7 @@ pub fn wait_for_session_stats_matching(
     let outcome = StatsWaitOutcome {
         matched,
         last_seen,
+        wait_error: None,
         recent_stdout_tail: None,
         recent_stderr_tail: None,
     };
@@ -109,6 +119,10 @@ pub fn expect_session_stats_json(
     })
 }
 
+pub fn final_session_stats_json(session: &ForwarderSession) -> Option<serde_json::Value> {
+    last_stats_json(&session.output_snapshot().stdout_lossy())
+}
+
 pub fn expect_session_stats_matching(
     session: &mut ForwarderSession,
     max_wait: Duration,
@@ -139,7 +153,9 @@ pub fn send_until_session_locked(
             panic!("send probe payload while waiting for lock: {error}");
         }
         let event_deadline = deadline.min(Instant::now() + TEST_RETRY_INTERVAL);
-        match session.wait_for_stdout_line(event_deadline, "client lock", parse_locked_client) {
+        match session.wait_for_stdout_line(event_deadline, "locked flow stats", |line| {
+            parse_stats_json(line).and_then(|stats| locked_client_from_stats(&stats))
+        }) {
             Ok(address) => return Some(address),
             Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
             Err(error) => panic!(
@@ -192,6 +208,7 @@ pub fn send_until_session_stats_matching(
     let outcome = StatsWaitOutcome {
         matched: false,
         last_seen,
+        wait_error: None,
         recent_stdout_tail: None,
         recent_stderr_tail: None,
     };
@@ -202,11 +219,9 @@ pub fn wait_for_locked_client(
     session: &mut ForwarderSession,
     max_wait: Duration,
 ) -> Option<SocketAddr> {
-    match session.wait_for_stdout_line(
-        Instant::now() + max_wait,
-        "client lock",
-        parse_locked_client,
-    ) {
+    match session.wait_for_stdout_line(Instant::now() + max_wait, "locked flow stats", |line| {
+        parse_stats_json(line).and_then(|stats| locked_client_from_stats(&stats))
+    }) {
         Ok(address) => Some(address),
         Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
         Err(error) => panic!(
@@ -216,19 +231,36 @@ pub fn wait_for_locked_client(
     }
 }
 
+fn locked_client_from_stats(stats: &serde_json::Value) -> Option<SocketAddr> {
+    if !stats.get("locked")?.as_bool()? {
+        return None;
+    }
+    let worker = stats
+        .get("worker_flows")?
+        .as_array()?
+        .iter()
+        .find(|worker| {
+            worker
+                .get("locked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        })?;
+    let outbound = worker.get("listener_flow_outbound")?.as_str()?;
+    outbound.split_once(" -> ")?.1.parse().ok()
+}
+
 /*
  * Socket assertion helpers below deliberately operate on the client socket. Process output
  * waiting is centralized above through `ForwarderSession`.
  */
 
 pub fn expect_no_echo(client: &UdpSocket, buf: &mut [u8]) {
-    use crate::timing::{CLIENT_WAIT_MS, DRAIN_WAIT_MS};
     client
-        .set_read_timeout(Some(DRAIN_WAIT_MS))
+        .set_read_timeout(Some(DRAIN_WAIT))
         .expect("set drain wait timeout");
     let res = client.recv(buf);
     client
-        .set_read_timeout(Some(CLIENT_WAIT_MS))
+        .set_read_timeout(Some(CLIENT_WAIT))
         .expect("restore client wait timeout");
     match res {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {}
@@ -249,7 +281,7 @@ pub fn exercise_max_payload_boundary(
     expect_no_echo(client, receive_buffer);
     let oversize_stats = expect_session_stats_matching(
         session,
-        STATS_WAIT_MS,
+        STATS_OBSERVATION_WAIT,
         "oversize drop was not published before the stats deadline",
         |stats| {
             stats["c2u_drops_oversize"]
@@ -278,12 +310,12 @@ pub fn exercise_max_payload_boundary(
 
     let stats = expect_session_stats_matching(
         session,
-        STATS_WAIT_MS,
+        STATS_OBSERVATION_WAIT,
         "accepted max-payload datagram did not establish the expected lock",
         |candidate| candidate["locked"].as_bool().expect("missing locked field"),
     );
     session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate max-payload forwarder");
     assert_eq!(
         stats["c2u_drops_oversize"]
@@ -352,11 +384,65 @@ pub fn recv_legitimate_echo_with_retry(
     case_desc: &str,
     label: &str,
 ) -> io::Result<usize> {
-    use crate::timing::RETRY_RECV_WAIT_MS;
-    client.set_read_timeout(Some(RETRY_RECV_WAIT_MS))?;
+    recv_legitimate_echo_with_retry_until(client, payload, buf, case_desc, label, CLIENT_WAIT)
+}
+
+/// Receives the response to the one datagram already submitted to the bounded
+/// three-hop ICMP bridge. This helper has no send authority: the retained
+/// pre-handshake datagram must complete without retries changing byte or
+/// correlation evidence.
+pub fn recv_multihop_echo_without_resend(
+    client: &UdpSocket,
+    buf: &mut [u8],
+    case_desc: &str,
+    label: &str,
+) -> io::Result<usize> {
+    client.set_read_timeout(Some(RETRY_RECEIVE_WAIT))?;
+    let deadline = Instant::now() + MULTIHOP_CLIENT_WAIT;
+    let mut received = None;
+    while Instant::now() < deadline {
+        match client.recv(buf) {
+            Ok(length) => {
+                received = Some(length);
+                break;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => {
+                client.set_read_timeout(Some(MULTIHOP_CLIENT_WAIT))?;
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{case_desc}: recv {label}: {error}"),
+                ));
+            }
+        }
+    }
+    client.set_read_timeout(Some(MULTIHOP_CLIENT_WAIT))?;
+    received.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "{case_desc}: did not receive {label} within {MULTIHOP_CLIENT_WAIT:?} after one submission"
+            ),
+        )
+    })
+}
+
+fn recv_legitimate_echo_with_retry_until(
+    client: &UdpSocket,
+    payload: &[u8],
+    buf: &mut [u8],
+    case_desc: &str,
+    label: &str,
+    receive_wait: Duration,
+) -> io::Result<usize> {
+    client.set_read_timeout(Some(RETRY_RECEIVE_WAIT))?;
     let restore_timeout = || {
         client
-            .set_read_timeout(Some(crate::timing::CLIENT_WAIT_MS))
+            .set_read_timeout(Some(receive_wait))
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -364,7 +450,7 @@ pub fn recv_legitimate_echo_with_retry(
                 )
             })
     };
-    let deadline = Instant::now() + crate::timing::CLIENT_WAIT_MS;
+    let deadline = Instant::now() + receive_wait;
     let mut got = None;
     while Instant::now() < deadline {
         match client.recv(buf) {
@@ -403,7 +489,7 @@ pub fn recv_legitimate_echo_with_retry(
             io::ErrorKind::TimedOut,
             format!(
                 "{case_desc}: did not receive {label} within {:?} after retrying transient UDP errors",
-                crate::timing::CLIENT_WAIT_MS
+                receive_wait
             ),
         )
     })
@@ -433,4 +519,21 @@ pub fn json_addr(v: &serde_json::Value) -> io::Result<SocketAddr> {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::StatsWaitOutcome;
+
+    #[test]
+    fn stats_timeout_diagnostics_preserve_last_seen_stats() {
+        let outcome = StatsWaitOutcome {
+            matched: false,
+            last_seen: Some(serde_json::json!({"locked": true})),
+            wait_error: Some("forwarder exited before matching evidence".to_string()),
+            recent_stdout_tail: Some("last output".to_string()),
+            recent_stderr_tail: None,
+        };
+        let details = outcome.failure_details();
+        assert!(details.contains("\"locked\":true"));
+        assert!(details.contains("forwarder exited before matching evidence"));
+        assert!(details.contains("last output"));
+    }
+}

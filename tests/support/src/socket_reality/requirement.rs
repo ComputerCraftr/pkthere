@@ -1,5 +1,7 @@
-use super::case::{ConnectionScenario, RealityCase, RealityOperation, RealitySocketPath};
-use pkthere_socket_policy::{SocketPlatform, SocketRole};
+use crate::socket_reality::case::{
+    ConnectionScenario, RealityCase, RealityOperation, SocketCreationPath,
+};
+use pkthere_socket_policy::v1::{SocketPlatform, SocketRole};
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Type};
 
@@ -49,20 +51,16 @@ pub struct RealityRequirement {
 }
 
 pub fn requirements(profile: RealityProfile) -> Vec<RealityRequirement> {
-    let platform = RealityPlatform::current();
+    requirements_for_platform(profile, RealityPlatform::current())
+}
+
+fn requirements_for_platform(
+    profile: RealityProfile,
+    platform: RealityPlatform,
+) -> Vec<RealityRequirement> {
     let mut rows = native_udp_requirements(platform);
-    if !matches!(platform, RealityPlatform::Other) {
-        rows.extend(icmp_dgram_requirements(platform));
-    }
-    if matches!(
-        platform,
-        RealityPlatform::Linux
-            | RealityPlatform::Macos
-            | RealityPlatform::Windows
-            | RealityPlatform::Freebsd
-    ) {
-        rows.extend(lifecycle_requirements(platform));
-    }
+    rows.extend(icmp_dgram_requirements(platform));
+    rows.extend(lifecycle_requirements(platform));
     if profile == RealityProfile::Privileged {
         rows.extend(raw_requirements(platform));
     }
@@ -83,7 +81,7 @@ fn lifecycle_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> 
                     target_domain: Some(domain),
                     protocol: SupportedProtocol::UDP,
                     socket_type: Type::DGRAM,
-                    socket_path: RealitySocketPath::Datagram,
+                    socket_path: SocketCreationPath::Datagram,
                     policy_role: SocketRole::Upstream,
                     connection_scenario,
                     operation: RealityOperation::UpstreamReconnect,
@@ -106,7 +104,7 @@ fn lifecycle_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> 
                     target_domain: Some(domain),
                     protocol: SupportedProtocol::UDP,
                     socket_type: Type::DGRAM,
-                    socket_path: RealitySocketPath::Datagram,
+                    socket_path: SocketCreationPath::Datagram,
                     policy_role: SocketRole::Listener,
                     connection_scenario,
                     operation: RealityOperation::ListenerRelock,
@@ -130,7 +128,7 @@ fn lifecycle_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> 
                 target_domain: Some(Domain::IPV6),
                 protocol: SupportedProtocol::UDP,
                 socket_type: Type::DGRAM,
-                socket_path: RealitySocketPath::Datagram,
+                socket_path: SocketCreationPath::Datagram,
                 policy_role: role,
                 connection_scenario: if operation == RealityOperation::UpstreamReconnect {
                     ConnectionScenario::ProductionPolicy
@@ -149,7 +147,7 @@ fn lifecycle_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> 
             target_domain: Some(Domain::IPV4),
             protocol: SupportedProtocol::UDP,
             socket_type: Type::DGRAM,
-            socket_path: RealitySocketPath::Datagram,
+            socket_path: SocketCreationPath::Datagram,
             policy_role: SocketRole::Listener,
             connection_scenario: ConnectionScenario::DirectUnconnected,
             operation: RealityOperation::ListenerRebind,
@@ -171,7 +169,7 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::UDP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Listener,
                         connection_scenario: ConnectionScenario::DirectUnconnected,
                         operation: RealityOperation::DatagramReceiveEvidence,
@@ -185,7 +183,21 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::UDP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
+                        policy_role: SocketRole::Upstream,
+                        connection_scenario: ConnectionScenario::DirectConnected,
+                        operation: RealityOperation::ServingReceiveError,
+                    },
+                    "serving_receive_error_and_disconnected_send_to_truth",
+                ),
+                direct_required(
+                    platform,
+                    RealityCase {
+                        domain,
+                        target_domain: None,
+                        protocol: SupportedProtocol::UDP,
+                        socket_type: Type::DGRAM,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::DatagramDisconnect,
@@ -199,7 +211,7 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::UDP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Listener,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::ConnectedPeerFiltering,
@@ -213,7 +225,7 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::UDP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::ConnectedPeerFiltering,
@@ -227,12 +239,12 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::UDP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Listener,
                         connection_scenario: ConnectionScenario::DirectUnconnected,
                         operation: RealityOperation::ReusePortFanout,
                     },
-                    "reuse_port_bind_and_flow_fanout",
+                    "udp_kernel_flow_affinity_distribution",
                 ),
             ]
         })
@@ -245,7 +257,7 @@ fn native_udp_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                 target_domain: None,
                 protocol: SupportedProtocol::UDP,
                 socket_type: Type::DGRAM,
-                socket_path: RealitySocketPath::Datagram,
+                socket_path: SocketCreationPath::Datagram,
                 policy_role: SocketRole::Listener,
                 connection_scenario: ConnectionScenario::DirectUnconnected,
                 operation: RealityOperation::ListenerOwnerReplacement,
@@ -268,7 +280,7 @@ fn icmp_dgram_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::ICMP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::IcmpDgramReceiveId,
@@ -282,7 +294,7 @@ fn icmp_dgram_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::ICMP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::IcmpDgramFixedId,
@@ -296,7 +308,7 @@ fn icmp_dgram_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::ICMP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::IcmpDgramSharedId,
@@ -310,7 +322,7 @@ fn icmp_dgram_requirements(platform: RealityPlatform) -> Vec<RealityRequirement>
                         target_domain: None,
                         protocol: SupportedProtocol::ICMP,
                         socket_type: Type::DGRAM,
-                        socket_path: RealitySocketPath::Datagram,
+                        socket_path: SocketCreationPath::Datagram,
                         policy_role: SocketRole::Upstream,
                         connection_scenario: ConnectionScenario::DirectConnected,
                         operation: RealityOperation::SocketDisconnect,
@@ -339,7 +351,7 @@ fn raw_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> {
                 target_domain: None,
                 protocol: SupportedProtocol::ICMP,
                 socket_type: Type::RAW,
-                socket_path: RealitySocketPath::RawIcmp,
+                socket_path: SocketCreationPath::RawIcmp,
                 policy_role: role,
                 connection_scenario: ConnectionScenario::DirectConnected,
                 operation: RealityOperation::SocketDisconnect,
@@ -360,7 +372,7 @@ fn raw_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> {
                 target_domain: None,
                 protocol: SupportedProtocol::ICMP,
                 socket_type: Type::RAW,
-                socket_path: RealitySocketPath::RawIcmp,
+                socket_path: SocketCreationPath::RawIcmp,
                 policy_role: role,
                 connection_scenario: ConnectionScenario::DirectUnconnected,
                 operation: RealityOperation::RawReceiveEvidence,
@@ -390,7 +402,7 @@ fn raw_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> {
                     target_domain: None,
                     protocol: SupportedProtocol::ICMP,
                     socket_type: Type::RAW,
-                    socket_path: RealitySocketPath::WindowsProtocolZeroCapture,
+                    socket_path: SocketCreationPath::WindowsProtocolZeroCapture,
                     policy_role: role,
                     connection_scenario: ConnectionScenario::DirectConnected,
                     operation: RealityOperation::SocketDisconnect,
@@ -399,29 +411,24 @@ fn raw_requirements(platform: RealityPlatform) -> Vec<RealityRequirement> {
             ));
         }
     }
-    if matches!(
+    rows.push(forwarder_required(
         platform,
-        RealityPlatform::Linux | RealityPlatform::Android | RealityPlatform::Windows
-    ) {
-        rows.push(forwarder_required(
-            platform,
-            RealityCase {
-                domain: Domain::IPV4,
-                target_domain: None,
-                protocol: SupportedProtocol::ICMP,
-                socket_type: Type::RAW,
-                socket_path: if platform == RealityPlatform::Windows {
-                    RealitySocketPath::WindowsProtocolZeroCapture
-                } else {
-                    RealitySocketPath::RawIcmp
-                },
-                policy_role: SocketRole::Upstream,
-                connection_scenario: ConnectionScenario::DirectUnconnected,
-                operation: RealityOperation::RawFourIdForwarding,
+        RealityCase {
+            domain: Domain::IPV4,
+            target_domain: None,
+            protocol: SupportedProtocol::ICMP,
+            socket_type: Type::RAW,
+            socket_path: if platform == RealityPlatform::Windows {
+                SocketCreationPath::WindowsProtocolZeroCapture
+            } else {
+                SocketCreationPath::RawIcmp
             },
-            "raw_four_id_forwarding",
-        ));
-    }
+            policy_role: SocketRole::Upstream,
+            connection_scenario: ConnectionScenario::DirectUnconnected,
+            operation: RealityOperation::RawFourIdForwarding,
+        },
+        "raw_four_id_forwarding",
+    ));
     rows
 }
 

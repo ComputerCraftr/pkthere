@@ -1,8 +1,8 @@
-use super::implementation::error;
-use super::model::{DerivedFacts, VerificationError};
-use crate::socket_reality::case::RealityCase;
+use crate::socket_reality::case::{RealityCase, RealityOperation};
 use crate::socket_reality::evidence::{ListenerOwnerReplacementEvidence, ReusePortFanoutEvidence};
-use pkthere_socket_policy::{
+use crate::socket_reality::verify::implementation::error;
+use crate::socket_reality::verify::model::{DerivedFacts, VerificationError};
+use pkthere_socket_policy::v1::{
     ListenerWorkerDistribution, SocketCreationPath, listener_socket_setup_policy,
     listener_worker_socket_policy,
 };
@@ -62,9 +62,10 @@ pub(super) fn verify_reuse_port_fanout(
 }
 
 pub(super) fn verify_listener_owner_replacement(
-    _case: RealityCase,
+    case: RealityCase,
     evidence: &ListenerOwnerReplacementEvidence,
 ) -> Result<DerivedFacts, VerificationError> {
+    assert_eq!(case.operation, RealityOperation::ListenerOwnerReplacement);
     if let Some(error_message) = &evidence.error {
         return Err(error(format!(
             "listener owner replacement probe failed: {error_message}"

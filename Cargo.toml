@@ -4,29 +4,46 @@ version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 
+[package.metadata.repository-policy]
+source-domain = "runtime"
+
 [features]
 authority-audit = []
+repository-policy-tests = [
+  "dep:pkthere-repository-policy",
+  "dep:proc-macro2",
+  "dep:serde_yaml_ng",
+  "dep:sha2",
+  "dep:syn",
+  "dep:toml",
+]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+unused_must_use = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
 
 [dev-dependencies]
 pkthere-test-support = { path = "tests/support" }
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-quote = "1.0.47"
-serde_yaml_ng = "0.10.0"
-syn = { version = "3.0.3", features = ["full", "parsing", "visit", "visit-mut"] }
-toml = "1.1.4"
 
 [target.'cfg(not(target_env = "musl"))'.dev-dependencies]
-loom = "0.7.2"
+loom = "0.7.3"
 
 [workspace]
-members = [".", "tests/support", "crates/wire", "crates/socket_policy"]
+members = [
+  ".",
+  "tools/repository_policy",
+  "tests/support",
+  "crates/wire",
+  "crates/socket_policy",
+  "crates/runtime_profile",
+]
 resolver = "3"
 
 [workspace.package]
-rust-version = "1.97"
+rust-version = "1.98"
 
 [profile.release]
 opt-level = 3
@@ -55,21 +72,36 @@ codegen-units = 16
 incremental = false
 
 [dependencies]
-crossbeam-channel = "0.5.16"
-crossbeam-queue = "0.3.13"
-ctrlc = { version = "3.5.2", features = ["termination"] }
-getrandom = "0.4.3"
+getrandom = "0.4.4"
+pkthere-repository-policy = { path = "tools/repository_policy", optional = true }
 pkthere-socket-policy = { path = "crates/socket_policy" }
+pkthere-runtime-profile = { path = "crates/runtime_profile" }
 pkthere-wire = { path = "crates/wire" }
-serde_json = "1.0.151"
-socket2 = { version = "0.6.5", features = ["all"] }
+proc-macro2 = { version = "1.0.113", features = ["span-locations"], optional = true }
+serde_json = "1.0.157"
+serde_yaml_ng = { version = "0.10.0", optional = true }
+sha2 = { version = "0.11.3", optional = true }
+socket2 = { version = "0.6.7", features = ["all"] }
+syn = { version = "3.0.11", features = ["full", "parsing", "visit", "visit-mut"], optional = true }
+toml = { version = "1.2.3", optional = true }
+
+[[test]]
+name = "policy"
+path = "tests/policy.rs"
+required-features = ["repository-policy-tests"]
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
-nix = { version = "0.31.3", features = ["user"] }
+libc = "0.2.192"
+nix = { version = "0.32.0", features = ["user"] }
+signal-hook = "0.4.7"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+ctrlc = { version = "3.5.4", features = ["termination"] }
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
   "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
 ] }

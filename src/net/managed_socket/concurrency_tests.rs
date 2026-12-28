@@ -1,29 +1,35 @@
-use super::test_support::ProductionIoTestExt;
 use super::{
-    AssociationState, ManagedSendPath, ManagedSocket, PeerVerification, ReceiveBuffer,
-    ReceiveSyscall, SocketIoLane, TransitionBackend,
+    AssociationState, ManagedSendPath, ManagedSocket, PeerVerification,
+    PreparedWorkerSocketIoOwnerV1, ReceiveBuffer, ReceiveSyscall, SocketIoLane,
 };
+use crate::authority::AuthorityId;
+use crate::authority::AuthorityInstance;
+use crate::authority::AuthorityScope;
+use crate::authority::tags::FlowRead;
 use crate::net::managed_socket::DEST_ADDR_REQUIRED;
+use crate::net::managed_socket::ManagedSendFailureV1;
+use crate::net::managed_socket::SocketIoLane::Control;
+use crate::net::managed_socket::TopologyReservationV1;
+use crate::net::managed_socket::test_support::ProductionIoTestExt;
+use crate::net::managed_socket::test_support::assert_backend_destination_argument;
+use crate::net::managed_socket::test_support::assert_backend_socket_argument;
+use crate::test_timing::SOCKET_IO_TEST_WAIT;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{self, IoSlice};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
 
-const CONCURRENCY_WAIT: Duration = Duration::from_secs(1);
-const BLOCKED_OBSERVATION_WAIT: Duration = Duration::from_millis(100);
 const SEND_FIXTURE: &[u8] = b"lock-free-send";
 
-fn assert_transition_lock_becomes_available(socket: &ManagedSocket, context: &str) {
-    let deadline = std::time::Instant::now() + BLOCKED_OBSERVATION_WAIT;
-    while !socket.transition_lock_available_for_test() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{context}: transition mutex remained locked while I/O drained"
-        );
-        thread::yield_now();
-    }
+fn send_and_release(
+    lease: super::ManagedSendLeaseV1<'_>,
+    buffers: &[IoSlice<'_>],
+    destination: &SockAddr,
+) -> Result<super::ManagedSendResult, super::ManagedSendFailureV1> {
+    let result = lease.send_packet(buffers, destination);
+    lease.release();
+    result
 }
 
 #[derive(Default)]
@@ -35,7 +41,7 @@ struct ParallelSendState {
 }
 
 #[derive(Default)]
-struct ParallelSendBackend {
+pub(super) struct ParallelSendBackend {
     state: Mutex<ParallelSendState>,
     changed: Condvar,
 }
@@ -45,7 +51,7 @@ impl ParallelSendBackend {
         let state = self.state.lock().expect("parallel state");
         let (state, timeout) = self
             .changed
-            .wait_timeout_while(state, CONCURRENCY_WAIT, |state| {
+            .wait_timeout_while(state, SOCKET_IO_TEST_WAIT, |state| {
                 state.maximum_active_senders < count
             })
             .expect("wait for active senders");
@@ -80,35 +86,46 @@ impl ParallelSendBackend {
     }
 }
 
-impl TransitionBackend for ParallelSendBackend {
-    fn connect(&self, _socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+impl ParallelSendBackend {
+    pub(super) fn connect(&self, socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         self.state.lock().expect("parallel state").peer = peer.as_socket();
         Ok(())
     }
 
-    fn disconnect(&self, _socket: &Socket) -> io::Result<()> {
+    pub(super) fn perform_observed_disconnect(&self, socket: &Socket) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         self.state.lock().expect("parallel state").peer = None;
         Ok(())
     }
 
-    fn peer_addr(&self, _socket: &Socket) -> io::Result<Option<SocketAddr>> {
+    pub(super) fn peer_addr(&self, socket: &Socket) -> io::Result<Option<SocketAddr>> {
+        assert_backend_socket_argument(socket);
         Ok(self.state.lock().expect("parallel state").peer)
     }
 
-    fn local_addr(&self, _socket: &Socket) -> io::Result<SocketAddr> {
+    pub(super) fn local_addr(&self, socket: &Socket) -> io::Result<SocketAddr> {
+        assert_backend_socket_argument(socket);
         Ok(SocketAddr::from(([127, 0, 0, 1], 40_001)))
     }
 
-    fn send_connected(&self, _socket: &Socket, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+    pub(super) fn send_connected(
+        &self,
+        socket: &Socket,
+        buffers: &[IoSlice<'_>],
+    ) -> io::Result<usize> {
+        assert_backend_socket_argument(socket);
         self.send(buffers)
     }
 
-    fn send_unconnected(
+    pub(super) fn send_unconnected(
         &self,
-        _socket: &Socket,
+        socket: &Socket,
         buffers: &[IoSlice<'_>],
-        _destination: &SockAddr,
+        destination: &SockAddr,
     ) -> io::Result<usize> {
+        assert_backend_socket_argument(socket);
+        assert_backend_destination_argument(destination);
         self.send(buffers)
     }
 }
@@ -121,7 +138,7 @@ struct BlockingFallbackState {
 }
 
 #[derive(Default)]
-struct BlockingFallbackBackend {
+pub(super) struct BlockingFallbackBackend {
     state: Mutex<BlockingFallbackState>,
     changed: Condvar,
 }
@@ -134,7 +151,7 @@ struct BlockingTransitionState {
 }
 
 #[derive(Default)]
-struct BlockingTransitionBackend {
+pub(super) struct BlockingTransitionBackend {
     state: Mutex<BlockingTransitionState>,
     changed: Condvar,
 }
@@ -156,7 +173,7 @@ impl BlockingTransitionBackend {
         let state = self.state.lock().expect("transition state");
         let (state, timeout) = self
             .changed
-            .wait_timeout_while(state, CONCURRENCY_WAIT, |state| !state.entered)
+            .wait_timeout_while(state, SOCKET_IO_TEST_WAIT, |state| !state.entered)
             .expect("wait for transition backend");
         assert!(state.entered && !timeout.timed_out());
     }
@@ -173,59 +190,93 @@ impl BlockingTransitionBackend {
     }
 }
 
-impl TransitionBackend for BlockingTransitionBackend {
-    fn connect(&self, _socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+impl BlockingTransitionBackend {
+    pub(super) fn connect(&self, socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         self.block();
         self.state.lock().expect("transition state").peer = peer.as_socket();
         Ok(())
     }
 
-    fn disconnect(&self, _socket: &Socket) -> io::Result<()> {
+    pub(super) fn perform_observed_disconnect(&self, socket: &Socket) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         self.block();
         self.state.lock().expect("transition state").peer = None;
         Ok(())
     }
 
-    fn peer_addr(&self, _socket: &Socket) -> io::Result<Option<SocketAddr>> {
+    pub(super) fn peer_addr(&self, socket: &Socket) -> io::Result<Option<SocketAddr>> {
+        assert_backend_socket_argument(socket);
         Ok(self.state.lock().expect("transition state").peer)
     }
 
-    fn local_addr(&self, _socket: &Socket) -> io::Result<SocketAddr> {
+    pub(super) fn local_addr(&self, socket: &Socket) -> io::Result<SocketAddr> {
+        assert_backend_socket_argument(socket);
         Ok(SocketAddr::from(([127, 0, 0, 1], 40_002)))
+    }
+
+    pub(super) fn send_connected(
+        &self,
+        socket: &Socket,
+        buffers: &[IoSlice<'_>],
+    ) -> io::Result<usize> {
+        match buffers {
+            [only] => socket.send(only),
+            _ => socket.send_vectored(buffers),
+        }
+    }
+
+    pub(super) fn send_unconnected(
+        &self,
+        socket: &Socket,
+        buffers: &[IoSlice<'_>],
+        destination: &SockAddr,
+    ) -> io::Result<usize> {
+        send_unconnected_test_socket(socket, buffers, destination)
     }
 }
 
-impl TransitionBackend for BlockingFallbackBackend {
-    fn connect(&self, _socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+impl BlockingFallbackBackend {
+    pub(super) fn connect(&self, socket: &Socket, peer: &SockAddr) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         let mut state = self.state.lock().expect("fallback state");
         state.calls.push("connect");
         state.peer = peer.as_socket();
         Ok(())
     }
 
-    fn disconnect(&self, _socket: &Socket) -> io::Result<()> {
+    pub(super) fn perform_observed_disconnect(&self, socket: &Socket) -> io::Result<()> {
+        assert_backend_socket_argument(socket);
         let mut state = self.state.lock().expect("fallback state");
         state.calls.push("disconnect");
         state.peer = None;
         Ok(())
     }
 
-    fn peer_addr(&self, _socket: &Socket) -> io::Result<Option<SocketAddr>> {
+    pub(super) fn peer_addr(&self, socket: &Socket) -> io::Result<Option<SocketAddr>> {
+        assert_backend_socket_argument(socket);
         Ok(self.state.lock().expect("fallback state").peer)
     }
 
-    fn local_addr(&self, _socket: &Socket) -> io::Result<SocketAddr> {
+    pub(super) fn local_addr(&self, socket: &Socket) -> io::Result<SocketAddr> {
+        assert_backend_socket_argument(socket);
         Ok(SocketAddr::from(([127, 0, 0, 1], 40_003)))
     }
 
-    fn send_connected(&self, _socket: &Socket, _buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+    pub(super) fn send_connected(
+        &self,
+        socket: &Socket,
+        buffers: &[IoSlice<'_>],
+    ) -> io::Result<usize> {
+        assert_backend_socket_argument(socket);
+        assert!(!buffers.is_empty(), "fallback send requires a payload");
         let mut state = self.state.lock().expect("fallback state");
         state.calls.push("send");
         state.connected_send_attempts += 1;
         self.changed.notify_all();
         let (state, timeout) = self
             .changed
-            .wait_timeout_while(state, CONCURRENCY_WAIT, |state| {
+            .wait_timeout_while(state, SOCKET_IO_TEST_WAIT, |state| {
                 state.connected_send_attempts < 2
             })
             .expect("wait for both connected send attempts");
@@ -235,12 +286,33 @@ impl TransitionBackend for BlockingFallbackBackend {
         );
         Err(io::Error::from_raw_os_error(DEST_ADDR_REQUIRED))
     }
+
+    pub(super) fn send_unconnected(
+        &self,
+        socket: &Socket,
+        buffers: &[IoSlice<'_>],
+        destination: &SockAddr,
+    ) -> io::Result<usize> {
+        send_unconnected_test_socket(socket, buffers, destination)
+    }
+}
+
+fn send_unconnected_test_socket(
+    socket: &Socket,
+    buffers: &[IoSlice<'_>],
+    destination: &SockAddr,
+) -> io::Result<usize> {
+    match buffers {
+        [only] => socket.send_to(only, destination),
+        _ => socket.send_to_vectored(buffers, destination),
+    }
 }
 
 #[test]
+#[doc = "pkthere-release|alpine-destination-required-race|STALE-SEND-001|production-core|pkthere|--bin|pkthere|pkthere-unit-test|linux-musl-certification|false|alpine-musl|native|net::managed_socket::concurrency_tests::concurrent_destination_required_sends_return_stale_without_inline_transition|-"]
 fn concurrent_destination_required_sends_return_stale_without_inline_transition() {
     let backend = Arc::new(BlockingFallbackBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     let socket = ManagedSocket::with_backend(
@@ -264,13 +336,13 @@ fn concurrent_destination_required_sends_return_stale_without_inline_transition(
             let start = Arc::clone(&start);
             let result_tx = result_tx.clone();
             thread::spawn(move || {
-                let mut cache = super::WorkerDescriptorCache::for_worker(index);
-                cache
-                    .reconcile(&socket)
-                    .expect("reconcile stale-send descriptor cache");
+                let mut cache = PreparedWorkerSocketIoOwnerV1::prepare(&socket, index)
+                    .expect("prepare stale-send descriptor owner")
+                    .activate();
                 start.wait();
-                let result = socket.acquire_send_lease(&mut cache).and_then(|lease| {
-                    lease.send_packet(&[IoSlice::new(b"concurrent")], &destination)
+                let result = cache.acquire_send_lease().and_then(|lease| {
+                    send_and_release(lease, &[IoSlice::new(b"concurrent")], &destination)
+                        .map_err(ManagedSendFailureV1::into_test_io)
                 });
                 result_tx.send(result).expect("publish send result");
             })
@@ -283,10 +355,10 @@ fn concurrent_destination_required_sends_return_stale_without_inline_transition(
     }
     let results = [
         result_rx
-            .recv_timeout(CONCURRENCY_WAIT)
+            .recv_timeout(SOCKET_IO_TEST_WAIT)
             .expect("first stale result"),
         result_rx
-            .recv_timeout(CONCURRENCY_WAIT)
+            .recv_timeout(SOCKET_IO_TEST_WAIT)
             .expect("second stale result"),
     ];
     assert!(results.iter().all(|result| {
@@ -305,9 +377,10 @@ fn concurrent_destination_required_sends_return_stale_without_inline_transition(
 }
 
 #[test]
+#[cfg(not(loom))]
 fn receive_mutation_authority_blocks_transition_and_rejects_stale_epoch() {
     let backend = Arc::new(ParallelSendBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     let socket = ManagedSocket::with_backend(
@@ -317,42 +390,34 @@ fn receive_mutation_authority_blocks_transition_and_rejects_stale_epoch() {
         SocketAddr::from(([127, 0, 0, 1], 40_001)),
     );
     let stale_epoch = socket.topology_epoch();
+    let transitioning = socket.clone();
     let authority = socket
-        .acquire_topology_authority(stale_epoch, super::SocketIoLane::Control)
+        .acquire_topology_authority(stale_epoch, Control)
         .expect("acquire receive mutation authority");
     let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 2112));
-    let transitioning = socket.clone();
-    let transition = thread::spawn(move || {
-        transitioning
-            .connect_unconnected(peer)
-            .expect("connect after receive mutation completes");
-    });
-
-    let observe_deadline = std::time::Instant::now() + BLOCKED_OBSERVATION_WAIT;
-    while !socket.topology_transitioning_for_test() {
-        assert!(
-            std::time::Instant::now() < observe_deadline,
-            "transition did not close the topology gate"
-        );
-        thread::yield_now();
-    }
-    assert_transition_lock_becomes_available(
-        &socket,
-        "receive mutation authority blocked the topology transition",
-    );
+    let transition = thread::spawn(move || transitioning.connect_unconnected(peer));
+    assert!(matches!(
+        transition.join().expect("transition thread"),
+        Err(super::ManagedSocketError::TopologyBusy {
+            operation: super::AssociationOperation::Connect,
+            ..
+        })
+    ));
     assert_eq!(
         backend.state.lock().expect("parallel state").peer,
         None,
-        "transition syscall must wait for receive mutation authority"
+        "a contended nonblocking transition must not reach the syscall"
     );
-    drop(authority);
-    transition.join().expect("transition thread");
+    authority.release();
+    socket
+        .connect_unconnected(peer)
+        .expect("retry connect after receive mutation completes");
 
     assert_eq!(
         backend.state.lock().expect("parallel state").peer,
         Some(peer)
     );
-    let error = match socket.acquire_topology_authority(stale_epoch, super::SocketIoLane::Control) {
+    let error = match socket.acquire_topology_authority(stale_epoch, Control) {
         Ok(_) => panic!("old receive authority survived topology publication"),
         Err(error) => error,
     };
@@ -362,7 +427,7 @@ fn receive_mutation_authority_blocks_transition_and_rejects_stale_epoch() {
 #[test]
 fn transition_backend_syscalls_do_not_hold_the_association_mutex() {
     let backend = Arc::new(BlockingTransitionBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     let socket = ManagedSocket::with_backend(
@@ -405,7 +470,7 @@ fn transition_backend_syscalls_do_not_hold_the_association_mutex() {
 #[test]
 fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
     let backend = Arc::new(ParallelSendBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     let socket = ManagedSocket::with_backend(
@@ -427,12 +492,10 @@ fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
             let destination = Arc::clone(&destination);
             let start = Arc::clone(&start);
             thread::spawn(move || {
-                let mut cache = super::WorkerDescriptorCache::for_worker(index);
-                cache.reconcile(&socket)?;
+                let mut cache = PreparedWorkerSocketIoOwnerV1::prepare(&socket, index)?.activate();
                 start.wait();
-                socket
-                    .acquire_send_lease(&mut cache)?
-                    .send_packet(&[IoSlice::new(b"x")], &destination)
+                let lease = cache.acquire_send_lease()?;
+                send_and_release(lease, &[IoSlice::new(b"x")], &destination)
             })
         })
         .collect::<Vec<_>>();
@@ -440,7 +503,7 @@ fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
     backend.wait_for_parallel_senders();
     assert!(
         socket.transition_lock_available_for_test(),
-        "send syscalls must not hold the transition mutex"
+        "send syscalls must not hold the association owner"
     );
 
     let transitioning = socket.clone();
@@ -450,24 +513,21 @@ fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
             .send(transitioning.disconnect_connected())
             .expect("publish disconnect result");
     });
-    let transition_deadline = std::time::Instant::now() + CONCURRENCY_WAIT;
-    while !socket.topology_transitioning_for_test() {
-        assert!(
-            std::time::Instant::now() < transition_deadline,
-            "disconnect did not publish its transition gate"
-        );
-        thread::yield_now();
-    }
-    let rejected = socket
-        .send_packet(&[IoSlice::new(b"closed-gate")], &destination)
-        .expect_err("topology closure must reject new send leases");
-    assert_eq!(rejected.kind(), io::ErrorKind::WouldBlock);
     assert!(
-        transition_rx
-            .recv_timeout(BLOCKED_OBSERVATION_WAIT)
-            .is_err(),
-        "disconnect must drain active sends before changing the kernel association"
+        matches!(
+            transition_rx.recv_timeout(crate::test_timing::BLOCKED_OPERATION_OBSERVATION_WAIT),
+            Ok(Err(super::ManagedSocketError::TopologyBusy {
+                operation: super::AssociationOperation::Disconnect,
+                ..
+            }))
+        ),
+        "control-plane disconnect must return retryable contention instead of waiting on active sends"
     );
+
+    // A failed nonblocking closure reopens admission at a fresh generation;
+    // it must not strand a transient closed gate while the active send owners
+    // finish their syscalls.
+    assert!(!socket.topology_transitioning_for_test());
 
     backend.release_senders();
     for worker in workers {
@@ -476,11 +536,11 @@ fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
             .expect("join sender")
             .expect("parallel connected send");
     }
-    transition_rx
-        .recv_timeout(CONCURRENCY_WAIT)
-        .expect("disconnect completes after sends drain")
-        .expect("disconnect connected socket");
     transition.join().expect("join disconnect");
+
+    socket
+        .disconnect_connected()
+        .expect("retry disconnect after active sends drain");
 
     assert_eq!(
         backend
@@ -493,14 +553,15 @@ fn connected_multi_worker_sends_share_state_without_serializing_syscalls() {
     );
     assert_eq!(
         socket.association(),
-        AssociationState::Unconnected { epoch: 2 }
+        AssociationState::Unconnected { epoch: 3 },
+        "the rejected nonblocking closure and successful retry each advance the generation"
     );
 }
 
 #[test]
 fn receive_progresses_while_the_opposite_lane_send_syscall_is_blocked() {
     let backend = Arc::new(ParallelSendBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     raw_socket
@@ -524,11 +585,13 @@ fn receive_progresses_while_the_opposite_lane_send_syscall_is_blocked() {
     let blocked_socket = socket.clone();
     let blocked_destination = destination.clone();
     let blocked_send = thread::spawn(move || {
-        let mut cache = super::WorkerDescriptorCache::for_worker(0);
-        cache.reconcile(&blocked_socket)?;
-        blocked_socket
-            .acquire_send_lease(&mut cache)?
-            .send_packet(&[IoSlice::new(b"blocked-send")], &blocked_destination)
+        let mut cache = PreparedWorkerSocketIoOwnerV1::prepare(&blocked_socket, 0)?.activate();
+        let lease = cache.acquire_send_lease()?;
+        send_and_release(
+            lease,
+            &[IoSlice::new(b"blocked-send")],
+            &blocked_destination,
+        )
     });
     backend.wait_for_active_senders(1);
 
@@ -537,7 +600,7 @@ fn receive_progresses_while_the_opposite_lane_send_syscall_is_blocked() {
     sender
         .send_to(b"receive-progress", receive_address)
         .expect("queue packet while send syscall is blocked");
-    let readiness_deadline = std::time::Instant::now() + CONCURRENCY_WAIT;
+    let readiness_deadline = std::time::Instant::now() + SOCKET_IO_TEST_WAIT;
     let mut buffer = ReceiveBuffer::<64>::new();
     let received = loop {
         match socket.receive_in_lane(
@@ -567,7 +630,7 @@ fn receive_progresses_while_the_opposite_lane_send_syscall_is_blocked() {
 #[test]
 fn unconnected_multi_worker_sends_do_not_serialize_syscalls() {
     let backend = Arc::new(ParallelSendBackend::default());
-    let transition_backend: Arc<dyn TransitionBackend> = backend.clone();
+    let transition_backend = backend.clone().into();
     let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .expect("create managed test socket");
     let socket = ManagedSocket::with_backend(
@@ -588,12 +651,10 @@ fn unconnected_multi_worker_sends_do_not_serialize_syscalls() {
             let destination = Arc::clone(&destination);
             let start = Arc::clone(&start);
             thread::spawn(move || {
-                let mut cache = super::WorkerDescriptorCache::for_worker(index);
-                cache.reconcile(&socket)?;
+                let mut cache = PreparedWorkerSocketIoOwnerV1::prepare(&socket, index)?.activate();
                 start.wait();
-                socket
-                    .acquire_send_lease(&mut cache)?
-                    .send_packet(&[IoSlice::new(SEND_FIXTURE)], &destination)
+                let lease = cache.acquire_send_lease()?;
+                send_and_release(lease, &[IoSlice::new(SEND_FIXTURE)], &destination)
             })
         })
         .collect::<Vec<_>>();
@@ -601,7 +662,7 @@ fn unconnected_multi_worker_sends_do_not_serialize_syscalls() {
     backend.wait_for_parallel_senders();
     assert!(
         socket.transition_lock_available_for_test(),
-        "unconnected send syscalls must not hold the transition mutex"
+        "unconnected send syscalls must not hold the association owner"
     );
 
     backend.release_senders();
@@ -664,6 +725,61 @@ fn stable_send_branches_do_not_acquire_the_transition_mutex() {
     );
 }
 
+#[test]
+fn socket_lane_contention_is_nonblocking_and_retryable_under_flow_authority() {
+    let backend = Arc::new(ParallelSendBackend::default());
+    let transition_backend = backend.clone().into();
+    let raw_socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .expect("create managed test socket");
+    let socket = ManagedSocket::with_backend(
+        raw_socket,
+        transition_backend,
+        PeerVerification::RequirePeerAddr,
+        SocketAddr::from(([127, 0, 0, 1], 40_004)),
+    );
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 1004));
+    let destination = SockAddr::from(peer);
+    socket
+        .connect_unconnected(peer)
+        .expect("connect managed test socket");
+
+    let sending_socket = socket.clone();
+    let sender = thread::spawn(move || {
+        let mut cache = PreparedWorkerSocketIoOwnerV1::prepare(&sending_socket, 0)?.activate();
+        let _flow = AuthorityScope::<FlowRead>::enter(AuthorityInstance {
+            id: AuthorityId::FlowRead,
+            flow: 40_004,
+            direction: 0,
+            kind: 0,
+            session: 0,
+        })
+        .expect("enter flow authority");
+        let lease = cache.acquire_send_lease()?;
+        send_and_release(lease, &[IoSlice::new(SEND_FIXTURE)], &destination)
+    });
+    backend.wait_for_active_senders(1);
+
+    let transition_socket = socket.clone();
+    let writer = thread::spawn(move || transition_socket.reserve_replacement());
+    assert!(matches!(
+        writer.join().expect("join socket writer"),
+        Err(super::ManagedSocketError::TopologyBusy {
+            operation: super::AssociationOperation::Replace,
+            ..
+        })
+    ));
+
+    backend.release_senders();
+    sender
+        .join()
+        .expect("join flow-authorized sender")
+        .expect("complete bounded send");
+    socket
+        .reserve_replacement()
+        .and_then(TopologyReservationV1::rollback)
+        .expect("retry replacement after socket lane release");
+}
+
 fn assert_send_completes_while_transition_mutex_is_held(
     socket: ManagedSocket,
     destination: SockAddr,
@@ -672,8 +788,8 @@ fn assert_send_completes_while_transition_mutex_is_held(
     let transition_guard = socket
         .inner
         .association_state
-        .lock()
-        .expect("hold transition mutex");
+        .try_claim()
+        .expect("hold transition CAS ownership");
     let sending = socket.clone();
     let (result_tx, result_rx) = mpsc::channel();
     let sender = thread::spawn(move || {
@@ -681,13 +797,13 @@ fn assert_send_completes_while_transition_mutex_is_held(
             .send(sending.send_packet(&[IoSlice::new(SEND_FIXTURE)], &destination))
             .expect("publish send result");
     });
-    let result = result_rx.recv_timeout(CONCURRENCY_WAIT);
-    drop(transition_guard);
+    let result = result_rx.recv_timeout(SOCKET_IO_TEST_WAIT);
+    transition_guard.release();
     sender.join().expect("join lock-free sender");
 
     let result = result
-        .expect("stable send path must not wait for the transition mutex")
-        .expect("send while transition mutex is held");
+        .expect("stable send path must not wait for association ownership")
+        .expect("send while association ownership is held");
     assert_eq!(result.path, expected_path);
     assert_eq!(result.length, SEND_FIXTURE.len());
 }

@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import argparse
-import ast
+import hashlib
+import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
-import unittest
-from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+import pytest
+
+from ci.pkthere_ci import __main__ as runner_module
+from ci.pkthere_ci.candidate_plan import candidate_plan_path, load_catalog
 from ci.pkthere_ci.ci_commands import (
+    WORKSPACE_TARGETS,
     QualityInventory,
     aarch64_musl_commands,
     alpine_build_commands,
@@ -27,28 +31,72 @@ from ci.pkthere_ci.ci_commands import (
     quality_commands,
     workspace_test_command,
 )
-from ci.pkthere_ci.ci_tool_versions import load_ci_tool_versions
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
-from ci.pkthere_ci.platform_selection import (
-    NativePlatform,
-    native_platform,
-)
+from ci.pkthere_ci.platform_result import verify_platform_ci_result
+from ci.pkthere_ci.platform_selection import NativePlatform, native_platform
+from ci.pkthere_ci.provenance import sha256_file
 from ci.pkthere_ci.runner import TestRunner
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
-from ci.pkthere_ci.test_manifest import UNPRIVILEGED_SOCKET_REALITY_TESTS
+from ci.pkthere_ci.test_manifest import (
+    catalog_owned_test_names,
+    privileged_icmp_tests,
+    raw_socket_reality_test,
+    unprivileged_socket_reality_tests,
+)
+from ci.pkthere_ci.timing import load_ci_tool_versions
 
 ROOT = Path(__file__).resolve().parents[2]
-PYTHON_ROOTS = (ROOT / "ci", ROOT / "docker/alpine", ROOT / ".github/scripts")
-IGNORED_SOURCE_DIRS = {
-    ".artifacts",
-    ".git",
-    ".mypy_cache",
-    ".ruff_cache",
-    "__pycache__",
-    "cross-artifacts",
-    "docker-artifacts",
-    "target",
-}
+LOCAL_COMMIT_OPERATIONS = (
+    "quality-bootstrap",
+    "quality",
+    "platform-native",
+    "authority",
+    "stress",
+    "allocation",
+    "miri",
+    "msrv",
+    "dependencies",
+    "portable-aarch64-musl",
+    "alpine-image",
+    "alpine-runtime",
+)
+
+
+def local_commit_plan() -> dict[str, object]:
+    return {
+        "candidate_tree": "tree",
+        "local_execution_operations": [
+            {
+                "ordinal": ordinal,
+                "operation_id": operation,
+                "callable_module": "renamed.runner",
+                "callable_scope": ["RenamedRunner", f"operation_{ordinal}"],
+            }
+            for ordinal, operation in enumerate(LOCAL_COMMIT_OPERATIONS)
+        ],
+    }
+
+
+@pytest.fixture
+def local_commit_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, TestRunner]:
+    plan = tmp_path / "sha1-tree/candidate-plan.json"
+    plan.parent.mkdir()
+    plan.write_text("candidate-plan-v1\n", encoding="utf-8")
+    runner = TestRunner(tmp_path / "local-ready.log", platform=NativePlatform.MACOS)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_execution_is_claimed", lambda: True
+    )
+    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", lambda _root: plan)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.require_isolated_candidate_root", lambda _root: None
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.load_catalog", lambda _path: local_commit_plan()
+    )
+    monkeypatch.setattr(runner, "_local_execution_owner_report", lambda *_: [])
+    return plan, runner
 
 
 def copy_artifact(source: Path, destination: Path) -> None:
@@ -56,371 +104,1243 @@ def copy_artifact(source: Path, destination: Path) -> None:
     shutil.copy2(source, destination)
 
 
-class ProcessBoundaryPolicyTests(unittest.TestCase):
-    def test_alpine_runtime_artifacts_remain_in_docker_context(self) -> None:
-        dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-        self.assertIn(".artifacts/*", dockerignore)
-        self.assertIn("!.artifacts/alpine", dockerignore)
-        self.assertIn("!.artifacts/alpine/**", dockerignore)
-        self.assertNotIn(".artifacts", dockerignore)
+def local_allocation_owner(platform: str = "windows") -> dict[str, object]:
+    return {
+        "owner_id": "allocation-owner",
+        "ci_phase": "allocation",
+        "execution_domain": "authority-model",
+        "required_platforms": [platform],
+    }
 
-        runtime_dockerfile = (ROOT / "docker/alpine/Dockerfile").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn(
-            "COPY .artifacts/alpine/ /usr/local/libexec/pkthere/",
-            runtime_dockerfile,
-        )
-        self.assertNotIn("PKTHERE_ALLOW_RAW_ICMP", runtime_dockerfile)
 
-    def test_python_tooling_covers_every_workspace_source(self) -> None:
-        configuration = tomllib.loads(
-            (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+def test_local_commit_ready_runs_each_local_phase_once_but_requires_operation_receipts(
+    local_commit_context: tuple[Path, TestRunner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan, runner = local_commit_context
+    executed: list[str] = []
+    phase_methods = {
+        "quality_bootstrap": "quality-bootstrap",
+        "quality": "quality",
+        "platform_ci": "platform-native",
+        "authority_audit": "authority",
+        "release_stress": "stress",
+        "allocation_audit": "allocation",
+        "miri_boundaries": "miri",
+        "msrv": "msrv",
+        "record_dependencies": "dependencies",
+        "aarch64_musl": "portable-aarch64-musl",
+        "_build_local_candidate_image": "alpine-image",
+        "alpine_runtime": "alpine-runtime",
+    }
+    for method, phase in phase_methods.items():
+
+        def execute(*_: object, phase: str = phase, **__: object) -> None:
+            executed.append(phase)
+            if phase == "platform-native":
+                runner._candidate_execution_receipts.append(
+                    {"owner": "owner", "phase": phase, "platform": "macos"}
+                )
+
+        monkeypatch.setattr(
+            runner,
+            method,
+            execute,
         )
-        self.assertEqual(
-            configuration["tool"]["mypy"]["files"],
-            ["ci", "docker"],
+    monkeypatch.setattr(
+        runner,
+        "_local_commit_owner_projection",
+        lambda _plan: (
+            frozenset({("owner", "macos", "platform-native")}),
+            frozenset({"windows", "freebsd"}),
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="operation receipts"):
+        runner.local_commit_ready()
+
+    assert executed == list(phase_methods.values())
+    report = json.loads((plan.parent / "local-commit-ready.json").read_text())
+    assert report["complete"] is False
+    assert report["execution_receipts"] == [
+        {"owner": "owner", "phase": "platform-native", "platform": "macos"}
+    ]
+    assert report["future_ci_platforms"] == ["freebsd", "windows"]
+    assert report["operation_receipt_missing"] == sorted(LOCAL_COMMIT_OPERATIONS)
+    assert "development-evidence" not in report["completed_phases"]
+
+
+def test_local_commit_ready_plan_mutation_cannot_produce_complete_report(
+    local_commit_context: tuple[Path, TestRunner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan, runner = local_commit_context
+    monkeypatch.setattr(
+        runner,
+        "_local_commit_owner_projection",
+        lambda _plan: (
+            frozenset({("owner", "macos", "platform-native")}),
+            frozenset(),
+        ),
+    )
+    monkeypatch.setattr(
+        runner,
+        "quality_bootstrap",
+        lambda: plan.write_text("candidate-plan-v2\n", encoding="utf-8"),
+    )
+    for method in (
+        "quality",
+        "platform_ci",
+        "authority_audit",
+        "release_stress",
+        "allocation_audit",
+        "miri_boundaries",
+        "msrv",
+        "record_dependencies",
+        "aarch64_musl",
+        "_build_local_candidate_image",
+        "alpine_runtime",
+    ):
+        monkeypatch.setattr(runner, method, lambda *_, **__: None)
+    monkeypatch.setattr(
+        runner,
+        "platform_ci",
+        lambda: runner._candidate_execution_receipts.append(
+            {"owner": "owner", "phase": "platform-native", "platform": "macos"}
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="candidate plan changed"):
+        runner.local_commit_ready()
+    report = json.loads((plan.parent / "local-commit-ready.json").read_text())
+    assert report["complete"] is False
+
+
+def test_local_commit_ready_owner_failure_writes_incomplete_report(
+    local_commit_context: tuple[Path, TestRunner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan, runner = local_commit_context
+
+    def reject_owners(
+        _plan: object,
+    ) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+        raise RuntimeError("duplicate owner")
+
+    monkeypatch.setattr(
+        runner,
+        "_local_commit_owner_projection",
+        reject_owners,
+    )
+    with pytest.raises(RuntimeError, match="duplicate owner"):
+        runner.local_commit_ready()
+    report = json.loads((plan.parent / "local-commit-ready.json").read_text())
+    assert report["complete"] is False
+    assert report["completed_phases"] == []
+
+
+def test_local_commit_ready_phase_success_without_owner_receipt_is_incomplete(
+    local_commit_context: tuple[Path, TestRunner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan, runner = local_commit_context
+    monkeypatch.setattr(
+        runner,
+        "_local_commit_owner_projection",
+        lambda _plan: (
+            frozenset({("missing-owner", "macos", "authority")}),
+            frozenset(),
+        ),
+    )
+    for method in (
+        "quality_bootstrap",
+        "quality",
+        "platform_ci",
+        "authority_audit",
+        "release_stress",
+        "allocation_audit",
+        "miri_boundaries",
+        "msrv",
+        "record_dependencies",
+        "aarch64_musl",
+        "_build_local_candidate_image",
+        "alpine_runtime",
+    ):
+        monkeypatch.setattr(runner, method, lambda *_, **__: None)
+
+    with pytest.raises(RuntimeError, match="receipts do not equal"):
+        runner.local_commit_ready()
+    report = json.loads((plan.parent / "local-commit-ready.json").read_text())
+    assert report["complete"] is False
+    assert report["receipt_missing"] == [["missing-owner", "macos", "authority"]]
+
+
+def test_cargo_owned_receipt_requires_the_prebound_invocation_and_exact_execution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(tmp_path / "cargo-receipt.log", platform=NativePlatform.MACOS)
+    command = ("cargo", "+nightly", "miri", "test", "--", "exact::owner")
+    result = CommandResult(
+        command,
+        0,
+        "running 1 test\ntest exact::owner ... ok\n"
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+        "",
+        0.1,
+    )
+    plan = tmp_path / "candidate-plan.json"
+    plan.write_text("candidate", encoding="utf-8")
+    runner._active_candidate_phase = "miri"
+    runner._candidate_plan_identity = (plan, hashlib.sha256(b"candidate").hexdigest())
+    runner._candidate_cache_state = (
+        tmp_path / "cache-state.json",
+        {},
+        {"cargo_invocations": json.dumps([list(command)])},
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
+    )
+
+    runner._require_cargo_test_execution(result, ("exact::owner",), "miri-owner")
+
+    receipt = runner._candidate_execution_receipts[0]
+    assert receipt["cargo_invocation"] == list(command)
+    assert receipt["receipt_kind"] == "cargo-libtest-v1"
+    assert receipt["selected"] == ["exact::owner"]
+    assert receipt["owner_selected"] == ["exact::owner"]
+    with pytest.raises(RuntimeError, match="absent from the configured build identity"):
+        runner._require_cargo_test_execution(
+            CommandResult(("cargo", "test"), 0, result.stdout, "", 0.1),
+            ("exact::owner",),
+            "forged-owner",
         )
 
-        configured_files = {
-            path.resolve()
-            for configured_root in configuration["tool"]["mypy"]["files"]
-            for path in (ROOT / configured_root).rglob("*.py")
-            if not IGNORED_SOURCE_DIRS.intersection(path.parts)
-        }
-        workspace_files = {
-            path.resolve()
-            for path in ROOT.rglob("*.py")
-            if not IGNORED_SOURCE_DIRS.intersection(path.relative_to(ROOT).parts)
-        }
-        self.assertEqual(configured_files, workspace_files)
+    with pytest.raises(RuntimeError, match="exact subset"):
+        runner._record_cargo_execution_receipt(
+            result,
+            ("exact::owner",),
+            "misattributed-owner",
+            expected_failure=None,
+            owner_selected=("other::owner",),
+        )
 
-        inventory = QualityInventory(
-            rust=("sample.rs",),
-            python=("sample.py",),
-            toml=("Cargo.toml",),
-            shell=("sample.sh",),
-        )
-        planned = tuple(
-            argument
-            for command in quality_commands(ROOT, inventory)
-            for argument in command.arguments
-        )
-        tools = load_ci_tool_versions(ROOT)
-        self.assertIn(f"ruff=={tools.ruff}", planned)
-        self.assertIn(f"mypy=={tools.mypy}", planned)
-        self.assertIn("sample.py", planned)
 
-    def test_ci_tool_versions_have_one_toml_authority(self) -> None:
-        tools = load_ci_tool_versions(ROOT)
-        inventory = QualityInventory(
-            rust=("sample.rs",),
-            python=("sample.py",),
-            toml=("Cargo.toml",),
-            shell=("sample.sh",),
+def test_local_commit_owner_projection_rejects_zero_duplicate_and_unmapped_owners(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.execution_owner_platforms",
+        lambda _plan, row: frozenset(cast(list[str], row["required_platforms"])),
+    )
+    monkeypatch.setattr(runner, "_workflow_owner_for_execution", lambda *_: "job")
+    with pytest.raises(RuntimeError, match="zero evidence owners"):
+        runner._local_commit_owner_projection(
+            {"evidence": [], "allocation_evidence": []}
         )
-        quality = tuple(
-            argument
-            for command in quality_commands(ROOT, inventory)
-            for argument in command.arguments
+    duplicate = {
+        "evidence_id": "same-owner",
+        "ci_phase": "authority",
+        "execution_isolation": "native-base",
+        "execution_domain": "authority-model",
+        "required_platforms": ["macos"],
+    }
+    with pytest.raises(RuntimeError, match="duplicate execution owners"):
+        runner._local_commit_owner_projection(
+            {
+                "evidence": [duplicate, duplicate],
+                "allocation_evidence": [local_allocation_owner()],
+            }
         )
-        bootstrap = tuple(
-            argument
-            for command in quality_bootstrap_commands(ROOT)
-            for argument in command.arguments
-        )
-        aarch64 = tuple(
-            argument
-            for command in aarch64_musl_commands(ROOT)
-            for argument in command.arguments
-        )
-        miri = tuple(
-            argument
-            for command in miri_setup_commands(ROOT)
-            for argument in command.arguments
-        )
-        alpine = tuple(
-            argument
-            for command in (*alpine_build_commands(), *alpine_runtime_commands())
-            for argument in command.arguments
-        )
-        self.assertIn(f"pipx=={tools.pipx}", bootstrap)
-        self.assertIn(tools.taplo_cli, bootstrap)
-        self.assertIn(f"prettier@{tools.prettier}", quality)
-        self.assertIn(f"yamllint=={tools.yamllint}", quality)
-        self.assertIn(tools.shfmt_image, quality)
-        self.assertIn(tools.actionlint_image, quality)
-        self.assertIn(tools.cross_revision, aarch64)
-        self.assertIn(f"+{tools.miri_toolchain}", miri)
-        self.assertIn("docker.alpine.portable_build", aarch64)
-        self.assertIn("docker.alpine.portable_build", alpine)
-        self.assertIn("docker.alpine.ci", alpine)
-
-        workflow = (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8")
-        for value in vars(tools).values():
-            self.assertNotIn(value, workflow)
-
-        synthetic = {
-            "actionlint_image": "example/actionlint:9.8.7",
-            "cross_revision": "0123456789abcdef",
-            "mypy": "9.8.6",
-            "miri_toolchain": "nightly-2099-01-01",
-            "pipx": "9.8.5",
-            "prettier": "9.8.4",
-            "ruff": "9.8.3",
-            "shfmt_image": "example/shfmt:9.8.2",
-            "taplo_cli": "9.8.1",
-            "yamllint": "9.8.0",
-        }
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            entries = "\n".join(
-                f'{name} = "{value}"' for name, value in synthetic.items()
-            )
-            (root / "pyproject.toml").write_text(
-                f"[tool.pkthere.ci-tools]\n{entries}\n",
-                encoding="utf-8",
-            )
-            synthetic_quality = tuple(
-                argument
-                for command in quality_commands(root, inventory)
-                for argument in command.arguments
-            )
-            synthetic_bootstrap = tuple(
-                argument
-                for command in quality_bootstrap_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_aarch64 = tuple(
-                argument
-                for command in aarch64_musl_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_miri = tuple(
-                argument
-                for command in miri_setup_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_tools = load_ci_tool_versions(root)
-        self.assertEqual(synthetic_tools.miri_toolchain, synthetic["miri_toolchain"])
-        for name, value in synthetic.items():
-            planned = (
-                synthetic_aarch64
-                if name == "cross_revision"
-                else synthetic_miri
-                if name == "miri_toolchain"
-                else synthetic_bootstrap
-                if name in {"pipx", "taplo_cli"}
-                else synthetic_quality
-            )
-            self.assertTrue(any(value in argument for argument in planned), name)
-
-    def test_python_sources_use_platform_temporary_directories(self) -> None:
-        temporary_root = "/" + "tmp"
-        private_temporary_root = "/private/" + "tmp"
-        violations: list[str] = []
-        for path in sorted(ROOT.rglob("*.py")):
-            if IGNORED_SOURCE_DIRS.intersection(path.relative_to(ROOT).parts):
-                continue
-            syntax = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(syntax):
-                if not isinstance(node, ast.Constant) or not isinstance(
-                    node.value, str
-                ):
-                    continue
-                value = node.value
-                if value in {
-                    temporary_root,
-                    private_temporary_root,
-                } or value.startswith(
-                    (temporary_root + "/", private_temporary_root + "/")
-                ):
-                    violations.append(f"{path.relative_to(ROOT)}:{node.lineno}")
-        self.assertEqual(violations, [])
-
-    def test_subprocess_execution_is_centralized_and_runner_calls_are_bounded(
-        self,
-    ) -> None:
-        violations: list[str] = []
-        for root in PYTHON_ROOTS:
-            for path in sorted(root.rglob("*.py")):
-                relative = path.relative_to(ROOT).as_posix()
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
-                for node in ast.walk(tree):
-                    if not isinstance(node, ast.Call):
-                        continue
-                    dotted = _dotted_name(node.func)
-                    if (
-                        dotted
-                        in {
-                            "subprocess.Popen",
-                            "subprocess.call",
-                            "subprocess.check_call",
-                            "subprocess.check_output",
-                            "subprocess.run",
-                        }
-                        and relative != "ci/pkthere_ci/command_runner.py"
-                    ):
-                        violations.append(f"{relative}: direct {dotted}")
-                    if (
-                        dotted is not None
-                        and dotted.startswith("os.exec")
-                        and relative != "docker/alpine/pkthere_harness/processes.py"
-                    ):
-                        violations.append(
-                            f"{relative}: {dotted} outside service replacement"
-                        )
-                    if (
-                        dotted is not None
-                        and dotted.endswith(".run")
-                        and not any(
-                            keyword.arg == "timeout_seconds"
-                            for keyword in node.keywords
-                        )
-                    ):
-                        violations.append(
-                            f"{relative}: command runner call lacks timeout_seconds"
-                        )
-        self.assertEqual(violations, [])
-
-    def test_ci_launcher_propagates_command_failure_to_its_process(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            result = CommandRunner().run(
-                [
-                    sys.executable,
-                    "-m",
-                    "ci.pkthere_ci",
-                    "not-a-valid-command",
-                    "--log",
-                    str(Path(temporary) / "runner.log"),
+    with pytest.raises(RuntimeError, match="unmapped phase"):
+        runner._local_commit_owner_projection(
+            {
+                "evidence": [
+                    {
+                        **duplicate,
+                        "evidence_id": "unknown-owner",
+                        "ci_phase": "renamed-unowned-phase",
+                    }
                 ],
-                timeout_seconds=5.0,
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
+                "allocation_evidence": [local_allocation_owner()],
+            }
+        )
+    with pytest.raises(RuntimeError, match="no post-commit runner for android"):
+        runner._local_commit_owner_projection(
+            {
+                "evidence": [{**duplicate, "required_platforms": ["android"]}],
+                "allocation_evidence": [local_allocation_owner()],
+            }
+        )
+
+
+def test_local_owner_projection_requires_one_generated_workflow_owner_per_platform(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+    evidence = {
+        "evidence_id": "renamed-owner",
+        "ci_phase": "authority",
+        "execution_domain": "authority-model",
+        "execution_isolation": "native-base",
+        "required_platforms": ["macos"],
+    }
+    owner = {
+        "execution_domain": "authority-model",
+        "ci_phase": "authority",
+        "workflow_owner": "renamed-workflow",
+        "required_platforms": ["macos"],
+    }
+    with pytest.raises(RuntimeError, match="exactly one workflow owner"):
+        runner._local_commit_owner_projection(
+            {
+                "evidence": [evidence],
+                "allocation_evidence": [local_allocation_owner()],
+                "execution_domain_owners": [],
+            }
+        )
+    with pytest.raises(RuntimeError, match="exactly one workflow owner"):
+        runner._local_commit_owner_projection(
+            {
+                "evidence": [evidence],
+                "allocation_evidence": [local_allocation_owner()],
+                "execution_domain_owners": [
+                    owner,
+                    {**owner, "workflow_owner": "conflicting-workflow"},
+                ],
+            }
+        )
+    projected, future = runner._local_commit_owner_projection(
+        {
+            "evidence": [evidence],
+            "allocation_evidence": [local_allocation_owner()],
+            "execution_domain_owners": [
+                owner,
+                {
+                    "execution_domain": "authority-model",
+                    "ci_phase": "allocation",
+                    "workflow_owner": "allocation-workflow",
+                    "required_platforms": ["windows"],
+                },
+            ],
+        }
+    )
+    assert projected == {("renamed-owner", "macos", "authority")}
+    assert future == {"windows"}
+
+
+def test_local_owner_projection_uses_standalone_allocation_domain_owner(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+    evidence = {
+        "evidence_id": "future-authority-owner",
+        "ci_phase": "authority",
+        "execution_domain": "authority-model",
+        "execution_isolation": "native-base",
+        "required_platforms": ["windows"],
+    }
+    allocation = local_allocation_owner("macos")
+    plan = {
+        "evidence": [evidence],
+        "allocation_evidence": [allocation],
+        "execution_domain_owners": [
+            {
+                "execution_domain": "authority-model",
+                "ci_phase": "authority",
+                "workflow_owner": "future-authority-workflow",
+                "required_platforms": ["windows"],
+            },
+            {
+                "execution_domain": "authority-model",
+                "ci_phase": "allocation",
+                "workflow_owner": "local-allocation-workflow",
+                "required_platforms": ["macos"],
+            },
+        ],
+    }
+    projected, future = runner._local_commit_owner_projection(plan)
+    assert projected == {("allocation-owner", "macos", "allocation")}
+    assert future == {"windows"}
+
+
+def test_local_owner_projection_accepts_generated_quality_phase(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+    quality = {
+        "evidence_id": "renamed-structural-owner",
+        "ci_phase": "quality",
+        "execution_domain": "quality-structural",
+        "execution_isolation": "native-base",
+        "evidence_class": "structural-policy",
+        "required_platforms": ["macos"],
+    }
+    plan = {
+        "evidence": [quality],
+        "allocation_evidence": [local_allocation_owner()],
+        "execution_domain_owners": [
+            {
+                "execution_domain": "quality-structural",
+                "ci_phase": "quality",
+                "workflow_owner": "quality-workflow",
+                "required_platforms": ["macos"],
+            },
+            {
+                "execution_domain": "authority-model",
+                "ci_phase": "allocation",
+                "workflow_owner": "allocation-workflow",
+                "required_platforms": ["windows"],
+            },
+        ],
+    }
+    projected, future = runner._local_commit_owner_projection(plan)
+    assert projected == {("renamed-structural-owner", "macos", "quality")}
+    assert future == {"windows"}
+
+
+def test_local_owner_projection_does_not_infer_native_linux_from_alpine(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
+    native_linux = local_allocation_owner("linux")
+    alpine = {
+        "evidence_id": "alpine-owner",
+        "ci_phase": "stress",
+        "execution_domain": "linux-musl-certification",
+        "execution_isolation": "alpine-musl",
+        "required_platforms": ["linux"],
+    }
+    workflow = [
+        {
+            "execution_domain": "authority-model",
+            "ci_phase": "allocation",
+            "workflow_owner": "native-linux-workflow",
+            "required_platforms": ["linux"],
+        },
+        {
+            "execution_domain": "linux-musl-certification",
+            "ci_phase": "stress",
+            "workflow_owner": "alpine-workflow",
+            "required_platforms": ["linux"],
+        },
+    ]
+    projected, future = runner._local_commit_owner_projection(
+        {
+            "evidence": [alpine],
+            "allocation_evidence": [native_linux],
+            "execution_domain_owners": workflow,
+        }
+    )
+    assert projected == {("alpine-owner", "linux", "alpine-runtime")}
+    assert future == {"linux"}
+
+
+def test_local_candidate_image_build_requires_canonical_staged_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(tmp_path / "image.log", platform=NativePlatform.MACOS)
+    finished: list[bool] = []
+    monkeypatch.setattr("ci.pkthere_ci.runner.ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: True)
+    monkeypatch.setattr(
+        runner,
+        "_finish_behavioral_phase",
+        lambda _claimed, *, succeeded=False: finished.append(succeeded),
+    )
+    with pytest.raises(FileNotFoundError):
+        runner._build_local_candidate_image()
+    assert finished == [False]
+
+
+def test_local_candidate_image_build_uses_tree_bound_content_addressed_tag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = tmp_path / ".artifacts/alpine/portable-artifact-evidence.json"
+    manifest.parent.mkdir(parents=True)
+    identities = {
+        "candidate_tree": "tree-v83",
+        "runtime_tree": "runtime-v83",
+        "object_format": "sha1",
+    }
+    manifest.write_text(json.dumps(identities), encoding="utf-8")
+    plan = tmp_path / "audit/candidate-plan.json"
+    plan.parent.mkdir()
+    plan.write_text("plan\n", encoding="utf-8")
+    runner = TestRunner(tmp_path / "image.log", platform=NativePlatform.MACOS)
+    commands: list[tuple[str, ...]] = []
+    verified: list[Path] = []
+    monkeypatch.setattr("ci.pkthere_ci.runner.ROOT", tmp_path)
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: True)
+    monkeypatch.setattr(
+        runner, "_finish_behavioral_phase", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        runner,
+        "_run",
+        lambda _label, command, **_kwargs: commands.append(tuple(command)),
+    )
+    monkeypatch.setattr("ci.pkthere_ci.runner.candidate_plan_path", lambda _root: plan)
+    monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", lambda _path: identities)
+    monkeypatch.setattr(
+        "docker.alpine.ci.Orchestrator.require_staged_candidate_image",
+        lambda self: verified.append(self.artifact_dir),
+    )
+
+    runner._build_local_candidate_image()
+
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert commands == [
+        (
+            "docker",
+            "buildx",
+            "build",
+            "--load",
+            "--file",
+            "docker/alpine/Dockerfile",
+            "--tag",
+            f"pkthere-alpine-reality:{digest}",
+            "--build-arg",
+            f"PKTHERE_CANDIDATE_MANIFEST_SHA256={digest}",
+            "--build-arg",
+            "PKTHERE_CANDIDATE_TREE=tree-v83",
+            "--build-arg",
+            "PKTHERE_GIT_OBJECT_FORMAT=sha1",
+            "--build-arg",
+            "PKTHERE_RUNTIME_TREE=runtime-v83",
+            ".",
+        )
+    ]
+    assert verified == [(plan.parent / "image-check").resolve()]
+
+
+def test_candidate_platform_phase_rejects_preexisting_external_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(
+        tmp_path / "candidate-platform.log", platform=NativePlatform.MACOS
+    )
+    external = tmp_path / "shared-target/pkthere"
+    external.parent.mkdir(parents=True)
+    external.write_bytes(b"substituted-before-seal")
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
+    finished: list[bool] = []
+    with (
+        patch.object(runner, "_begin_behavioral_phase", return_value=True),
+        patch.object(
+            runner,
+            "_finish_behavioral_phase",
+            side_effect=lambda claimed, **_: finished.append(claimed),
+        ),
+        patch.object(runner, "_run") as execute,
+        pytest.raises(RuntimeError, match="candidate-private Cargo target"),
+    ):
+        runner.platform_ci(app_bin=external)
+    execute.assert_not_called()
+    assert finished == [True]
+
+
+def test_candidate_phase_replaces_ambient_target_and_recaptures_after_execution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(tmp_path / "candidate-phase.log", platform=NativePlatform.MACOS)
+    runner.platform_environment["CARGO_TARGET_DIR"] = str(tmp_path / "shared-target")
+    private = tmp_path / "isolated/target/candidate-execution"
+    shared = tmp_path / "checkout/.artifacts/build-cache"
+    plan = tmp_path / "candidate-plan.json"
+    plan.write_text("candidate-plan-v1", encoding="utf-8")
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(plan))
+    recaptured: list[Path] = []
+    runner.runner = Mock(spec=CommandRunner)
+    runner.runner.run.return_value = CommandResult(
+        argv=("tool", "--version"),
+        returncode=0,
+        stdout="exact-toolchain-v1",
+        stderr="",
+        duration_seconds=0.01,
+    )
+    with (
+        patch(
+            "ci.pkthere_ci.runner_support.candidate_phase_target",
+            return_value=private,
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.candidate_shared_cache_root",
+            return_value=shared,
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.candidate_plan_path",
+            return_value=plan,
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.exclusive_target_cache_lock",
+            return_value=nullcontext(),
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.prepare_source_aware_target_cache",
+            side_effect=lambda _root, _target, identity: (
+                shared / "authority/state.json",
+                {"candidate_tree": "tree"},
+                identity,
+            ),
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.require_isolated_candidate_root",
+            side_effect=recaptured.append,
+        ),
+    ):
+        assert runner._begin_behavioral_phase(
+            "authority", (("cargo", "test", "--locked"),)
+        )
+        runner._record_candidate_cargo_invocation(("cargo", "test", "--locked"))
+        with pytest.raises(RuntimeError, match="precomputed cache identity"):
+            runner._record_candidate_cargo_invocation(
+                ("cargo", "test", "--all-features")
             )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("invalid choice", result.stderr)
+        runner._finish_behavioral_phase(True)
+    target = Path(runner.platform_environment["CARGO_TARGET_DIR"])
+    assert target.parent == shared / "authority"
+    assert runner.platform_environment["PKTHERE_AUTHORITY_TARGET_DIR"] == str(target)
+    assert recaptured == [ROOT]
 
-    def test_ci_module_does_not_swallow_runner_failure(self) -> None:
-        from ci.pkthere_ci import __main__ as runner_module
 
-        arguments = argparse.Namespace(
-            command="quality",
-            log=Path("quality.log"),
-            cpu_policy="portable",
-            target=None,
-            app_bin=None,
-            privileged_app_bin=None,
-            result=None,
-            evidence_dir=Path("evidence"),
+def test_candidate_artifact_mutation_during_sealing_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "target/debug/pkthere"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"compiled-candidate")
+    runner = TestRunner(tmp_path / "candidate-seal.log", platform=NativePlatform.MACOS)
+    runner.platform_environment["CARGO_TARGET_DIR"] = str(tmp_path / "private-target")
+    runner._candidate_sealed_root = tmp_path / "isolated/sealed"
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
+
+    def copy_then_replace(source_path: Path, destination: Path) -> None:
+        shutil.copyfile(source_path, destination)
+        source_path.write_bytes(b"substituted-after-build")
+
+    with (
+        patch(
+            "ci.pkthere_ci.runner_support.shutil.copy2", side_effect=copy_then_replace
+        ),
+        pytest.raises(RuntimeError, match="changed while it was sealed"),
+    ):
+        runner._seal_candidate_artifact(source, "application")
+
+
+def test_failed_candidate_recapture_releases_cache_without_committing_state(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(
+        tmp_path / "candidate-finish.log", platform=NativePlatform.MACOS
+    )
+    lease = MagicMock()
+    runner._candidate_cache_lease = lease
+    runner._candidate_cache_state = (
+        tmp_path / "state.json",
+        {"candidate_tree": "tree-v1"},
+        {"toolchain_identity": "toolchain-v1"},
+    )
+    plan = tmp_path / "candidate-plan.json"
+    plan.write_bytes(b"candidate-plan-v1")
+    runner._candidate_plan_identity = (plan, sha256_file(plan))
+    with (
+        patch(
+            "ci.pkthere_ci.runner_support.require_isolated_candidate_root",
+            side_effect=RuntimeError("tree changed"),
+        ),
+        patch(
+            "ci.pkthere_ci.runner_support.commit_source_aware_target_cache"
+        ) as commit,
+        pytest.raises(RuntimeError, match="tree changed"),
+    ):
+        runner._finish_behavioral_phase(True, succeeded=True)
+    commit.assert_not_called()
+    lease.__exit__.assert_called_once_with(None, None, None)
+
+
+def test_cargo_driven_candidate_tests_use_private_behavior_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = TestRunner(tmp_path / "candidate-tests.log", platform=NativePlatform.MACOS)
+    runner.platform_environment["CARGO_TARGET_DIR"] = str(
+        tmp_path / "checkout/.artifacts/build-cache/native"
+    )
+    runner._candidate_sealed_root = tmp_path / "isolated/sealed/platform-native"
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
+    runner._use_private_candidate_behavior_target()
+    assert runner.platform_environment["CARGO_TARGET_DIR"] == str(
+        tmp_path / "isolated/sealed/behavior-target"
+    )
+
+
+def test_candidate_workspace_discovery_seals_every_cargo_test_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = tmp_path / "target/deps/renamed-test"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"harness")
+    build_output = "\n".join(
+        (
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": "renamed_target"},
+                    "profile": {"test": True},
+                    "executable": str(executable),
+                }
+            ),
+            json.dumps({"reason": "build-finished", "success": True}),
+        )
+    )
+    runner = TestRunner(tmp_path / "candidate-discovery.log")
+    monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
+    workspace_compile = (
+        "cargo",
+        "test",
+        "--locked",
+        "--no-fail-fast",
+        *WORKSPACE_TARGETS,
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+    )
+    runner._candidate_cache_state = (
+        tmp_path / "cache-state.json",
+        {"candidate_tree": "tree"},
+        {"cargo_invocations": json.dumps((workspace_compile,))},
+    )
+    expected = Mock(test_name="renamed::required_fixture")
+    with (
+        patch.object(
+            runner,
+            "_run",
+            side_effect=(
+                CommandResult(("cargo",), 0, build_output, "", 0.1),
+                CommandResult(
+                    (str(executable), "--list"),
+                    0,
+                    "renamed::required_fixture: test\n",
+                    "",
+                    0.01,
+                ),
+            ),
+        ),
+        patch.object(
+            runner, "_seal_candidate_artifact", return_value=executable
+        ) as seal,
+        patch("ci.pkthere_ci.runner_support.privileged_icmp_tests", return_value=()),
+        patch(
+            "ci.pkthere_ci.runner_support.raw_socket_reality_test",
+            return_value=expected,
+        ),
+    ):
+        assert runner._discover_sealed_candidate_workspace_tests() == frozenset(
+            {"renamed::required_fixture"}
+        )
+    seal.assert_called_once_with(executable, "workspace-test-0-renamed_target")
+    assert runner._candidate_workspace_tests == (executable,)
+
+
+def test_candidate_workspace_execution_continues_after_one_harness_fails(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "sealed/first"
+    second = tmp_path / "sealed/second"
+    runner = TestRunner(tmp_path / "candidate-execution.log")
+    runner._candidate_workspace_tests = (first, second)
+    failure = subprocess.CalledProcessError(
+        101,
+        (str(first),),
+        output="first failed",
+        stderr="failure detail",
+    )
+    success = CommandResult(
+        (str(second),),
+        0,
+        "test renamed::second ... ok\n",
+        "",
+        0.01,
+    )
+    with (
+        patch.object(runner, "_run", side_effect=(failure, success)) as execute,
+        pytest.raises(subprocess.CalledProcessError),
+    ):
+        runner._run_sealed_candidate_workspace_tests(frozenset(), None)
+    assert execute.call_count == 2
+
+
+def test_explicit_empty_native_discovery_cannot_fall_back_to_another_inventory(
+    tmp_path: Path,
+) -> None:
+    runner = TestRunner(tmp_path / "empty-native.log", platform=NativePlatform.MACOS)
+    with (
+        patch.object(runner, "_discover_workspace_tests") as discover,
+        patch.object(runner, "_run") as execute,
+        pytest.raises(RuntimeError, match="zero tests"),
+    ):
+        runner.native(discovered=frozenset())
+    discover.assert_not_called()
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("object_format", ("sha1", "sha256", None))
+def test_alpine_candidate_output_publishes_exact_manifest_digest(
+    object_format: str | None,
+    noncandidate_runner_environment: None,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        runner = TestRunner(root / "candidate-output.log")
+        output = root / "github-output.txt"
+        manifest = root / ".artifacts/alpine/portable-artifact-evidence.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(
+            json.dumps(
+                {
+                    "candidate_tree": "candidate-tree-v9",
+                    "runtime_tree": "runtime-tree-v9",
+                    "object_format": object_format,
+                }
+            ),
+            encoding="utf-8",
         )
         with (
-            patch.object(runner_module, "parse_args", return_value=arguments),
-            patch.object(
-                TestRunner,
-                "quality",
-                side_effect=subprocess.CalledProcessError(101, ("cargo", "test")),
-            ),
-            self.assertRaises(subprocess.CalledProcessError),
+            patch("ci.pkthere_ci.runner.ROOT", root),
+            patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
         ):
-            runner_module.main()
-
-    def test_ci_runner_rejects_a_failed_selected_test_command(self) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("cargo", "test"),
-            returncode=101,
-            stdout="test selected_case ... FAILED\n",
-            stderr="error: test failed\n",
-            duration_seconds=0.1,
+            if object_format is None:
+                with pytest.raises(TypeError, match="Git object format"):
+                    runner.alpine_candidate_output()
+                assert not output.exists()
+                return
+            runner.alpine_candidate_output()
+        expected = sha256_file(manifest)
+        assert output.read_text(encoding="utf-8") == (
+            f"manifest_sha256={expected}\n"
+            "candidate_tree=candidate-tree-v9\n"
+            "runtime_tree=runtime-tree-v9\n"
+            f"object_format={object_format}\n"
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "runner.log",
-                runner=cast(CommandRunner, mocked_runner),
+
+
+def test_python_tooling_covers_every_workspace_source() -> None:
+    configuration = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    plan = load_catalog(candidate_plan_path(ROOT))
+    assert "python_sources" not in plan
+    assert configuration["tool"]["mypy"]["files"] == ["ci", "docker"]
+    assert configuration["tool"]["pytest"]["ini_options"]["testpaths"] == [
+        "ci/tests",
+        "docker/alpine/tests",
+    ]
+    inventory = QualityInventory(
+        python=("sample.py",),
+        toml=("Cargo.toml",),
+        shell=("sample.sh",),
+        benchmarks=(("renamed-package", "deep-benchmark"),),
+    )
+    planned_commands = (
+        *quality_bootstrap_commands(ROOT),
+        *quality_commands(ROOT, inventory),
+    )
+    planned = tuple(
+        argument for command in planned_commands for argument in command.arguments
+    )
+    formatting = tuple(
+        command.arguments
+        for command in planned_commands
+        if command.arguments[0] == "rustfmt"
+        or command.arguments[:2] == ("cargo", "fmt")
+    )
+    assert formatting == (("cargo", "fmt", "--all", "--", "--check"),)
+    tools = load_ci_tool_versions(ROOT)
+    assert f"ruff=={tools.ruff}" in planned
+    assert f"mypy=={tools.mypy}" in planned
+    assert "pytest" in planned
+    assert "sample.py" in planned
+    benchmarks = tuple(
+        command.arguments
+        for command in planned_commands
+        if command.arguments[:2] == ("cargo", "bench")
+    )
+    assert benchmarks == (
+        (
+            "cargo",
+            "bench",
+            "--locked",
+            "-p",
+            "renamed-package",
+            "--bench",
+            "deep-benchmark",
+            "--all-features",
+            "--no-run",
+        ),
+    )
+
+
+def test_ci_tool_versions_have_one_toml_authority() -> None:
+    tools = load_ci_tool_versions(ROOT)
+    inventory = QualityInventory(
+        python=("sample.py",),
+        toml=("Cargo.toml",),
+        shell=("sample.sh",),
+    )
+    quality = tuple(
+        argument
+        for command in quality_commands(ROOT, inventory)
+        for argument in command.arguments
+    )
+    bootstrap = tuple(
+        argument
+        for command in quality_bootstrap_commands(ROOT)
+        for argument in command.arguments
+    )
+    aarch64 = tuple(
+        argument
+        for command in aarch64_musl_commands(ROOT)
+        for argument in command.arguments
+    )
+    miri = tuple(
+        argument
+        for command in miri_setup_commands(ROOT)
+        for argument in command.arguments
+    )
+    alpine = tuple(
+        argument
+        for command in (*alpine_build_commands(), *alpine_runtime_commands())
+        for argument in command.arguments
+    )
+    assert f"pipx=={tools.pipx}" in bootstrap
+    assert f"pytest=={tools.pytest}" in bootstrap
+    assert tools.taplo_cli in bootstrap
+    assert f"prettier@{tools.prettier}" in quality
+    assert f"yamllint=={tools.yamllint}" in quality
+    assert tools.shellcheck_image in quality
+    assert tools.shfmt_image in quality
+    assert tools.actionlint_image in quality
+    assert tools.cross_revision in aarch64
+    assert f"+{tools.miri_toolchain}" in miri
+    assert (
+        "rustup",
+        "component",
+        "add",
+        "miri",
+        "--toolchain",
+        tools.miri_toolchain,
+    ) in {command.arguments for command in miri_setup_commands(ROOT)}
+    assert "docker.alpine.portable_build" in aarch64
+    assert "--output" not in aarch64
+    assert "--archive-output" in aarch64
+    assert "cross-artifacts/alpine" in aarch64
+    assert "docker.alpine.portable_build" in alpine
+    assert "docker.alpine.ci" in alpine
+    synthetic = {
+        "actionlint_image": "example/actionlint:9.8.7",
+        "cross_revision": "0123456789abcdef",
+        "mypy": "9.8.6",
+        "miri_toolchain": "nightly-2099-01-01",
+        "pipx": "9.8.5",
+        "prettier": "9.8.4",
+        "pytest": "9.8.8",
+        "ruff": "9.8.3",
+        "shellcheck_image": "example/shellcheck:9.8.9",
+        "shfmt_image": "example/shfmt:9.8.2",
+        "taplo_cli": "9.8.1",
+        "yamllint": "9.8.0",
+    }
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        entries = "\n".join(
+            (f'{name} = "{value}"' for name, value in synthetic.items())
+        )
+        (root / "pyproject.toml").write_text(
+            f"[tool.pkthere.ci-tools]\n{entries}\n", encoding="utf-8"
+        )
+        synthetic_quality = tuple(
+            argument
+            for command in quality_commands(root, inventory)
+            for argument in command.arguments
+        )
+        synthetic_bootstrap = tuple(
+            argument
+            for command in quality_bootstrap_commands(root)
+            for argument in command.arguments
+        )
+        synthetic_aarch64 = tuple(
+            argument
+            for command in aarch64_musl_commands(root)
+            for argument in command.arguments
+        )
+        synthetic_miri = tuple(
+            argument
+            for command in miri_setup_commands(root)
+            for argument in command.arguments
+        )
+        synthetic_tools = load_ci_tool_versions(root)
+    assert synthetic_tools.miri_toolchain == synthetic["miri_toolchain"]
+    for name, value in synthetic.items():
+        planned = (
+            synthetic_aarch64
+            if name == "cross_revision"
+            else synthetic_miri
+            if name == "miri_toolchain"
+            else synthetic_bootstrap
+            if name in {"mypy", "pipx", "pytest", "taplo_cli"}
+            else synthetic_quality
+        )
+        assert any(value in argument for argument in planned)
+
+
+def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:
+    inventory = QualityInventory(python=("sample.py",), toml=(), shell=())
+    commands = (*quality_bootstrap_commands(ROOT), *quality_commands(ROOT, inventory))
+    required = {"pip", "pipx", "mypy", "pytest", "venv"}
+    observed = set()
+    for command in commands:
+        arguments = command.arguments
+        if "-m" not in arguments:
+            continue
+        module = arguments[arguments.index("-m") + 1]
+        if module in required:
+            observed.add(module)
+            assert arguments[1:4] == ("-I", "-B", "-m")
+        if module == "pip":
+            assert "--no-compile" in arguments
+        if module == "pipx":
+            assert "--pip-args=--no-compile" in arguments
+    assert observed == required
+
+
+def test_ci_launcher_propagates_command_failure_to_its_process() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        result = CommandRunner().run(
+            [
+                sys.executable,
+                "-m",
+                "ci.pkthere_ci",
+                "not-a-valid-command",
+                "--log",
+                str(Path(temporary) / "runner.log"),
+            ],
+            timeout_seconds=5.0,
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+        )
+    assert result.returncode != 0
+    assert "invalid choice" in result.stderr
+
+
+def test_ci_module_does_not_swallow_runner_failure() -> None:
+    arguments = argparse.Namespace(
+        command="quality",
+        log=Path("quality.log"),
+        cpu_policy="portable",
+        target=None,
+        app_bin=None,
+        privileged_app_bin=None,
+        result=None,
+        evidence_dir=Path("evidence"),
+    )
+    with (
+        patch.object(runner_module, "parse_args", return_value=arguments),
+        patch.object(
+            TestRunner,
+            "quality",
+            side_effect=subprocess.CalledProcessError(101, ("cargo", "test")),
+        ),
+        pytest.raises(subprocess.CalledProcessError),
+    ):
+        runner_module.main()
+
+
+def test_ci_runner_rejects_a_failed_selected_test_command() -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("cargo", "test"),
+        returncode=101,
+        stdout="test selected_case ... FAILED\n",
+        stderr="error: test failed\n",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "runner.log", runner=cast(CommandRunner, mocked_runner)
+        )
+        with pytest.raises(
+            subprocess.CalledProcessError, match="returned non-zero exit status 101"
+        ):
+            runner._run("Injected selected-test failure", ("cargo", "test"))
+
+
+def test_ordinary_native_command_excludes_every_generated_phase_owner_exactly() -> None:
+    command = workspace_test_command(excluded_tests=catalog_owned_test_names())
+    harness = command[command.index("--") + 1 :]
+    assert "--exact" in harness
+    skips = tuple(
+        harness[index + 1]
+        for index, argument in enumerate(harness[:-1])
+        if argument == "--skip"
+    )
+    assert set(skips) == catalog_owned_test_names()
+    assert len(skips) == len(catalog_owned_test_names())
+
+
+def test_raw_reality_failure_cannot_unlock_privileged_semantic_tests() -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    listing = CommandResult(
+        argv=("socket-reality-test", "--list"),
+        returncode=0,
+        stdout=f"{raw_socket_reality_test().test_name}: test\n",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    failure = subprocess.CalledProcessError(1, ("socket-reality-test",))
+    mocked_runner.run.side_effect = (listing, failure)
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "raw.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.LINUX,
+        )
+        with pytest.raises(subprocess.CalledProcessError):
+            runner.raw_reality(
+                test_app_bin=Path(temporary) / "pkthere-priv",
+                test_executable=Path(temporary) / "socket-reality-priv",
+                discovered=frozenset(
+                    selection.test_name for selection in privileged_icmp_tests()
+                ),
             )
-            with self.assertRaisesRegex(
-                subprocess.CalledProcessError,
-                "returned non-zero exit status 101",
-            ):
-                runner._run("Injected selected-test failure", ("cargo", "test"))
+    assert mocked_runner.run.call_count == 2
 
-    def test_native_suite_runs_every_test_target_and_docs_before_failing(self) -> None:
-        command = workspace_test_command()
-        self.assertIn("--no-fail-fast", command)
-        mocked_runner = Mock(spec=CommandRunner)
-        calls = 0
 
-        def native_result(command: tuple[str, ...], **_: object) -> CommandResult:
-            nonlocal calls
-            calls += 1
-            return CommandResult(
-                argv=tuple(command),
-                returncode=101 if calls == 1 else 0,
-                stdout="test result: FAILED\n" if calls == 1 else "test result: ok\n",
-                stderr="",
-                duration_seconds=0.1,
-            )
+def test_native_suite_runs_every_test_target_and_docs_before_failing(
+    noncandidate_runner_environment: None,
+) -> None:
+    command = workspace_test_command()
+    assert "--no-fail-fast" in command
+    mocked_runner = Mock(spec=CommandRunner)
+    calls = 0
 
-        mocked_runner.run.side_effect = native_result
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "native.log",
-                runner=cast(CommandRunner, mocked_runner),
-            )
-            with self.assertRaisesRegex(ExceptionGroup, "native Rust test failures"):
-                runner.native(discovered=frozenset({"already-discovered"}))
-
-        self.assertEqual(calls, 2)
-        first, second = mocked_runner.run.call_args_list
-        self.assertIn("--no-fail-fast", first.args[0])
-        self.assertIn("--doc", second.args[0])
-
-    def test_artifact_profiles_execute_only_their_canonical_command_plans(
-        self,
-    ) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("placeholder",),
-            returncode=0,
-            stdout="",
+    def native_result(command: tuple[str, ...], **_: object) -> CommandResult:
+        nonlocal calls
+        calls += 1
+        return CommandResult(
+            argv=tuple(command),
+            returncode=101 if calls == 1 else 0,
+            stdout="test result: FAILED\n" if calls == 1 else "test result: ok\n",
             stderr="",
             duration_seconds=0.1,
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "artifact.log",
-                runner=cast(CommandRunner, mocked_runner),
-            )
-            for method, commands in (
-                (runner.aarch64_musl, aarch64_musl_commands(ROOT)),
-                (runner.alpine_build, alpine_build_commands()),
-                (runner.alpine_runtime, alpine_runtime_commands()),
-            ):
-                mocked_runner.reset_mock()
-                method()
-                self.assertEqual(
-                    [tuple(call.args[0]) for call in mocked_runner.run.call_args_list],
-                    [command.arguments for command in commands],
-                )
 
-    def test_ci_tool_output_profile_uses_the_toml_authority(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            output = root / "github-output"
-            runner = TestRunner(root / "profile.log")
-            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
-                runner.ci_tool_outputs()
-            published = dict(
-                line.split("=", 1)
-                for line in output.read_text(encoding="utf-8").splitlines()
-            )
-        self.assertEqual(published, vars(load_ci_tool_versions(ROOT)))
+    mocked_runner.run.side_effect = native_result
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "native.log", runner=cast(CommandRunner, mocked_runner)
+        )
+        with pytest.raises(ExceptionGroup, match="native Rust test failures"):
+            runner.native(discovered=frozenset({"already-discovered"}))
+    assert calls == 2
+    first, second = mocked_runner.run.call_args_list
+    assert "--no-fail-fast" in first.args[0]
+    assert "--doc" in second.args[0]
 
-    def test_native_platform_profile_owns_the_complete_fail_fast_lifecycle(
-        self,
-    ) -> None:
+
+def test_artifact_profiles_execute_only_their_canonical_command_plans(
+    noncandidate_runner_environment: None,
+) -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("placeholder",), returncode=0, stdout="", stderr="", duration_seconds=0.1
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "artifact.log", runner=cast(CommandRunner, mocked_runner)
+        )
+        for method, commands in (
+            (runner.aarch64_musl, aarch64_musl_commands(ROOT)),
+            (runner.alpine_build, alpine_build_commands()),
+            (runner.alpine_runtime, alpine_runtime_commands()),
+        ):
+            mocked_runner.reset_mock()
+            method()
+            assert [
+                tuple(call.args[0]) for call in mocked_runner.run.call_args_list
+            ] == [command.arguments for command in commands]
+
+
+def test_ci_tool_output_profile_uses_the_toml_authority() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        output = root / "github-output"
+        runner = TestRunner(root / "profile.log")
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
+            runner.ci_tool_outputs()
+        published = dict(
+            line.split("=", 1)
+            for line in output.read_text(encoding="utf-8").splitlines()
+        )
+    assert published == vars(load_ci_tool_versions(ROOT))
+
+
+def test_native_platform_profile_owns_the_complete_fail_fast_lifecycle(
+    noncandidate_runner_environment: None,
+) -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        app = Path(temporary) / "pkthere"
+        app.write_bytes(b"test executable")
+        reality = Path(temporary) / "socket-reality"
+        reality.write_bytes(b"test reality executable")
+        platform = native_platform()
+        privileged = Path(temporary) / "pkthere-priv"
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=platform,
+        )
+        discovered = frozenset({"owned_test"})
+        with (
+            patch.object(runner, "_discover_workspace_tests", return_value=discovered),
+            patch.object(
+                runner, "_resolve_socket_reality_executable", return_value=reality
+            ),
+            patch.object(runner, "unprivileged_reality") as unprivileged,
+            patch.object(runner, "native") as native,
+            patch.object(runner, "authority_audit") as authority,
+            patch.object(runner, "_prepare_privileged_copy", side_effect=copy_artifact),
+            patch.object(runner, "raw_reality") as raw,
+        ):
+            runner.platform_ci(app_bin=app, privileged_app_bin=privileged)
+    native.assert_called_once_with(test_app_bin=app, discovered=discovered)
+    authority.assert_not_called()
+    unprivileged.assert_called_once_with(test_app_bin=app, executable=reality)
+    raw.assert_called_once_with(
+        test_app_bin=privileged,
+        test_executable=reality.with_name("socket-reality-priv"),
+        discovered=discovered,
+    )
+
+
+def test_windows_and_freebsd_use_the_same_privilege_isolated_order(
+    noncandidate_runner_environment: None,
+) -> None:
+    for platform in (NativePlatform.WINDOWS, NativePlatform.FREEBSD):
         mocked_runner = Mock(spec=CommandRunner)
         mocked_runner.run.return_value = CommandResult(
             argv=("cargo", "build"),
@@ -430,556 +1350,466 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
             duration_seconds=0.1,
         )
         with tempfile.TemporaryDirectory() as temporary:
-            app = Path(temporary) / "pkthere"
+            suffix = ".exe" if platform is NativePlatform.WINDOWS else ""
+            app = Path(temporary) / f"pkthere{suffix}"
+            privileged = Path(temporary) / f"pkthere-priv{suffix}"
+            reality = Path(temporary) / f"socket-reality{suffix}"
             app.write_bytes(b"test executable")
-            reality = Path(temporary) / "socket-reality"
             reality.write_bytes(b"test reality executable")
-            platform = native_platform()
-            privileged = Path(temporary) / "pkthere-priv"
             runner = TestRunner(
                 Path(temporary) / "platform.log",
                 runner=cast(CommandRunner, mocked_runner),
                 platform=platform,
             )
-            discovered = frozenset({"owned_test"})
+            events: list[str] = []
+
+            def prepare_copy(
+                source: Path, destination: Path, event_log: list[str] = events
+            ) -> None:
+                event_log.append("prepare")
+                copy_artifact(source, destination)
+
             with (
+                patch.object(runner, "_configure_freebsd_privilege_drop"),
                 patch.object(
-                    runner, "_discover_workspace_tests", return_value=discovered
+                    runner,
+                    "_discover_workspace_tests",
+                    return_value=frozenset({"owned_test"}),
+                ),
+                patch.object(
+                    runner, "_resolve_socket_reality_executable", return_value=reality
                 ),
                 patch.object(
                     runner,
-                    "_resolve_socket_reality_executable",
-                    return_value=reality,
+                    "unprivileged_reality",
+                    side_effect=lambda events=events, **_: events.append(
+                        "unprivileged"
+                    ),
                 ),
-                patch.object(runner, "unprivileged_reality") as unprivileged,
-                patch.object(runner, "native") as native,
-                patch.object(runner, "authority_audit") as authority,
                 patch.object(
-                    runner, "_prepare_privileged_copy", side_effect=copy_artifact
+                    runner,
+                    "raw_reality",
+                    side_effect=lambda events=events, **_: events.append("raw-reality"),
                 ),
-                patch.object(runner, "raw_reality") as raw,
+                patch.object(
+                    runner,
+                    "native",
+                    side_effect=lambda events=events, **_: events.append("native"),
+                ),
+                patch.object(
+                    runner,
+                    "authority_audit",
+                    side_effect=lambda events=events: events.append("authority-audit"),
+                ),
+                patch.object(
+                    runner, "_prepare_privileged_copy", side_effect=prepare_copy
+                ),
             ):
                 runner.platform_ci(app_bin=app, privileged_app_bin=privileged)
+        assert events == ["unprivileged", "prepare", "prepare", "raw-reality", "native"]
 
-        native.assert_called_once_with(test_app_bin=app, discovered=discovered)
-        authority.assert_called_once_with()
-        unprivileged.assert_called_once_with(test_app_bin=app, executable=reality)
-        raw.assert_called_once_with(
-            test_app_bin=privileged,
-            test_executable=reality.with_name("socket-reality-priv"),
-            discovered=discovered,
+
+def test_windows_unprivileged_reality_uses_restricted_child_token() -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("socket-reality.exe", "--list"),
+        returncode=0,
+        stdout="",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.WINDOWS,
         )
+        runner._run_unprivileged(
+            "restricted reality",
+            ("socket-reality.exe", "--list"),
+            windows_restricted=True,
+        )
+    assert mocked_runner.run.call_args.kwargs["windows_restricted"]
 
-    def test_windows_and_freebsd_use_the_same_privilege_isolated_order(self) -> None:
-        for platform in (NativePlatform.WINDOWS, NativePlatform.FREEBSD):
-            with self.subTest(platform=platform):
-                mocked_runner = Mock(spec=CommandRunner)
-                mocked_runner.run.return_value = CommandResult(
+
+def test_runtime_capability_probe_uses_typed_terminal_not_test_exit_as_proof(
+    tmp_path: Path,
+) -> None:
+    executable = tmp_path / "worker-modes"
+    executable.write_bytes(b"probe")
+    selection = Mock()
+    selection.evidence_id = "renamed-ready-publication-probe"
+    selection.capabilities = frozenset({"renamed-ready-publication-capability"})
+    selection.target_name = "worker_modes"
+    selection.package = "pkthere"
+    selection.target_flag = "--test"
+    selection.test_name = "deep::renamed_ready_publication_probe"
+    selection.executable_arguments.return_value = (
+        str(executable),
+        selection.test_name,
+        "--exact",
+        "--ignored",
+    )
+    listing = CommandResult(
+        argv=(str(executable), "--list"),
+        returncode=0,
+        stdout=f"{selection.test_name}: test\n",
+        stderr="",
+        duration_seconds=0.01,
+    )
+    terminal = {
+        "capability": "renamed-ready-publication-capability",
+        "terminal_result": {
+            "kind": "Unavailable",
+            "reason": "MissingFixture",
+            "failed_stage": "peer-fixture-discovery",
+        },
+        "execution_fingerprint": {
+            "os": "test-os",
+            "architecture": "test-arch",
+            "fixture_kind": "renamed-peer-v1",
+            "probe": "renamed-consumer-visible-publication-v1",
+        },
+    }
+    executed = CommandResult(
+        argv=selection.executable_arguments.return_value,
+        returncode=0,
+        stdout="test result: ok. 1 passed; 0 failed\n",
+        stderr="runtime-capability " + json.dumps(terminal, sort_keys=True),
+        duration_seconds=0.01,
+    )
+    runner = TestRunner(tmp_path / "probe.log", platform=NativePlatform.MACOS)
+    with (
+        patch(
+            "ci.pkthere_ci.reality_runner.runtime_capability_probe_tests",
+            return_value=(selection,),
+        ),
+        patch("ci.pkthere_ci.reality_runner.require_realized_execution_owner"),
+        patch(
+            "ci.pkthere_ci.reality_runner.resolve_test_executable",
+            return_value=executable,
+        ),
+        patch.object(runner, "_run_unprivileged", side_effect=(listing, executed)),
+        patch.object(runner, "_require_test_execution") as require_execution,
+    ):
+        terminals, failures = runner._run_runtime_capability_probes(
+            tmp_path / "pkthere", tmp_path / "sealed"
+        )
+    assert not failures
+    assert len(terminals) == 1
+    assert terminals[0].result.value == "Unavailable"
+    fingerprint = dict(terminals[0].execution_fingerprint)
+    assert fingerprint["artifact_sha256"] == sha256_file(executable)
+    assert fingerprint["test_identity"] == selection.test_name
+    require_execution.assert_called_once()
+
+
+def test_unprivileged_behavior_uses_private_artifacts_when_cargo_outputs_change(
+    tmp_path: Path,
+) -> None:
+    app = tmp_path / "target" / "debug" / "pkthere"
+    reality = tmp_path / "target" / "debug" / "socket-reality"
+    app.parent.mkdir(parents=True)
+    app.write_bytes(b"candidate-app")
+    reality.write_bytes(b"candidate-reality")
+    runner = TestRunner(tmp_path / "sealed.log", platform=NativePlatform.MACOS)
+
+    def mutate_shared_outputs(**arguments: object) -> None:
+        sealed_app = cast(Path, arguments["test_app_bin"])
+        sealed_reality = cast(Path, arguments["executable"])
+        assert sealed_app != app
+        assert sealed_reality != reality
+        app.write_bytes(b"later-cargo-app")
+        reality.write_bytes(b"later-cargo-reality")
+        assert sealed_app.read_bytes() == b"candidate-app"
+        assert sealed_reality.read_bytes() == b"candidate-reality"
+
+    with patch.object(
+        runner, "_unprivileged_reality_sealed", side_effect=mutate_shared_outputs
+    ) as execute:
+        runner.unprivileged_reality(test_app_bin=app, executable=reality)
+    execute.assert_called_once()
+
+
+def test_windows_reality_manifest_restricts_only_direct_socket_probes() -> None:
+    isolation = {
+        selection.test_name: selection.execution_isolation
+        for selection in unprivileged_socket_reality_tests()
+    }
+    assert (
+        isolation["udp_lifecycle_reality_matches_policy"]
+        == ExecutionIsolation.NATIVE_BASE
+    )
+    for direct_test in (
+        "unprivileged_raw_privilege_boundary_is_enforced",
+        "udp_reality_matches_policy",
+        "icmp_dgram_reality_matches_policy",
+    ):
+        assert isolation[direct_test] == ExecutionIsolation.WINDOWS_RESTRICTED
+
+
+def test_platform_ci_runs_every_phase_before_reporting_failures(
+    noncandidate_runner_environment: None,
+) -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        app = Path(temporary) / "pkthere"
+        privileged = Path(temporary) / "pkthere-priv"
+        app.write_bytes(b"test executable")
+        reality = Path(temporary) / "socket-reality"
+        reality.write_bytes(b"test reality executable")
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.FREEBSD,
+        )
+        events: list[str] = []
+
+        def fail_raw(**_: object) -> None:
+            events.append("raw-reality")
+            raise subprocess.CalledProcessError(101, ("raw-reality",))
+
+        with (
+            patch.object(runner, "_configure_freebsd_privilege_drop"),
+            patch.object(
+                runner,
+                "_discover_workspace_tests",
+                return_value=frozenset({"owned_test"}),
+            ),
+            patch.object(
+                runner, "_resolve_socket_reality_executable", return_value=reality
+            ),
+            patch.object(
+                runner,
+                "unprivileged_reality",
+                side_effect=lambda **_: events.append("unprivileged"),
+            ),
+            patch.object(runner, "_prepare_privileged_copy", side_effect=copy_artifact),
+            patch.object(runner, "raw_reality", side_effect=fail_raw),
+            patch.object(
+                runner, "native", side_effect=lambda **_: events.append("native")
+            ),
+            patch.object(
+                runner,
+                "authority_audit",
+                side_effect=lambda: events.append("authority-audit"),
+            ),
+            pytest.raises(ExceptionGroup, match="native platform CI failures"),
+        ):
+            runner.platform_ci(app_bin=app, privileged_app_bin=privileged)
+    assert events == ["unprivileged", "raw-reality", "native"]
+
+
+def test_freebsd_capability_failure_does_not_mask_unprivileged_suites(
+    noncandidate_runner_environment: None,
+) -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        app = Path(temporary) / "pkthere"
+        privileged = Path(temporary) / "pkthere-priv"
+        app.write_bytes(b"test executable")
+        reality = Path(temporary) / "socket-reality"
+        reality.write_bytes(b"test reality executable")
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.FREEBSD,
+        )
+        events: list[str] = []
+        with (
+            patch.object(runner, "_configure_freebsd_privilege_drop"),
+            patch.object(
+                runner,
+                "_discover_workspace_tests",
+                return_value=frozenset({"owned_test"}),
+            ),
+            patch.object(
+                runner, "_resolve_socket_reality_executable", return_value=reality
+            ),
+            patch.object(
+                runner,
+                "unprivileged_reality",
+                side_effect=lambda **_: events.append("unprivileged"),
+            ),
+            patch.object(
+                runner,
+                "_prepare_privileged_copy",
+                side_effect=subprocess.CalledProcessError(1, ("grant",)),
+            ),
+            patch.object(runner, "raw_reality") as raw,
+            patch.object(
+                runner, "native", side_effect=lambda **_: events.append("native")
+            ),
+            patch.object(
+                runner,
+                "authority_audit",
+                side_effect=lambda: events.append("authority-audit"),
+            ),
+            pytest.raises(ExceptionGroup, match="native platform CI failures"),
+        ):
+            runner.platform_ci(app_bin=app, privileged_app_bin=privileged)
+    assert events == ["unprivileged", "native"]
+    raw.assert_not_called()
+
+
+def test_vm_platform_result_is_verified_by_the_host() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        result = Path(temporary) / "platform-result.json"
+        runner = TestRunner(Path(temporary) / "platform.log")
+        failure = subprocess.CalledProcessError(101, ("cargo", "test"))
+        with patch.object(runner, "platform_ci", side_effect=failure):
+            runner.platform_ci_vm(result)
+        with pytest.raises(RuntimeError, match="CalledProcessError"):
+            verify_platform_ci_result(result, ROOT)
+        nested = ExceptionGroup(
+            "native failures",
+            [RuntimeError("authority stress owner missing for freebsd")],
+        )
+        with patch.object(runner, "platform_ci", side_effect=nested):
+            runner.platform_ci_vm(result)
+        with pytest.raises(
+            RuntimeError, match="authority stress owner missing for freebsd"
+        ):
+            verify_platform_ci_result(result, ROOT)
+        with patch.object(runner, "platform_ci"):
+            runner.platform_ci_vm(result)
+        verify_platform_ci_result(result, ROOT)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("success", 1),
+        ("schema", True),
+        ("status", "CLOSED"),
+        ("failure_type", "RuntimeError"),
+        ("message", "incomplete execution"),
+        ("failures", ["required owner failed"]),
+    ],
+)
+def test_vm_success_cannot_hide_malformed_or_failed_execution(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    payload: dict[str, object] = {
+        "schema": 2,
+        "success": True,
+        "failure_type": None,
+        "message": "",
+        "failures": [],
+    }
+    payload[field] = value
+    result = tmp_path / "vm-result.json"
+    result.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="schema|contradicts"):
+        verify_platform_ci_result(result, tmp_path)
+
+
+def test_vm_platform_lifecycle_never_executes_the_distinct_stress_phase() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        result = Path(temporary) / "platform-result.json"
+        runner = TestRunner(Path(temporary) / "platform.log")
+        with (
+            patch.object(runner, "platform_ci"),
+            patch.object(runner, "release_stress") as release_stress,
+        ):
+            runner.platform_ci_vm(result)
+        release_stress.assert_not_called()
+
+
+def test_freebsd_platform_defaults_are_outside_the_synced_workspace(
+    noncandidate_runner_environment: None,
+) -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    mocked_runner.run.return_value = CommandResult(
+        argv=("cargo", "build"),
+        returncode=0,
+        stdout="",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.FREEBSD,
+        )
+        target = Path(runner.platform_environment["CARGO_TARGET_DIR"])
+        app = target / "debug" / "pkthere"
+        reality = Path(temporary) / "socket-reality"
+        reality.write_bytes(b"test reality executable")
+        with (
+            patch.object(runner, "_configure_freebsd_privilege_drop"),
+            patch.object(runner, "_run") as run,
+            patch.object(
+                runner,
+                "_discover_workspace_tests",
+                return_value=frozenset({"owned_test"}),
+            ),
+            patch.object(
+                runner, "_resolve_socket_reality_executable", return_value=reality
+            ),
+            patch.object(runner, "unprivileged_reality"),
+            patch.object(runner, "native"),
+            patch.object(runner, "authority_audit"),
+            patch.object(runner, "_prepare_privileged_copy", side_effect=copy_artifact),
+            patch.object(runner, "_destroy_privileged_copy"),
+            patch.object(runner, "raw_reality"),
+        ):
+            run.side_effect = [
+                CommandResult(
                     argv=("cargo", "build"),
                     returncode=0,
                     stdout="",
                     stderr="",
                     duration_seconds=0.1,
                 )
-
-                with tempfile.TemporaryDirectory() as temporary:
-                    suffix = ".exe" if platform is NativePlatform.WINDOWS else ""
-                    app = Path(temporary) / f"pkthere{suffix}"
-                    privileged = Path(temporary) / f"pkthere-priv{suffix}"
-                    reality = Path(temporary) / f"socket-reality{suffix}"
-                    app.write_bytes(b"test executable")
-                    reality.write_bytes(b"test reality executable")
-                    runner = TestRunner(
-                        Path(temporary) / "platform.log",
-                        runner=cast(CommandRunner, mocked_runner),
-                        platform=platform,
-                    )
-                    events: list[str] = []
-
-                    def prepare_copy(
-                        source: Path,
-                        destination: Path,
-                        event_log: list[str] = events,
-                    ) -> None:
-                        event_log.append("prepare")
-                        copy_artifact(source, destination)
-
-                    with (
-                        patch.object(runner, "_configure_freebsd_privilege_drop"),
-                        patch.object(
-                            runner,
-                            "_discover_workspace_tests",
-                            return_value=frozenset({"owned_test"}),
-                        ),
-                        patch.object(
-                            runner,
-                            "_resolve_socket_reality_executable",
-                            return_value=reality,
-                        ),
-                        patch.object(
-                            runner,
-                            "unprivileged_reality",
-                            side_effect=lambda events=events, **_: events.append(
-                                "unprivileged"
-                            ),
-                        ),
-                        patch.object(
-                            runner,
-                            "raw_reality",
-                            side_effect=lambda events=events, **_: events.append(
-                                "raw-reality"
-                            ),
-                        ),
-                        patch.object(
-                            runner,
-                            "native",
-                            side_effect=lambda events=events, **_: events.append(
-                                "native"
-                            ),
-                        ),
-                        patch.object(
-                            runner,
-                            "authority_audit",
-                            side_effect=lambda events=events: events.append(
-                                "authority-audit"
-                            ),
-                        ),
-                        patch.object(
-                            runner,
-                            "_prepare_privileged_copy",
-                            side_effect=prepare_copy,
-                        ),
-                    ):
-                        runner.platform_ci(
-                            app_bin=app,
-                            privileged_app_bin=privileged,
-                        )
-
-                self.assertEqual(
-                    events,
-                    [
-                        "unprivileged",
-                        "prepare",
-                        "prepare",
-                        "raw-reality",
-                        "native",
-                        "authority-audit",
-                    ],
-                )
-
-    def test_windows_unprivileged_reality_uses_restricted_child_token(self) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("socket-reality.exe", "--list"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "platform.log",
-                runner=cast(CommandRunner, mocked_runner),
-                platform=NativePlatform.WINDOWS,
-            )
-            runner._run_unprivileged(
-                "restricted reality",
-                ("socket-reality.exe", "--list"),
-                windows_restricted=True,
-            )
-
-        self.assertTrue(mocked_runner.run.call_args.kwargs["windows_restricted"])
-
-    def test_windows_reality_manifest_restricts_only_direct_socket_probes(self) -> None:
-        isolation = {
-            selection.test_name: selection.execution_isolation
-            for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS
-        }
-        self.assertEqual(
-            isolation["udp_lifecycle_reality_matches_policy"],
-            ExecutionIsolation.NATIVE_BASE,
-        )
-        for direct_test in (
-            "unprivileged_raw_privilege_boundary_is_enforced",
-            "udp_reality_matches_policy",
-            "icmp_dgram_reality_matches_policy",
-        ):
-            self.assertEqual(
-                isolation[direct_test], ExecutionIsolation.WINDOWS_RESTRICTED
-            )
-
-    def test_platform_ci_runs_every_phase_before_reporting_failures(self) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("cargo", "build"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
-        with tempfile.TemporaryDirectory() as temporary:
-            app = Path(temporary) / "pkthere"
-            privileged = Path(temporary) / "pkthere-priv"
+            ]
+            app.parent.mkdir(parents=True, exist_ok=True)
             app.write_bytes(b"test executable")
-            reality = Path(temporary) / "socket-reality"
-            reality.write_bytes(b"test reality executable")
-            runner = TestRunner(
-                Path(temporary) / "platform.log",
-                runner=cast(CommandRunner, mocked_runner),
-                platform=NativePlatform.FREEBSD,
-            )
-            events: list[str] = []
+            runner.platform_ci()
+    assert not target.is_relative_to(ROOT)
 
-            def fail_raw(**_: object) -> None:
-                events.append("raw-reality")
-                raise subprocess.CalledProcessError(101, ("raw-reality",))
 
-            with (
-                patch.object(runner, "_configure_freebsd_privilege_drop"),
-                patch.object(
-                    runner,
-                    "_discover_workspace_tests",
-                    return_value=frozenset({"owned_test"}),
-                ),
-                patch.object(
-                    runner,
-                    "_resolve_socket_reality_executable",
-                    return_value=reality,
-                ),
-                patch.object(
-                    runner,
-                    "unprivileged_reality",
-                    side_effect=lambda **_: events.append("unprivileged"),
-                ),
-                patch.object(
-                    runner, "_prepare_privileged_copy", side_effect=copy_artifact
-                ),
-                patch.object(runner, "raw_reality", side_effect=fail_raw),
-                patch.object(
-                    runner,
-                    "native",
-                    side_effect=lambda **_: events.append("native"),
-                ),
-                patch.object(
-                    runner,
-                    "authority_audit",
-                    side_effect=lambda: events.append("authority-audit"),
-                ),
-                self.assertRaisesRegex(
-                    ExceptionGroup,
-                    "native platform CI failures",
-                ),
-            ):
-                runner.platform_ci(
-                    app_bin=app,
-                    privileged_app_bin=privileged,
-                )
-
-        self.assertEqual(
-            events,
-            ["unprivileged", "raw-reality", "native", "authority-audit"],
+def test_freebsd_privilege_drop_identity_is_typed_and_non_root() -> None:
+    mocked_runner = Mock(spec=CommandRunner)
+    with tempfile.TemporaryDirectory() as temporary:
+        runner = TestRunner(
+            Path(temporary) / "platform.log",
+            runner=cast(CommandRunner, mocked_runner),
+            platform=NativePlatform.FREEBSD,
         )
-
-    def test_freebsd_capability_failure_does_not_mask_unprivileged_suites(
-        self,
-    ) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("cargo", "build"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
-        with tempfile.TemporaryDirectory() as temporary:
-            app = Path(temporary) / "pkthere"
-            privileged = Path(temporary) / "pkthere-priv"
-            app.write_bytes(b"test executable")
-            reality = Path(temporary) / "socket-reality"
-            reality.write_bytes(b"test reality executable")
-            runner = TestRunner(
-                Path(temporary) / "platform.log",
-                runner=cast(CommandRunner, mocked_runner),
-                platform=NativePlatform.FREEBSD,
-            )
-            events: list[str] = []
-            with (
-                patch.object(runner, "_configure_freebsd_privilege_drop"),
-                patch.object(
-                    runner,
-                    "_discover_workspace_tests",
-                    return_value=frozenset({"owned_test"}),
-                ),
-                patch.object(
-                    runner,
-                    "_resolve_socket_reality_executable",
-                    return_value=reality,
-                ),
-                patch.object(
-                    runner,
-                    "unprivileged_reality",
-                    side_effect=lambda **_: events.append("unprivileged"),
-                ),
-                patch.object(
-                    runner,
-                    "_prepare_privileged_copy",
-                    side_effect=subprocess.CalledProcessError(1, ("grant",)),
-                ),
-                patch.object(runner, "raw_reality") as raw,
-                patch.object(
-                    runner,
-                    "native",
-                    side_effect=lambda **_: events.append("native"),
-                ),
-                patch.object(
-                    runner,
-                    "authority_audit",
-                    side_effect=lambda: events.append("authority-audit"),
-                ),
-                self.assertRaisesRegex(
-                    ExceptionGroup,
-                    "native platform CI failures",
-                ),
-            ):
-                runner.platform_ci(
-                    app_bin=app,
-                    privileged_app_bin=privileged,
-                )
-
-        self.assertEqual(events, ["unprivileged", "native", "authority-audit"])
-        raw.assert_not_called()
-
-    def test_vm_platform_result_is_verified_by_the_host(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            result = Path(temporary) / "platform-result.json"
-            runner = TestRunner(Path(temporary) / "platform.log")
-            failure = subprocess.CalledProcessError(101, ("cargo", "test"))
-            with patch.object(runner, "platform_ci", side_effect=failure):
-                runner.platform_ci_vm(result)
-
-            with self.assertRaisesRegex(RuntimeError, "CalledProcessError"):
-                runner.verify_platform_ci_result(result)
-
-            nested = ExceptionGroup(
-                "native failures",
-                [RuntimeError("authority stress owner missing for freebsd")],
-            )
-            with patch.object(runner, "platform_ci", side_effect=nested):
-                runner.platform_ci_vm(result)
-            with self.assertRaisesRegex(
-                RuntimeError, "authority stress owner missing for freebsd"
-            ):
-                runner.verify_platform_ci_result(result)
-
-            with patch.object(runner, "platform_ci"):
-                runner.platform_ci_vm(result)
-
-            runner.verify_platform_ci_result(result)
-
-    def test_freebsd_platform_defaults_are_outside_the_synced_workspace(self) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("cargo", "build"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "platform.log",
-                runner=cast(CommandRunner, mocked_runner),
-                platform=NativePlatform.FREEBSD,
-            )
-            target = Path(runner.platform_environment["CARGO_TARGET_DIR"])
-            app = target / "debug" / "pkthere"
-            reality = Path(temporary) / "socket-reality"
-            reality.write_bytes(b"test reality executable")
-            with (
-                patch.object(runner, "_configure_freebsd_privilege_drop"),
-                patch.object(runner, "_run") as run,
-                patch.object(
-                    runner,
-                    "_discover_workspace_tests",
-                    return_value=frozenset({"owned_test"}),
-                ),
-                patch.object(
-                    runner,
-                    "_resolve_socket_reality_executable",
-                    return_value=reality,
-                ),
-                patch.object(runner, "unprivileged_reality"),
-                patch.object(runner, "native"),
-                patch.object(runner, "authority_audit"),
-                patch.object(
-                    runner, "_prepare_privileged_copy", side_effect=copy_artifact
-                ),
-                patch.object(runner, "_destroy_privileged_copy"),
-                patch.object(runner, "raw_reality"),
-            ):
-                run.side_effect = [
-                    CommandResult(
-                        argv=("cargo", "build"),
-                        returncode=0,
-                        stdout="",
-                        stderr="",
-                        duration_seconds=0.1,
-                    )
-                ]
-                app.parent.mkdir(parents=True, exist_ok=True)
-                app.write_bytes(b"test executable")
-                runner.platform_ci()
-
-        self.assertFalse(target.is_relative_to(ROOT))
-
-    def test_freebsd_privilege_drop_identity_is_typed_and_non_root(self) -> None:
-        mocked_runner = Mock(spec=CommandRunner)
-        with tempfile.TemporaryDirectory() as temporary:
-            runner = TestRunner(
-                Path(temporary) / "platform.log",
-                runner=cast(CommandRunner, mocked_runner),
-                platform=NativePlatform.FREEBSD,
-            )
-            for identity in ("", "not-a-uid", "0"):
-                with self.subTest(identity=identity):
-                    mocked_runner.run.return_value = CommandResult(
-                        argv=("id", "-u", "pkthere-ci"),
-                        returncode=0,
-                        stdout=f"{identity}\n",
-                        stderr="",
-                        duration_seconds=0.1,
-                    )
-                    with self.assertRaises(RuntimeError):
-                        runner._configure_freebsd_privilege_drop()
-
+        for identity in ("", "not-a-uid", "0"):
             mocked_runner.run.return_value = CommandResult(
                 argv=("id", "-u", "pkthere-ci"),
                 returncode=0,
-                stdout="1001\n",
+                stdout=f"{identity}\n",
                 stderr="",
                 duration_seconds=0.1,
             )
-            runner._configure_freebsd_privilege_drop()
-
-        self.assertEqual(runner.platform_environment["SUDO_UID"], "1001")
-
-    def test_workflow_delegates_command_plans_without_reconstructing_them(self) -> None:
-        workflow = (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8")
-        for profile in (
-            "aarch64-musl",
-            "alpine-build",
-            "alpine-runtime",
-            "ci-tool-outputs",
-            "quality",
-            "bootstrap-quality-tools",
-            "msrv",
-            "platform-ci",
-            "release-stress",
-        ):
-            self.assertEqual(
-                len(
-                    re.findall(
-                        rf"-m ci\.pkthere_ci {re.escape(profile)}(?=\s|$)",
-                        workflow,
-                    )
-                ),
-                1,
-            )
-        for duplicate in (
-            "git ls-files",
-            ".github/scripts/grant_raw_capability.sh",
-            "run: cargo check --locked",
-            "run: cargo clippy --locked",
-            "run: cargo fmt",
-            "run: cargo test --locked",
-            "python3 -m docker.alpine",
-            "cargo miri setup",
-            "cargo install cross",
-            "sudo apt-get",
-        ):
-            self.assertNotIn(duplicate, workflow)
-
-    def test_literal_ci_command_definitions_are_not_duplicated(self) -> None:
-        executables = {
-            "bash",
-            "cargo",
-            "docker",
-            "npx",
-            "pipx",
-            "python",
-            "python3",
-            "rustfmt",
-            "shellcheck",
-            "taplo",
-        }
-        definitions: Counter[tuple[str, ...]] = Counter()
-        for root in PYTHON_ROOTS:
-            for path in root.rglob("*.py"):
-                if "tests" in path.parts:
-                    continue
-                syntax = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                for node in ast.walk(syntax):
-                    if (
-                        not isinstance(node, (ast.List, ast.Tuple))
-                        or len(node.elts) < 3
-                    ):
-                        continue
-                    if not all(
-                        isinstance(element, ast.Constant)
-                        and isinstance(element.value, str)
-                        for element in node.elts
-                    ):
-                        continue
-                    command = tuple(
-                        cast(ast.Constant, element).value for element in node.elts
-                    )
-                    if command[0] in executables:
-                        definitions[cast(tuple[str, ...], command)] += 1
-        duplicates = {
-            command: count for command, count in definitions.items() if count > 1
-        }
-        self.assertEqual(duplicates, {})
-
-    def test_ordinary_icmp_integration_keeps_default_parallelism(self) -> None:
-        source = (ROOT / "docker/alpine/pkthere_harness/reality.py").read_text(
-            encoding="utf-8"
+            with pytest.raises(RuntimeError):
+                runner._configure_freebsd_privilege_drop()
+        mocked_runner.run.return_value = CommandResult(
+            argv=("id", "-u", "pkthere-ci"),
+            returncode=0,
+            stdout="1001\n",
+            stderr="",
+            duration_seconds=0.1,
         )
-        self.assertNotIn('"--test-threads=1"', source)
-
-    def test_privileged_test_names_have_one_authoritative_manifest(self) -> None:
-        manifest = ROOT / "ci/pkthere_ci/test_manifest.py"
-        names = (
-            "icmp_sync_multihop_bridge_preserves_payload_through_pure_icmp_node",
-            "raw_icmp_locked_flow_rejects_wrong_source_id",
-            "test_raw_icmp_independent_ids",
-            "raw_icmp_wildcard_upstream_locks_on_localhost",
-            "raw_icmp_forwarder_packet_dump_matches_policy",
-        )
-        governed = (
-            ROOT / ".github/scripts",
-            ROOT / "ci/pkthere_ci",
-        )
-        violations: list[str] = []
-        for name in names:
-            owners: list[str] = []
-            for root in governed:
-                for path in root.rglob("*.py"):
-                    if name in path.read_text(encoding="utf-8"):
-                        owners.append(path.relative_to(ROOT).as_posix())
-            if owners != [manifest.relative_to(ROOT).as_posix()]:
-                violations.append(f"{name}: {owners}")
-        self.assertEqual(violations, [])
-
-
-def _dotted_name(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _dotted_name(node.value)
-        if parent is not None:
-            return f"{parent}.{node.attr}"
-    return None
-
-
-if __name__ == "__main__":
-    unittest.main()
+        runner._configure_freebsd_privilege_drop()
+    assert runner.platform_environment["SUDO_UID"] == "1001"

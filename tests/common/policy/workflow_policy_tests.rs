@@ -1,6 +1,6 @@
 use serde_yaml_ng::Value;
 
-use super::workflow_policy::{
+use crate::common::policy::workflow_policy::{
     active_command_count, canonical_workflow_paths, unauthorized_process_count,
 };
 
@@ -16,6 +16,14 @@ fn alternate_hidden_and_reusable_workflows_fail_the_canonical_owner_invariant() 
             Err("WORKFLOW-CANONICAL-OWNER-001")
         );
     }
+}
+
+#[test]
+fn renamed_workflow_identity_is_derived_instead_of_handwritten() {
+    assert_eq!(
+        canonical_workflow_paths(&[".github/workflows/renamed_release_v81.yaml"]),
+        Ok(())
+    );
 }
 
 #[test]
@@ -51,7 +59,7 @@ jobs:
           run: cargo test --workspace
       - uses: example/action@v1
         with:
-          run: python3.13 -m ci.pkthere_ci platform-ci-vm
+          run: python3.14 -m ci.pkthere_ci platform-ci-vm
       - uses: example/action@v1
         with:
           prepare: pkg install -y rust

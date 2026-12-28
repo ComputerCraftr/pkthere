@@ -1,3 +1,89 @@
+use crate::authority::AuthorityId::ResetBudget as ResetBudgetAuthority;
+use crate::authority::AuthorityInstance;
+use crate::authority::AuthorityOnceLock;
+use crate::authority::ControlPlaneCellV1;
+use crate::authority::tags::ResetBudget;
+use crate::flow_state::MAX_SESSION_POOL_TARGET_FROM_RETIREMENT_HEADROOM_V1;
+use crate::flow_state::PendingClientControl;
+use crate::flow_state::recovery_core::RecoveryPayloadCustodyV1;
+use crate::flow_state::recovery_core::RecoverySendLeaseV1;
+use crate::flow_state::runtime::RecoveryPacketClaimV1;
+use crate::flow_state::session_lifecycles::ReceiveCandidateAckPermitV1;
+use crate::flow_state::session_lifecycles::{
+    ControlSendV1, ReceiveCandidateAckCoreV1, ReceiveCandidateAckTransactionV1,
+};
+use crate::flow_state::{
+    ChallengeControl, ClientFlowKey, MAX_DRAINING_SESSIONS, MAX_RECEIVE_SESSION_CANDIDATES,
+    NonZeroU64, ORDINAL_RETIREMENT_WINDOW_BITS, PendingIcmpClientLock, PoolGeneration,
+    RejectedFrameEvidence, ReplyIdHandshakeInvariantError, ResetRequired, SessionId, SessionKey,
+    VecDeque,
+};
+use crate::net::framing_shim::IcmpTunnelControl::{ChallengeNegotiate, Negotiate};
+use crate::net::framing_shim::{IcmpTunnelControl, ReplyIdNegotiation};
+use crate::net::icmp_sequence::DataSequenceEvidenceState;
+use crate::net::icmp_sequence::DataSequenceEvidenceState::Sent;
+use crate::net::icmp_sequence::InstalledReserveSequenceWindowV1;
+use crate::net::icmp_sequence::WorkerIcmpSequenceCapabilityV1;
+use crate::runtime_support::fatal_invariant_or_shutdown;
+use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use crate::worker_support::SessionControlSendEvidenceV1;
+use std::time::{Duration, Instant};
+
+static GLOBAL_RESET_RESPONSE_BUDGET: AuthorityOnceLock<
+    ResetBudget,
+    ControlPlaneCellV1<ResetBudget, ResetResponseBudget>,
+> = AuthorityOnceLock::new();
+
+impl PendingClientControl {
+    pub(crate) const fn from_control(control: IcmpTunnelControl) -> Option<Self> {
+        match control {
+            Negotiate(negotiation) => Some(Self::Negotiate {
+                reply_id: negotiation.reply_id(),
+            }),
+            ChallengeNegotiate(challenge) => Some(Self::ChallengeNegotiate {
+                reply_id: challenge.reply_id(),
+                receiver_generation: challenge.receiver_generation(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl PendingIcmpClientLock {
+    #[inline]
+    pub(crate) const fn session_id(self) -> Option<SessionId> {
+        match self.session_key {
+            Some(key) => Some(key.session_id()),
+            None => None,
+        }
+    }
+
+    pub(crate) fn full_observed_control(self) -> Option<IcmpTunnelControl> {
+        let session_key = self.session_key?;
+        match self.observed_control? {
+            PendingClientControl::Negotiate { reply_id } => {
+                ReplyIdNegotiation::negotiate_with_key_and_challenge(
+                    reply_id,
+                    session_key,
+                    self.reset_challenge,
+                )
+                .map(Negotiate)
+            }
+            PendingClientControl::ChallengeNegotiate {
+                reply_id,
+                receiver_generation,
+            } => ChallengeControl::new(
+                reply_id,
+                NonZeroU64::new(self.reset_challenge)?,
+                receiver_generation,
+                self.reset_evidence?,
+                session_key,
+            )
+            .map(ChallengeNegotiate),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionPoolSnapshot {
     pub(crate) pool: SessionPoolStateSnapshot,
@@ -8,7 +94,7 @@ pub(crate) struct SessionPoolSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReadySessionIdSnapshot {
-    entries: [Option<SessionId>; crate::cli::MAX_ICMP_SESSION_POOL_SIZE],
+    entries: [Option<SessionId>; MAX_SESSION_POOL_TARGET_FROM_RETIREMENT_HEADROOM_V1],
     len: usize,
 }
 
@@ -17,7 +103,7 @@ impl ReadySessionIdSnapshot {
         let mut snapshot = Self::default();
         for session in sessions {
             let Some(entry) = snapshot.entries.get_mut(snapshot.len) else {
-                crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+                fatal_invariant_or_shutdown(format_args!(
                     "ready-session diagnostics exceeded the configured pool bound"
                 ));
             };
@@ -27,19 +113,20 @@ impl ReadySessionIdSnapshot {
         snapshot
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = SessionId> + '_ {
-        self.entries[..self.len].iter().filter_map(|entry| *entry)
+    /// Ready generations have never entered the allocator: their compact
+    /// negotiated identities carry a full, unused wire sequence namespace.
+    /// Physical completion windows belong only to active/draining generations.
+    pub(crate) fn usable_sequence_capacity(&self) -> Option<u64> {
+        u64::try_from(self.len).ok()?.checked_mul(u64::from(
+            pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get(),
+        ))
     }
 }
 
 impl Default for ReadySessionIdSnapshot {
     fn default() -> Self {
         Self {
-            entries: [None; crate::cli::MAX_ICMP_SESSION_POOL_SIZE],
+            entries: [None; MAX_SESSION_POOL_TARGET_FROM_RETIREMENT_HEADROOM_V1],
             len: 0,
         }
     }
@@ -47,18 +134,38 @@ impl Default for ReadySessionIdSnapshot {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionPoolStateSnapshot {
+    pub(crate) transmit_activation_generation: u64,
     pub(crate) pool_epoch: u64,
     pub(crate) pool_epoch_exhausted: bool,
     pub(crate) active: usize,
     pub(crate) client_transmit_session_id: Option<SessionId>,
     pub(crate) client_receive_session_id: Option<SessionId>,
     pub(crate) upstream_transmit_session_id: Option<SessionId>,
+    pub(crate) upstream_transmit_session_key: Option<SessionKey>,
     pub(crate) upstream_receive_session_id: Option<SessionId>,
+    /// Compact transmit generations ready for handoff. This excludes receive
+    /// candidates so synchronized activation cannot mistake inbound protocol
+    /// state for transmit runway. The active upstream transmit generation is
+    /// deliberately excluded: it may be one sequence away from exhaustion
+    /// when a ready-publication outage begins and therefore contributes no
+    /// certified reserve capacity.
+    pub(crate) transmit_ready: usize,
+    /// Exact-generation startup runway was published; normal handoffs may
+    /// consume it while bounded replenishment runs concurrently.
+    pub(crate) synchronized_runway_open: bool,
     pub(crate) ready: usize,
     pub(crate) negotiating: usize,
     pub(crate) draining: usize,
     pub(crate) target: usize,
     pub(crate) ready_session_ids: ReadySessionIdSnapshot,
+}
+
+impl SessionPoolStateSnapshot {
+    pub(crate) const fn synchronized_transmit_runway_ready(&self) -> bool {
+        self.target != 0
+            && (self.transmit_ready >= self.target
+                || (self.synchronized_runway_open && self.upstream_transmit_session_id.is_some()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,9 +176,15 @@ pub(crate) struct SessionPoolMetricsSnapshot {
     pub(crate) candidate_negotiations_completed: u64,
     pub(crate) normal_handoffs: u64,
     pub(crate) pool_empty_stalls: u64,
+    pub(crate) unready_handoffs: u64,
     pub(crate) stale_session_evictions: u64,
     pub(crate) sparse_retirement_exhaustions: u64,
     pub(crate) generation_rollovers: u64,
+    pub(crate) ready_publications: u64,
+    pub(crate) sequence_spaces_consumed: u64,
+    pub(crate) longest_ready_publication_gap_ns: u128,
+    pub(crate) longest_ready_obligation_gap_ns: u128,
+    pub(crate) measurement_elapsed_ns: u128,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,27 +198,34 @@ pub(crate) struct ResetRecoveryMetricsSnapshot {
     pub(crate) reset_responses_ignored: u64,
 }
 
-pub(super) struct ReserveReplyIdHandshake {
+#[must_use = "reserve handshake ownership must publish, retry, or retire"]
+pub(super) struct ReserveReplyIdHandshakeV1 {
     pub(super) expected_ack_destination_id: u16,
     pub(super) session_key: SessionKey,
     pub(super) challenge: Option<ChallengeControl>,
     pub(super) started_at: Instant,
-    pub(super) control: ControlSendCore,
+    pub(super) control: ControlSendV1,
+    sequence_window: ReserveSequenceWindowStateV1,
 }
 
-pub(super) struct GenerationAdvanceHandshake {
+enum ReserveSequenceWindowStateV1 {
+    Pending,
+    Installed,
+}
+
+pub(super) struct GenerationAdvanceHandshakeV1 {
     pub(super) current: SessionKey,
     pub(super) proposed_key: SessionKey,
     pub(super) expected_ack_destination_id: u16,
-    pub(super) control: ControlSendCore,
+    pub(super) control: ControlSendV1,
 }
 
-impl GenerationAdvanceHandshake {
+impl GenerationAdvanceHandshakeV1 {
     pub(super) fn new(
         current: SessionKey,
         proposed_key: SessionKey,
         expected_ack_destination_id: u16,
-        control: ControlSendCore,
+        control: ControlSendV1,
     ) -> Self {
         Self {
             current,
@@ -123,13 +243,13 @@ pub(super) struct GenerationAuthorization {
     pub(super) expires_at: Instant,
 }
 
-impl ReserveReplyIdHandshake {
+impl ReserveReplyIdHandshakeV1 {
     pub(super) fn new(
         expected_ack_destination_id: u16,
         session_key: SessionKey,
         challenge: Option<ChallengeControl>,
         now: Instant,
-        control: ControlSendCore,
+        control: ControlSendV1,
     ) -> Self {
         Self {
             expected_ack_destination_id,
@@ -137,11 +257,31 @@ impl ReserveReplyIdHandshake {
             challenge,
             started_at: now,
             control,
+            sequence_window: ReserveSequenceWindowStateV1::Pending,
         }
+    }
+
+    pub(super) fn install_sequence_window(
+        &mut self,
+        evidence: InstalledReserveSequenceWindowV1,
+    ) -> Result<(), super::ReplyIdHandshakeInvariantError> {
+        if evidence.session_id() != self.session_key.session_id() {
+            return Err(super::ReplyIdHandshakeInvariantError);
+        }
+        self.sequence_window = ReserveSequenceWindowStateV1::Installed;
+        Ok(())
+    }
+
+    pub(super) const fn sequence_window_is_installed(&self) -> bool {
+        matches!(
+            self.sequence_window,
+            ReserveSequenceWindowStateV1::Installed
+        )
     }
 }
 
-#[derive(Clone, Copy)]
+#[doc = "pkthere-semantic-classification|consuming-transaction"]
+#[must_use = "a ready session must be installed, retained, or consumed by an exact handoff permit"]
 pub(super) struct ReadySession {
     pub(super) session_key: SessionKey,
 }
@@ -149,25 +289,25 @@ pub(super) struct ReadySession {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReceiveCandidate {
     pub(super) session_key: SessionKey,
-    pub(super) transaction_key: super::ControlTransactionKey,
-    ack: ReceiveCandidateAckCore,
+    pub(super) transaction_key: super::ControlTransactionKeyV1,
+    ack: ReceiveCandidateAckCoreV1,
 }
 
 impl ReceiveCandidate {
     pub(super) fn negotiating(
         session_key: SessionKey,
-        transaction_key: super::ControlTransactionKey,
+        transaction_key: super::ControlTransactionKeyV1,
         absolute_deadline: Instant,
     ) -> Self {
         Self {
             session_key,
             transaction_key,
-            ack: ReceiveCandidateAckCore::new(absolute_deadline),
+            ack: ReceiveCandidateAckCoreV1::new(absolute_deadline),
         }
     }
 
-    pub(super) fn is_expired_negotiating(self, now: Instant) -> bool {
-        self.ack.is_expired(now)
+    pub(super) fn expire_if_due(&mut self, now: Instant, exact_observation_blocks: bool) -> bool {
+        self.ack.expire_if_due(now, exact_observation_blocks)
     }
 
     pub(super) fn is_live_at(self, observed_at: Instant) -> bool {
@@ -186,24 +326,25 @@ impl ReceiveCandidate {
         &mut self,
         observed_at: Instant,
         next_installation_order: &mut u64,
-    ) -> Result<
-        Option<super::session_lifecycles::ReceiveCandidateAckPermit>,
-        super::PendingIcmpClientLockMismatch,
-    > {
-        ReceiveCandidateAckTransaction::new(&mut self.ack, next_installation_order)
+    ) -> Result<Option<ReceiveCandidateAckPermitV1>, super::PendingIcmpClientLockMismatch> {
+        ReceiveCandidateAckTransactionV1::new(&mut self.ack, next_installation_order)
             .begin_send(observed_at)
     }
 
     pub(super) fn complete_ack_send(
         &mut self,
-        permit: super::session_lifecycles::ReceiveCandidateAckPermit,
-        sent: bool,
+        permit: ReceiveCandidateAckPermitV1,
+        completion: SessionControlSendEvidenceV1,
     ) -> Result<(), super::PendingIcmpClientLockMismatch> {
-        self.ack.complete_send(permit, sent)
+        self.ack.complete_bound_send(permit, completion)
     }
 
     pub(super) fn ready_installation_order(self) -> Option<u64> {
         self.ack.ready_installation_order()
+    }
+
+    pub(super) fn promotable_installation_order(self) -> Option<u64> {
+        self.ack.promotable_installation_order()
     }
 
     pub(super) const fn absolute_deadline(self) -> Instant {
@@ -212,33 +353,39 @@ impl ReceiveCandidate {
 }
 
 #[derive(Debug)]
-pub(super) struct RecoveryPayload {
+pub(super) struct RecoveryPayloadV1 {
     pub(super) session: SessionId,
     pub(super) sequence: u16,
-    pub(super) deadline: Instant,
-    pub(super) send: super::recovery_core::RecoverySendCore<BufferedPayload>,
+    pub(super) send: Option<RecoveryPayloadCustodyV1<RecoveryPacketClaimV1>>,
 }
 
-pub(super) struct SameGenerationFallback {
-    pub(super) original_reset: ResetRequired,
-    pub(super) rejected_sessions: Vec<SessionId>,
-    pub(super) attempts_remaining: usize,
-    pub(super) expires_at: Instant,
+impl RecoveryPayloadV1 {
+    pub(super) fn absolute_deadline(&self) -> Option<Instant> {
+        self.send.as_ref().map(|send| send.absolute_deadline())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) struct RecoveryPayloadSendKeyV1 {
+    pub(super) session: SessionId,
+    pub(super) attempt: u32,
+    pub(super) flow_owner: super::FlowOwnershipIdV1,
+}
+
+impl RecoveryPayloadSendKeyV1 {
+    pub(crate) const fn session(self) -> SessionId {
+        self.session
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RecoveryPayloadSendToken {
-    pub(super) session: SessionId,
-    pub(super) attempt: u32,
+#[must_use]
+pub(super) struct RecoveryPayloadSendTokenV1 {
+    pub(super) key: RecoveryPayloadSendKeyV1,
 }
 
-pub(crate) type RecoveryPayloadSendLease = super::recovery_core::RecoverySendLease<BufferedPayload>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RecoveryPayloadSendCompletion {
-    pub(crate) pending_reset: Option<ResetRequired>,
-    pub(crate) timeout_requested: bool,
-}
+pub(crate) type RecoveryPayloadSendLeaseV1 = RecoverySendLeaseV1<RecoveryPacketClaimV1>;
 
 #[derive(Clone)]
 pub(super) struct ResetResponseBudget {
@@ -255,6 +402,29 @@ pub(super) struct StatelessResetResponseBudget {
     pub(super) peer_flow: ClientFlowKey,
     pub(super) budget: ResetResponseBudget,
     pub(super) last_used: Instant,
+}
+
+pub(crate) fn initialize_global_reset_response_budget() -> Result<(), &'static str> {
+    if GLOBAL_RESET_RESPONSE_BUDGET.get().is_some() {
+        return Ok(());
+    }
+    let budget = ControlPlaneCellV1::new(
+        ResetResponseBudget::global(),
+        AuthorityInstance {
+            id: ResetBudgetAuthority,
+            flow: 0,
+            direction: 0,
+            kind: 3,
+            session: 0,
+        },
+    );
+    if let Err(rejected) = GLOBAL_RESET_RESPONSE_BUDGET.set(budget) {
+        rejected.discard_uninstalled();
+    }
+    GLOBAL_RESET_RESPONSE_BUDGET
+        .get()
+        .map(|_| ())
+        .ok_or("global reset response budget bootstrap was not published")
 }
 
 impl ResetResponseBudget {
@@ -331,24 +501,11 @@ impl ResetResponseBudget {
     }
 }
 
-pub(super) fn global_reset_response_budget() -> &'static crate::authority::AuthorityMutex<
-    crate::authority::tags::ResetBudget,
-    ResetResponseBudget,
-> {
-    static BUDGET: crate::authority::AuthorityOnceLock<
-        crate::authority::tags::ResetBudget,
-        crate::authority::AuthorityMutex<crate::authority::tags::ResetBudget, ResetResponseBudget>,
-    > = crate::authority::AuthorityOnceLock::new();
-    BUDGET.get_or_init(|| {
-        crate::authority::AuthorityMutex::new(
-            ResetResponseBudget::global(),
-            crate::authority::AuthorityInstance {
-                id: crate::authority::AuthorityId::ResetBudget,
-                flow: 0,
-                direction: 0,
-                kind: 3,
-                session: 0,
-            },
+pub(super) fn global_reset_response_budget()
+-> &'static ControlPlaneCellV1<ResetBudget, ResetResponseBudget> {
+    GLOBAL_RESET_RESPONSE_BUDGET.get().unwrap_or_else(|| {
+        fatal_invariant_or_shutdown_static(
+            "global reset response budget was not initialized before serving",
         )
     })
 }
@@ -446,14 +603,16 @@ pub(crate) struct SessionAdmissionSnapshot {
     pub(super) draining: [Option<SessionId>; MAX_DRAINING_SESSIONS],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FlowAdmissionSnapshot {
     pub(crate) locked: bool,
     pub(crate) client_flow: Option<ClientFlowKey>,
     pub(crate) flow_claim_generation: Option<NonZeroU64>,
+    pub(crate) flow_transition_generation: u64,
     pub(crate) pending_icmp_client_lock: Option<PendingIcmpClientLock>,
     pub(crate) pending_icmp_client_deadline: Option<Instant>,
     pub(crate) client_active_session_key: Option<SessionKey>,
+    pub(crate) upstream_active_session_key: Option<SessionKey>,
     pub(crate) client_transmit_session_id: Option<SessionId>,
     pub(crate) client_receive_session_id: Option<SessionId>,
     pub(crate) upstream_receive_session_id: Option<SessionId>,
@@ -462,33 +621,10 @@ pub(crate) struct FlowAdmissionSnapshot {
     pub(crate) upstream_handshake_deadline: Option<Instant>,
     pub(crate) client_sessions: SessionAdmissionSnapshot,
     pub(crate) upstream_sessions: SessionAdmissionSnapshot,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PublishedFlowSnapshot {
-    pub(crate) epoch: u64,
-    pub(crate) admission: FlowAdmissionSnapshot,
-}
-
-pub(crate) struct FlowSnapshotCache {
-    pub(super) published: Option<PublishedFlowSnapshot>,
-    #[cfg(test)]
-    pub(super) refreshes: usize,
-}
-
-impl FlowSnapshotCache {
-    pub(crate) const fn new() -> Self {
-        Self {
-            published: None,
-            #[cfg(test)]
-            refreshes: 0,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn reload_count(&self) -> usize {
-        self.refreshes
-    }
+    /// Control-plane-owned diagnostic projection published with the same packed
+    /// generation/slot identity as packet admission. Stats and diagnostics may
+    /// observe this value, but never claim the directional session owners.
+    pub(crate) session_pool: SessionPoolSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,12 +638,15 @@ pub(crate) enum PacketSessionAdmission {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PacketFlowSnapshot {
+    publication_epoch: u64,
     pub(crate) locked: bool,
     pub(crate) client_flow: Option<ClientFlowKey>,
     pub(crate) flow_claim_generation: Option<NonZeroU64>,
+    pub(crate) flow_transition_generation: u64,
     pub(crate) pending_icmp_client_lock: Option<PendingIcmpClientLock>,
     pub(crate) pending_icmp_client_deadline: Option<Instant>,
     pub(crate) client_active_session_key: Option<SessionKey>,
+    pub(crate) upstream_active_session_key: Option<SessionKey>,
     pub(crate) client_transmit_session_id: Option<SessionId>,
     pub(crate) client_receive_session_id: Option<SessionId>,
     pub(crate) upstream_receive_session_id: Option<SessionId>,
@@ -516,17 +655,69 @@ pub(crate) struct PacketFlowSnapshot {
     pub(crate) upstream_handshake_deadline: Option<Instant>,
     pub(crate) client_packet_session: PacketSessionAdmission,
     pub(crate) upstream_packet_session: PacketSessionAdmission,
+    packet_session_id: Option<SessionId>,
+}
+
+/// Receive-admission evidence for one exact promotable session.
+///
+/// The token is derived only from an immutable packet snapshot that classified
+/// that same session as a candidate. Callers cannot construct it from a raw
+/// session identifier or select a different promotion target later.
+#[must_use]
+pub(crate) struct RxPromotableCandidateV1 {
+    session_id: SessionId,
+    publication_epoch: u64,
+}
+
+impl RxPromotableCandidateV1 {
+    pub(super) const fn parts(self) -> (SessionId, u64) {
+        (self.session_id, self.publication_epoch)
+    }
+}
+
+impl PacketFlowSnapshot {
+    /// A fresh publication may add a ready reserve without changing any
+    /// authority used by this prepared send. Preserve every active identity
+    /// and admission field; only the publication container's epoch is ignored.
+    /// The caller must still acquire and validate a fresh topology read.
+    pub(crate) fn same_prepared_send_identity(&self, prepared: &Self) -> bool {
+        Self {
+            publication_epoch: prepared.publication_epoch,
+            ..*self
+        } == *prepared
+    }
+
+    pub(crate) fn into_rx_promotable_candidate(self) -> Option<RxPromotableCandidateV1> {
+        (self.client_packet_session == PacketSessionAdmission::Candidate)
+            .then_some(self.packet_session_id)
+            .flatten()
+            .map(|session_id| RxPromotableCandidateV1 {
+                session_id,
+                publication_epoch: self.publication_epoch,
+            })
+    }
 }
 
 impl FlowAdmissionSnapshot {
     pub(crate) fn for_packet(&self, session_id: Option<SessionId>) -> PacketFlowSnapshot {
+        self.for_packet_at(0, session_id)
+    }
+
+    pub(super) fn for_packet_at(
+        &self,
+        publication_epoch: u64,
+        session_id: Option<SessionId>,
+    ) -> PacketFlowSnapshot {
         PacketFlowSnapshot {
+            publication_epoch,
             locked: self.locked,
             client_flow: self.client_flow,
             flow_claim_generation: self.flow_claim_generation,
+            flow_transition_generation: self.flow_transition_generation,
             pending_icmp_client_lock: self.pending_icmp_client_lock,
             pending_icmp_client_deadline: self.pending_icmp_client_deadline,
             client_active_session_key: self.client_active_session_key,
+            upstream_active_session_key: self.upstream_active_session_key,
             client_transmit_session_id: self.client_transmit_session_id,
             client_receive_session_id: self.client_receive_session_id,
             upstream_receive_session_id: self.upstream_receive_session_id,
@@ -535,6 +726,7 @@ impl FlowAdmissionSnapshot {
             upstream_handshake_deadline: self.upstream_handshake_deadline,
             client_packet_session: self.client_sessions.classify(session_id),
             upstream_packet_session: self.upstream_sessions.classify(session_id),
+            packet_session_id: session_id,
         }
     }
 }
@@ -581,18 +773,10 @@ impl SessionAdmissionSnapshot {
     }
 }
 
-pub(super) fn active_session_count(sessions: &FlowSessionState) -> usize {
+pub(super) fn active_session_count(session_ids: [Option<SessionId>; 4]) -> usize {
     let mut active = [None; 4];
     let mut count = 0;
-    for session_id in [
-        sessions.authority.client_leg.transmit,
-        sessions.authority.client_leg.receive,
-        sessions.authority.upstream_leg.transmit,
-        sessions.authority.upstream_leg.receive,
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for session_id in session_ids.into_iter().flatten() {
         if !active[..count].contains(&Some(session_id)) {
             active[count] = Some(session_id);
             count += 1;
@@ -611,7 +795,7 @@ pub(super) fn session_admission_snapshot(
     for (slot, candidate) in snapshot.candidates.iter_mut().zip(
         candidates
             .iter()
-            .filter(|candidate| candidate.ready_installation_order().is_some()),
+            .filter(|candidate| candidate.promotable_installation_order().is_some()),
     ) {
         *slot = Some(candidate.session_key.session_id());
     }
@@ -657,21 +841,25 @@ pub(super) fn push_draining_session(
 }
 
 pub(super) fn fresh_nonzero_challenge() -> std::io::Result<NonZeroU64> {
-    fresh_nonzero_challenge_with(|bytes| getrandom::fill(bytes).map_err(|error| error.to_string()))
+    let mut bytes = [0_u8; size_of::<u64>()];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| std::io::Error::other(format!("reset challenge RNG failed: {error}")))?;
+    NonZeroU64::new(u64::from_ne_bytes(bytes))
+        .ok_or_else(|| std::io::Error::other("reset challenge RNG produced zero"))
 }
 
-pub(super) fn fresh_nonzero_challenge_with(
-    mut fill: impl FnMut(&mut [u8]) -> Result<(), String>,
+#[cfg(test)]
+pub(super) fn fresh_nonzero_challenge_from_test_result(
+    result: Result<[u8; size_of::<u64>()], String>,
 ) -> std::io::Result<NonZeroU64> {
-    let mut bytes = [0_u8; size_of::<u64>()];
-    fill(&mut bytes)
+    let bytes = result
         .map_err(|error| std::io::Error::other(format!("reset challenge RNG failed: {error}")))?;
     NonZeroU64::new(u64::from_ne_bytes(bytes))
         .ok_or_else(|| std::io::Error::other("reset challenge RNG produced zero"))
 }
 
 pub(super) fn inspect_existing_reset_challenge(
-    sessions: &mut FlowSessionState,
+    sessions: &mut super::SessionPoolRxLifecycleV1,
     peer_flow: ClientFlowKey,
     context: RejectedFrameEvidence,
     now: Instant,
@@ -697,7 +885,7 @@ pub(super) fn inspect_existing_reset_challenge(
 }
 
 pub(super) fn inspect_stateless_reset_challenge(
-    sessions: &mut FlowSessionState,
+    sessions: &mut super::SessionPoolRxLifecycleV1,
     peer_flow: ClientFlowKey,
     context: RejectedFrameEvidence,
     now: Instant,
@@ -738,43 +926,56 @@ pub(super) fn inspect_stateless_reset_challenge(
 }
 
 pub(super) fn upstream_reset_matches(
-    sessions: &FlowSessionState,
-    upstream_sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
+    sessions: &super::SessionPoolTxLifecycleV1,
+    reset: ResetRequired,
+    evidence: DataSequenceEvidenceState,
+    now: Instant,
+    expected_ack_destination_id: u16,
+) -> bool {
+    upstream_reset_identity_matches(sessions, reset, now, expected_ack_destination_id)
+        && evidence == Sent
+}
+
+pub(super) fn upstream_reset_identity_matches(
+    sessions: &super::SessionPoolTxLifecycleV1,
     reset: ResetRequired,
     now: Instant,
     expected_ack_destination_id: u16,
 ) -> bool {
-    let Some(recovery) = sessions
-        .upstream_recovery
-        .upstream_recovery_payload
-        .as_ref()
-    else {
+    let Some(recovery) = sessions.recovery.upstream_recovery_payload.as_ref() else {
         return false;
     };
-    now < recovery.deadline
+    recovery
+        .absolute_deadline()
+        .is_some_and(|deadline| now < deadline)
         && recovery.session == reset.rejected_session()
         && recovery.sequence == reset.rejected_sequence()
-        && upstream_data_evidence(sessions, upstream_sequences, reset)
-            == crate::net::icmp_sequence::DataSequenceEvidenceState::Sent
-        && sessions.authority.upstream_leg.transmit == Some(recovery.session)
-        && sessions.upstream_pool.upstream_active_key.is_some()
+        && sessions.active.transmit == Some(recovery.session)
+        && sessions.pool.upstream_active_key.is_some()
+        && expected_ack_destination_id != 0
+}
+
+pub(super) fn upstream_inflight_reset_session_matches(
+    sessions: &super::SessionPoolTxLifecycleV1,
+    reset: ResetRequired,
+    expected_ack_destination_id: u16,
+) -> bool {
+    sessions.active.transmit == Some(reset.rejected_session())
+        && sessions
+            .pool
+            .upstream_active_key
+            .is_some_and(|key| key.session_id() == reset.rejected_session())
+        && sessions
+            .recovery
+            .upstream_recovery_payload
+            .as_ref()
+            .is_some_and(|recovery| recovery.session == reset.rejected_session())
         && expected_ack_destination_id != 0
 }
 
 pub(super) fn upstream_data_evidence(
-    _sessions: &FlowSessionState,
-    upstream_sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
+    upstream_sequences: &WorkerIcmpSequenceCapabilityV1,
     reset: ResetRequired,
-) -> crate::net::icmp_sequence::DataSequenceEvidenceState {
+) -> DataSequenceEvidenceState {
     upstream_sequences.outbound_data_evidence(reset.rejected_session(), reset.rejected_sequence())
 }
-use super::session_lifecycles::{
-    ControlSendCore, ReceiveCandidateAckCore, ReceiveCandidateAckTransaction,
-};
-use super::{
-    BufferedPayload, ChallengeControl, ClientFlowKey, FlowSessionState, MAX_DRAINING_SESSIONS,
-    MAX_RECEIVE_SESSION_CANDIDATES, NonZeroU64, ORDINAL_RETIREMENT_WINDOW_BITS,
-    PendingIcmpClientLock, PoolGeneration, RejectedFrameEvidence, ReplyIdHandshakeInvariantError,
-    ResetRequired, SessionId, SessionKey, VecDeque,
-};
-use std::time::{Duration, Instant};

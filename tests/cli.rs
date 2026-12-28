@@ -1,13 +1,18 @@
+use pkthere_runtime_profile::IcmpSyncReserveRequestV1;
 use pkthere_test_support::cli::{
     RunningObservation, assert_cli_rejects, assert_cli_runs, render_app_bin_path,
     run_cli_args_expect_running_with_stdout, run_cli_args_wait_for_stdout,
     run_cli_args_with_stdout,
 };
 use pkthere_test_support::network::{
-    NODE1_IPV4_STR, default_test_icmp_upstream_arg, default_test_upstream_arg, localhost_addr,
-    render_icmp_arg,
+    NODE1_IPV4_STR, bind_udp_client, default_test_icmp_upstream_arg, default_test_upstream_arg,
+    localhost_addr, render_icmp_arg,
 };
-use pkthere_test_support::timing::{CLI_COMPLETION_WAIT, CLI_OBSERVATION_WAIT};
+use pkthere_test_support::release_contract::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
+use pkthere_test_support::timing::{
+    CLI_COMPLETION_WAIT, CLI_OBSERVATION_WAIT, SYNC_RESERVE_DEFAULT_HANDSHAKE_TIMEOUT,
+    SYNC_RESERVE_SHORT_HANDSHAKE_TIMEOUT,
+};
 use socket2::Domain;
 
 fn expect_startup_output(args: &[&str], expected_line_fragment: &str) -> (String, String) {
@@ -117,7 +122,14 @@ fn rejects_invalid_reresolve_mode() {
 #[test]
 fn accepts_all_reresolve_modes_with_nonzero_interval() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
-    let there = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 9));
+    let upstream_reservation =
+        bind_udp_client(Domain::IPV4).expect("bind realized UDP upstream capability");
+    let there = default_test_upstream_arg(
+        "UDP",
+        upstream_reservation
+            .local_addr()
+            .expect("read realized UDP upstream address"),
+    );
 
     for mode in ["none", "upstream", "listen", "both"] {
         assert_cli_runs(
@@ -226,7 +238,7 @@ fn rejects_invalid_debug_value() {
             "exactly one",
             "drops",
             "handshake",
-            "handles",
+            "sockets",
             "packets",
             "packet-dump",
         ],
@@ -244,9 +256,9 @@ fn rejects_comma_separated_debug_log_values() {
             "--there",
             &there,
             "--debug-log",
-            "drops,handles",
+            "drops,sockets",
         ],
-        &["--debug-log", "exactly one", "drops,handles"],
+        &["--debug-log", "exactly one", "drops,sockets"],
     );
 }
 
@@ -331,7 +343,7 @@ fn runs_with_explicit_debug_flags() {
             "--debug-log",
             "drops",
             "--debug-log",
-            "handles",
+            "sockets",
             "--debug-log",
             "handshake",
             "--debug-log",
@@ -368,6 +380,45 @@ fn rejects_zero_icmp_sync_pps_with_udp_upstream() {
         &["--here", &here, "--there", &there, "--icmp-sync-pps", "0"],
         &["--icmp-sync-pps requires --there ICMP"],
     );
+}
+
+#[test]
+fn accepts_retained_payload_freshness_without_an_icmp_schedule() {
+    let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
+    let there = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 9));
+    assert_cli_runs(
+        &[
+            "--here",
+            &here,
+            "--there",
+            &there,
+            "--buffered-datagram-freshness-ms",
+            "1000",
+        ],
+        CLI_OBSERVATION_WAIT,
+        &["unknown arg", "usage:", "requires enabled --icmp-sync-pps"],
+    );
+}
+
+#[test]
+fn rejects_buffered_datagram_freshness_outside_the_closed_range() {
+    let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
+    let there = default_test_icmp_upstream_arg(localhost_addr(Domain::IPV4, 0).ip());
+    for invalid in ["0", "3600001"] {
+        assert_cli_rejects(
+            &[
+                "--here",
+                &here,
+                "--there",
+                &there,
+                "--icmp-sync-pps",
+                "1",
+                "--buffered-datagram-freshness-ms",
+                invalid,
+            ],
+            &["--buffered-datagram-freshness-ms must be between 1 and 3600000"],
+        );
+    }
 }
 
 #[test]
@@ -408,14 +459,18 @@ fn rejects_invalid_worker_flow_mode() {
 
 #[test]
 fn help_mentions_worker_mode_and_dynamic_port_id_semantics() {
-    let (code, _out, err) = run_cli_args_with_stdout(&["--help"]);
+    let (code, out, err) = run_cli_args_with_stdout(&["--help"]);
     assert_eq!(code, Some(0), "expected --help to exit 0, stderr: {err}");
-    let err_lower = err.to_lowercase();
+    assert!(
+        err.is_empty(),
+        "successful help must not write stderr: {err}"
+    );
+    let help_lower = out.to_lowercase();
     for expected in [
         "--workers n              number of listener/upstream worker pairs, not flows",
         "shared-flow = one global locked flow across worker pairs",
         "single-flow = worker-pair-local locked flows and worker-pair-local icmp sync state",
-        "worker modes affect ownership/distribution only; they do not scale shared/global options upward",
+        "disjoint single-flow owners each receive the requested per-owner icmp rate",
         "single-flow with --workers 1 is valid but behaves like shared-flow for ownership",
         "--here udp:host:0                  bind an ephemeral local udp port",
         "--there udp:host:port              fixed remote udp destination port",
@@ -426,7 +481,10 @@ fn help_mentions_worker_mode_and_dynamic_port_id_semantics() {
         "--there icmp:host:d                send to remote icmp destination id d",
         "--there-source-id s                icmp upstream logical source id",
         "--there-reply-id r                 icmp upstream local reply destination id",
-        "--icmp-sync-pps n        global total best-effort icmp sync request target in packets/s",
+        "--icmp-sync-pps n        utc-phased icmp transmit schedule per sequence owner in packets/s",
+        "--icmp-session-pool-size n",
+        "ready generations per icmp transmit owner",
+        "--buffered-datagram-freshness-ms n",
         "--icmp-handshake-timeout-secs n",
         "--reresolve-mode what    which sockets to re-resolve: upstream|listen|both|none (default: upstream)",
         "--debug-reresolve-address-file path",
@@ -434,13 +492,13 @@ fn help_mentions_worker_mode_and_dynamic_port_id_semantics() {
         "--debug-upstream-unconnected leave upstream socket unconnected and always send via send_to for debugging",
         "--debug-icmp-kernel-echo-self-handshake allow icmp dgram kernel-echo self reflection",
         "--debug-fast-stats       shorten stats cadence for tests/debugging",
-        "--debug-log what         enable one debug log category what = drops|handshake|handles|packets|packet-dump (repeatable)",
+        "--debug-log what         enable one debug log category what = drops|handshake|sockets|packets|packet-dump (repeatable)",
     ] {
         assert!(
-            err_lower.contains(expected),
+            help_lower.contains(expected),
             "help output missing {:?}: {}",
             expected,
-            err
+            out
         );
     }
 }
@@ -492,10 +550,8 @@ fn startup_logs_clarify_single_flow_with_one_worker() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
-    ignore = "the target policy does not expose ICMP DGRAM echo sockets"
-)]
+#[ignore = "selected only after exact ICMP-DGRAM creation and startup reality"]
+#[doc = "pkthere-release|native-icmp-dynamic-cli-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|startup_logs_clarify_dynamic_icmp_upstream_mode|icmp_dgram_realized_echo_id"]
 fn startup_logs_clarify_dynamic_icmp_upstream_mode() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = default_test_icmp_upstream_arg(localhost_addr(Domain::IPV4, 0).ip());
@@ -515,13 +571,20 @@ fn startup_logs_clarify_dynamic_icmp_upstream_mode() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
-    ignore = "the target policy does not expose ICMP DGRAM echo sockets"
-)]
-fn startup_logs_clarify_global_icmp_sync_budget() {
+#[ignore = "selected only after exact ICMP-DGRAM creation and startup reality"]
+#[doc = "pkthere-release|native-icmp-reserve-cli-semantic|ICMP-SESSION-RESERVE-CAPACITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|startup_logs_clarify_requested_sync_rate_ready_gap_and_pool_target|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+fn startup_logs_clarify_requested_sync_rate_ready_gap_and_pool_target() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = default_test_icmp_upstream_arg(localhost_addr(Domain::IPV4, 0).ip());
+    let pps = CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
+    let plan = IcmpSyncReserveRequestV1::new(pps, SYNC_RESERVE_DEFAULT_HANDSHAKE_TIMEOUT)
+        .plan()
+        .expect("shared startup reserve contract");
+    let expected = format!(
+        "ICMP sync pace: UTC-phased schedule {pps} packet(s)/s per sequence owner, {} ms maximum ready-publication gap, {} ready generation(s) per transmit owner",
+        plan.ready_publication_gap_max.as_millis(),
+        plan.default_ready_session_target(),
+    );
     let (out, err) = expect_startup_output(
         &[
             "--here",
@@ -529,42 +592,19 @@ fn startup_logs_clarify_global_icmp_sync_budget() {
             "--there",
             &there,
             "--icmp-sync-pps",
-            "7",
+            &pps.to_string(),
             "--workers",
             "1",
             "--worker-flow-mode",
             "shared-flow",
         ],
-        "ICMP sync pace: global total best-effort target 7 packet(s)/s shared across all workers and flows",
+        &expected,
     );
     let out_lower = out.to_lowercase();
     assert!(
-        out_lower.contains(
-            "icmp sync pace: global total best-effort target 7 packet(s)/s shared across all workers and flows"
-        ),
-        "stdout missing global icmp sync pace clarification; binary={}; stdout={out}; stderr={err}",
+        out_lower.contains(&expected.to_lowercase()),
+        "stdout missing per-owner icmp sync pace clarification; binary={}; stdout={out}; stderr={err}",
         render_app_bin_path()
-    );
-}
-
-#[test]
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn rejects_multi_worker_single_flow_without_kernel_flow_affinity() {
-    let (here, there) = udp_cli_pair(Domain::IPV4, 0, 2);
-    let (code, _out, err) = run_cli_args_with_stdout(&[
-        "--here",
-        &here,
-        "--there",
-        &there,
-        "--workers",
-        "2",
-        "--worker-flow-mode",
-        "single-flow",
-    ]);
-    assert_ne!(code, Some(0), "unsupported worker mode unexpectedly ran");
-    assert!(
-        err.contains("requires kernel reuse-port flow affinity on this platform"),
-        "missing worker distribution policy diagnostic: {err}"
     );
 }
 
@@ -622,17 +662,76 @@ fn rejects_duplicate_icmp_sync_pps() {
 fn rejects_icmp_session_pool_sizes_outside_protocol_bounds() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = render_icmp_arg(localhost_addr(Domain::IPV4, 0).ip(), 2222);
-    for invalid in ["0", "33"] {
+    let invalid_target = u64::BITS.to_string();
+    let maximum_target = (u64::BITS - 1).to_string();
+    let expected_headroom =
+        format!("exceeds the {maximum_target}-session v1 ordinal-retirement headroom");
+    assert_cli_rejects(
+        &[
+            "--here",
+            &here,
+            "--there",
+            &there,
+            "--icmp-session-pool-size",
+            "0",
+        ],
+        &["--icmp-session-pool-size must be positive"],
+    );
+    assert_cli_rejects(
+        &[
+            "--here",
+            &here,
+            "--there",
+            &there,
+            "--icmp-session-pool-size",
+            &invalid_target,
+        ],
+        &[&expected_headroom],
+    );
+}
+
+#[test]
+fn sync_pool_uses_requested_per_owner_rate_and_complete_ready_gap() {
+    let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
+    let there = render_icmp_arg(localhost_addr(Domain::IPV4, 0).ip(), 2222);
+    let pps = CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
+    for timeout in [
+        SYNC_RESERVE_DEFAULT_HANDSHAKE_TIMEOUT,
+        SYNC_RESERVE_SHORT_HANDSHAKE_TIMEOUT,
+    ] {
+        let plan = IcmpSyncReserveRequestV1::new(pps, timeout)
+            .plan()
+            .expect("shared reserve contract");
+        let minimum = plan.default_ready_session_target();
         assert_cli_rejects(
             &[
                 "--here",
                 &here,
                 "--there",
                 &there,
+                "--icmp-sync-pps",
+                &pps.to_string(),
+                "--icmp-handshake-timeout-secs",
+                &timeout.as_secs().to_string(),
                 "--icmp-session-pool-size",
-                invalid,
+                &(minimum - 1).to_string(),
             ],
-            &["--icmp-session-pool-size must be between 1 and 32"],
+            &[&format!(
+                "must be at least {minimum} for the requested {pps} pps per-session-owner cadence and a {} ms ready-publication gap",
+                plan.ready_publication_gap_max.as_millis(),
+            )],
+        );
+    }
+}
+
+#[test]
+fn rejects_removed_sync_runway_and_ready_target_aliases() {
+    let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
+    let there = render_icmp_arg(localhost_addr(Domain::IPV4, 0).ip(), 2222);
+    for removed in ["--icmp-sync-loss-runway-ms", "--icmp-ready-session-target"] {
+        assert_cli_rejects(
+            &["--here", &here, "--there", &there, removed, "4"],
+            &["unknown arg"],
         );
     }
 }
@@ -655,7 +754,7 @@ fn rejects_icmp_handshake_timeout_that_can_exhaust_candidate_sequences() {
 }
 
 #[test]
-fn rejects_icmp_session_pool_option_for_udp_only_topology() {
+fn rejects_icmp_ready_target_option_for_udp_only_topology() {
     let (here, there) = udp_cli_pair(Domain::IPV4, 0, 9);
     assert_cli_rejects(
         &[

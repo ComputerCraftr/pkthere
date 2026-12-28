@@ -1,8 +1,9 @@
-use super::disconnect::verify;
 use crate::socket_reality::evidence::{
     CallResult, DatagramBindShape, DatagramDisconnectAttempt, DatagramDisconnectEvidence,
     DatagramQueueIsolationEvidence, OsErrorEvidence, ReceiveEvidence,
 };
+use crate::socket_reality::verify::DerivedFacts::DatagramDisconnect;
+use crate::socket_reality::verify::disconnect::verify;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -61,9 +62,7 @@ fn syscall_error_does_not_override_proven_disconnect_postconditions() {
         ],
     };
     let verified = verify(&evidence).expect("verify postcondition evidence");
-    let crate::socket_reality::verify::DerivedFacts::DatagramDisconnect { capability, .. } =
-        verified
-    else {
+    let DatagramDisconnect { capability, .. } = verified else {
         panic!("wrong derived fact");
     };
     assert!(capability.association_clear_supported);
@@ -115,9 +114,7 @@ fn queued_pre_clear_datagram_disqualifies_same_descriptor_relock() {
         attempts: attempts.into(),
     };
     let verified = verify(&evidence).expect("verify retained-queue evidence");
-    let crate::socket_reality::verify::DerivedFacts::DatagramDisconnect { capability, .. } =
-        verified
-    else {
+    let DatagramDisconnect { capability, .. } = verified else {
         panic!("wrong derived fact");
     };
     assert!(!capability.stale_receive_queue_isolated);
@@ -150,9 +147,7 @@ fn mixed_queue_observations_conservatively_disable_same_descriptor_relock() {
         attempts: attempts.into(),
     };
     let verified = verify(&evidence).expect("verify mixed queue evidence");
-    let crate::socket_reality::verify::DerivedFacts::DatagramDisconnect { capability, .. } =
-        verified
-    else {
+    let DatagramDisconnect { capability, .. } = verified else {
         panic!("wrong derived fact");
     };
     assert!(!capability.stale_receive_queue_isolated);

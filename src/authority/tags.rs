@@ -1,58 +1,54 @@
-use super::{AuthorityDomain, AuthorityId, AuthorityRecord, AuthoritySpec, OwnershipModel};
-
-pub(super) const RECORDS: &[AuthorityRecord] = &[
-    <FlowRead as AuthoritySpec>::RECORD,
-    <FlowReservation as AuthoritySpec>::RECORD,
-    <FlowClaim as AuthoritySpec>::RECORD,
-    <FlowWrite as AuthoritySpec>::RECORD,
-    <ManagerTransaction as AuthoritySpec>::RECORD,
-    <ManagerState as AuthoritySpec>::RECORD,
-    <SocketTopology as AuthoritySpec>::RECORD,
-    <SocketAssociation as AuthoritySpec>::RECORD,
-    <SocketDescriptor as AuthoritySpec>::RECORD,
-    <SocketIo as AuthoritySpec>::RECORD,
-    <ControlObservation as AuthoritySpec>::RECORD,
-    <ProtocolTransmit as AuthoritySpec>::RECORD,
-    <ProtocolReceive as AuthoritySpec>::RECORD,
-    <ResetBudget as AuthoritySpec>::RECORD,
-    <SessionControl as AuthoritySpec>::RECORD,
-    <Activity as AuthoritySpec>::RECORD,
-    <Maintenance as AuthoritySpec>::RECORD,
-    <WakeGeneration as AuthoritySpec>::RECORD,
-    <ReceiverClaim as AuthoritySpec>::RECORD,
-    <WaitCoordination as AuthoritySpec>::RECORD,
-    <RuntimeSupervisor as AuthoritySpec>::RECORD,
-    <StatsPublication as AuthoritySpec>::RECORD,
-    <IdentityAllocation as AuthoritySpec>::RECORD,
-    <Pacing as AuthoritySpec>::RECORD,
-    <DiagnosticCounter as AuthoritySpec>::RECORD,
-    <Diagnostic as AuthoritySpec>::RECORD,
-];
+use super::{AuthorityDomain, AuthorityRecord, AuthoritySpec, OwnershipModel};
 
 pub(crate) trait Sealed {}
 
-macro_rules! tag {
-    ($name:ident, $id:ident, $domain:ident, $blocking:expr, $hot:expr, $directional:expr, $owner:ident, $instance_rule:literal, $invalidation:literal, $publication:literal) => {
-        pub(crate) enum $name {}
-        impl Sealed for $name {}
-        impl AuthoritySpec for $name {
-            const RECORD: AuthorityRecord = AuthorityRecord {
-                id: AuthorityId::$id,
-                domain: AuthorityDomain::$domain,
-                blocking: $blocking,
-                hot_path: $hot,
-                directional: $directional,
-                owner: OwnershipModel::$owner,
-                instance_rule: $instance_rule,
-                invalidation: $invalidation,
-                publication: $publication,
-            };
-            const ATOMIC_PROTOCOL: super::AtomicProtocolId =
-                super::atomic_protocol_for_authority(AuthorityId::$id);
+macro_rules! authority_tags {
+    ($(tag!($name:ident, $id:ident, $domain:ident, $blocking:expr, $hot:expr, $directional:expr, $owner:ident, $instance_rule:literal, $invalidation:literal, $publication:literal);)*) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[repr(u8)]
+        pub(crate) enum AuthorityId {
+            $($id),*
         }
+
+        impl AuthorityId {
+            const ALL: [Self; [$(stringify!($id)),*].len()] = [$(Self::$id),*];
+            pub(super) const COUNT: usize = Self::ALL.len();
+
+            pub(super) const fn from_index(index: usize) -> Option<Self> {
+                if index < Self::COUNT {
+                    Some(Self::ALL[index])
+                } else {
+                    None
+                }
+            }
+        }
+
+        $(
+            pub(crate) enum $name {}
+            impl Sealed for $name {}
+            impl AuthoritySpec for $name {
+                const RECORD: AuthorityRecord = AuthorityRecord {
+                    id: AuthorityId::$id,
+                    domain: AuthorityDomain::$domain,
+                    blocking: $blocking,
+                    hot_path: $hot,
+                    directional: $directional,
+                    owner: OwnershipModel::$owner,
+                    instance_rule: $instance_rule,
+                    invalidation: $invalidation,
+                    publication: $publication,
+                };
+                const ATOMIC_PROTOCOL: super::AtomicProtocolId =
+                    super::atomic_protocol_for_authority(AuthorityId::$id);
+            }
+        )*
+        pub(crate) const RECORDS: &[AuthorityRecord] = &[
+            $(<$name as AuthoritySpec>::RECORD,)*
+        ];
     };
 }
 
+authority_tags! {
 tag!(
     FlowRead,
     FlowRead,
@@ -78,8 +74,20 @@ tag!(
     "reservation orders writers before flow-gate closure"
 );
 tag!(
-    FlowClaim,
-    FlowClaim,
+    ReadyPublicationFinality,
+    ReadyPublicationFinality,
+    Flow,
+    false,
+    false,
+    false,
+    UniqueClaim,
+    "one post-publication finality claim per logical flow",
+    "consumer-visible ready evidence publication",
+    "candidate admission resumes only after exact ready evidence is complete"
+);
+tag!(
+    FlowClaimV1,
+    FlowClaimV1,
     Flow,
     true,
     false,
@@ -225,11 +233,11 @@ tag!(
     ResetBudget,
     ResetBudget,
     Protocol,
-    true,
     false,
     false,
-    Mutex,
-    "one process-wide hostile-response budget",
+    false,
+    UniqueClaim,
+    "one nonblocking process-wide hostile-response budget claim",
     "token-bucket refill epoch",
     "global budget reservation precedes per-flow budget reservation"
 );
@@ -237,13 +245,37 @@ tag!(
     SessionControl,
     SessionControl,
     Protocol,
-    true,
+    false,
     false,
     true,
-    Mutex,
-    "candidate batches use flow-direction-kind-session order",
+    UniqueClaim,
+    "one nonblocking control-plane claim per flow session owner",
     "flow/session epoch",
     "session controls publish through the flow writer"
+);
+tag!(
+    SessionPoolTxV1,
+    SessionPoolTxV1,
+    Protocol,
+    false,
+    false,
+    true,
+    UniqueClaim,
+    "one transmit-pool owner per flow; never co-held with receive-pool authority",
+    "transmit pool generation and activation epoch",
+    "transmit changes stage a sealed activation token before flow publication"
+);
+tag!(
+    SessionPoolRxV1,
+    SessionPoolRxV1,
+    Protocol,
+    false,
+    false,
+    true,
+    UniqueClaim,
+    "one receive-pool owner per flow; never co-held with transmit-pool authority",
+    "receive pool generation and activation epoch",
+    "receive changes stage a sealed activation token before flow publication"
 );
 tag!(
     Activity,
@@ -294,8 +326,8 @@ tag!(
     "FIFO marker follows every delta through its sequence"
 );
 tag!(
-    RuntimeSupervisor,
-    RuntimeSupervisor,
+    RuntimeSupervisorV1,
+    RuntimeSupervisorV1,
     Runtime,
     true,
     false,
@@ -318,22 +350,10 @@ tag!(
     "nonzero identities are never reused"
 );
 tag!(
-    Pacing,
-    Pacing,
-    Protocol,
-    false,
-    true,
-    false,
-    SingleWriter,
-    "one configured cadence pacer",
-    "last cadence send tick",
-    "pacing never gates ordinary user data"
-);
-tag!(
-    ReceiverClaim,
-    ReceiverClaim,
+    ReceiverClaimV1,
+    ReceiverClaimV1,
     Socket,
-    true,
+    false,
     false,
     true,
     UniqueClaim,
@@ -365,3 +385,4 @@ tag!(
     "worker lifetime",
     "terminal disposition moves a trace exactly once"
 );
+}

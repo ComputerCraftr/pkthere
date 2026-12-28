@@ -1,8 +1,26 @@
-use crate::{
+use crate::platform::SocketPlatform;
+use crate::types::ServingReceiveErrorDispositionV1::{
+    FatalUnverified as FatalReceiveUnverified, RecoverablePeerSignal, RetrySameOperation,
+};
+use crate::types::ServingReceiveErrorEvidenceIdV1::{
+    AppleConnectedDatagramPeerRefused, FreebsdConnectedDatagramPeerRefused,
+    LinuxConnectedDatagramPeerRefused, PosixInterrupted, WindowsConnectedDatagramPeerRefused,
+    WindowsConnectedDatagramPeerReset, WindowsInterrupted,
+};
+use crate::types::ServingSendErrorDispositionV1::{
+    FatalUnverified as FatalSendUnverified, SwitchToDisconnectedSendTo,
+};
+use crate::types::ServingSendErrorEvidenceIdV1::{
+    AppleDestinationRequired, FreebsdDestinationRequired, LinuxDestinationRequired,
+    WindowsDestinationRequired,
+};
+use crate::types::ServingSendErrorStageV1::ConnectedSend;
+use crate::types::{
     Ipv4HeaderAction, ListenerSocketSetupPolicy, ReceiveEvidencePolicy, ReceiveSyscall,
-    ResolvedSocketPolicy, SocketCaptureAction, SocketCreateSpec, SocketCreationFailureClass,
-    SocketCreationPath, SocketCreationPlan, SocketFallbackPolicy, SocketPlatform,
-    SocketPostBindPolicy,
+    ResolvedSocketPolicy, ServingReceiveErrorResolutionV1, ServingReceiveErrorStageV1,
+    ServingSendErrorResolutionV1, ServingSendErrorStageV1, SocketCaptureAction, SocketCreateSpec,
+    SocketCreationFailureClass, SocketCreationPath, SocketCreationPlan, SocketFallbackPolicy,
+    SocketPostBindPolicy, SocketRole,
 };
 use pkthere_wire::SupportedProtocol;
 use socket2::{Domain, Protocol, Type};
@@ -218,6 +236,114 @@ impl ResolvedSocketPolicy {
     #[inline]
     pub const fn receive_syscall(&self, connected: bool) -> ReceiveSyscall {
         self.receive_syscall.policy(connected)
+    }
+
+    /// Resolves a serving receive failure against the complete realized
+    /// socket fingerprint. Only exact OS codes with committed evidence can
+    /// keep a worker serving; error-kind aliases and missing OS codes fail
+    /// closed.
+    pub fn resolve_serving_receive_error_v1(
+        &self,
+        connected: bool,
+        stage: ServingReceiveErrorStageV1,
+        error: &std::io::Error,
+    ) -> ServingReceiveErrorResolutionV1 {
+        let fingerprint = self.disconnect.fingerprint;
+        let os_code = error.raw_os_error();
+        let exact_interrupt = match (fingerprint.platform, os_code) {
+            (SocketPlatform::Linux | SocketPlatform::Android, Some(4))
+            | (SocketPlatform::Macos | SocketPlatform::Ios | SocketPlatform::Freebsd, Some(4)) => {
+                Some((RetrySameOperation, PosixInterrupted))
+            }
+            (SocketPlatform::Windows, Some(10_004)) => {
+                Some((RetrySameOperation, WindowsInterrupted))
+            }
+            _ => None,
+        };
+        let peer_signal = connected
+            && stage == ServingReceiveErrorStageV1::PacketReceive
+            && fingerprint.protocol == SupportedProtocol::UDP
+            && fingerprint.socket_type == Type::DGRAM
+            && fingerprint.creation_path == SocketCreationPath::Datagram
+            && fingerprint.role == SocketRole::Upstream;
+        let peer_evidence = if peer_signal {
+            match (fingerprint.platform, os_code) {
+                (SocketPlatform::Linux | SocketPlatform::Android, Some(111)) => {
+                    Some((RecoverablePeerSignal, LinuxConnectedDatagramPeerRefused))
+                }
+                (SocketPlatform::Macos | SocketPlatform::Ios, Some(61)) => {
+                    Some((RecoverablePeerSignal, AppleConnectedDatagramPeerRefused))
+                }
+                (SocketPlatform::Freebsd, Some(61)) => {
+                    Some((RecoverablePeerSignal, FreebsdConnectedDatagramPeerRefused))
+                }
+                (SocketPlatform::Windows, Some(10_054)) => {
+                    Some((RecoverablePeerSignal, WindowsConnectedDatagramPeerReset))
+                }
+                (SocketPlatform::Windows, Some(10_061)) => {
+                    Some((RecoverablePeerSignal, WindowsConnectedDatagramPeerRefused))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let exact = exact_interrupt.or(peer_evidence);
+        let (disposition, evidence) = exact
+            .map_or((FatalReceiveUnverified, None), |(disposition, evidence)| {
+                (disposition, Some(evidence))
+            });
+        ServingReceiveErrorResolutionV1 {
+            disposition,
+            evidence,
+            os_code,
+            stage,
+            fingerprint,
+            connected,
+            receive_syscall: (stage == ServingReceiveErrorStageV1::PacketReceive)
+                .then_some(self.receive_syscall(connected)),
+        }
+    }
+
+    /// Resolves a serving send failure against the realized socket identity.
+    /// A tracked connected UDP socket may move to its already-reviewed
+    /// disconnected `send_to` path only for the exact destination-required
+    /// code measured for that platform. Adjacent codes and socket identities
+    /// fail closed and therefore cannot trigger an implicit fallback.
+    pub fn resolve_serving_send_error_v1(
+        &self,
+        stage: ServingSendErrorStageV1,
+        error: &std::io::Error,
+    ) -> ServingSendErrorResolutionV1 {
+        let fingerprint = self.disconnect.fingerprint;
+        let exact_socket = stage == ConnectedSend
+            && fingerprint.protocol == SupportedProtocol::UDP
+            && fingerprint.socket_type == Type::DGRAM
+            && fingerprint.creation_path == SocketCreationPath::Datagram
+            && fingerprint.role == SocketRole::Upstream;
+        let exact = exact_socket.then(|| match (fingerprint.platform, error.raw_os_error()) {
+            (SocketPlatform::Linux | SocketPlatform::Android, Some(89)) => {
+                Some(LinuxDestinationRequired)
+            }
+            (SocketPlatform::Macos | SocketPlatform::Ios, Some(39)) => {
+                Some(AppleDestinationRequired)
+            }
+            (SocketPlatform::Freebsd, Some(39)) => Some(FreebsdDestinationRequired),
+            (SocketPlatform::Windows, Some(10_039)) => Some(WindowsDestinationRequired),
+            _ => None,
+        });
+        let evidence = exact.flatten();
+        ServingSendErrorResolutionV1 {
+            disposition: if evidence.is_some() {
+                SwitchToDisconnectedSendTo
+            } else {
+                FatalSendUnverified
+            },
+            evidence,
+            os_code: error.raw_os_error(),
+            stage,
+            fingerprint,
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 use super::choose_upstream_icmp_ids;
-use pkthere_socket_policy::{
-    IcmpPolicyIntent, ResolvedIcmpSocketPolicy, SocketRole, resolve_icmp_socket_policy_with_intent,
+use pkthere_socket_policy::v1::{
+    IcmpPolicyIntent, IcmpSocketIdCapability, ResolvedIcmpSocketPolicy, SocketRole,
+    resolve_icmp_socket_policy_with_intent,
 };
 use socket2::Type;
 
@@ -76,7 +77,7 @@ fn upstream_icmp_id_selection_follows_priority_order() {
     let decision = choose_upstream_icmp_ids(0, 0, 0, dgram_policy());
     let (l, r) = chosen_pair(decision);
     assert_eq!(l, r);
-    if pkthere_socket_policy::current_icmp_platform_capabilities().kernel_assigned_dgram_ids {
+    if dgram_policy().id_capability == IcmpSocketIdCapability::KernelAssignedCollapsedId {
         assert_eq!(l, 0);
     } else {
         assert_ne!(l, 0);
@@ -86,7 +87,7 @@ fn upstream_icmp_id_selection_follows_priority_order() {
 #[test]
 fn dgram_wildcard_defers_until_kernel_reports_local_id() {
     let pre_kernel = chosen_pair(choose_upstream_icmp_ids(0, 0, 0, dgram_policy()));
-    if pkthere_socket_policy::current_icmp_platform_capabilities().kernel_assigned_dgram_ids {
+    if dgram_policy().id_capability == IcmpSocketIdCapability::KernelAssignedCollapsedId {
         assert_eq!(pre_kernel, (0, 0));
     } else {
         assert_ne!(pre_kernel.0, 0);

@@ -1,4 +1,4 @@
-use super::super::{
+use crate::authority::{
     BlockingClass, BlockingContract, EvidenceSource, InterruptMechanism, InvariantId, OperationId,
     TerminalResponse, TypeIdentity, WatchdogOwner,
 };
@@ -19,10 +19,10 @@ macro_rules! contract {
 
 pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
-        Poll,
+        AllowedIngressWait,
         BoundedByDeadline,
-        RuntimeSupervisor,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
         WakeDescriptor,
         ReturnTypedTimeout,
         EvidenceSource::PlatformReality
@@ -30,26 +30,53 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         TopologyDrain,
         BoundedByDeadline,
-        FlowTopologyCoordinator,
-        RuntimeSupervisor,
+        FlowTopologyV1,
+        RuntimeSupervisorV1,
         ConditionVariableNotification,
         FatalGateClosed,
         EvidenceSource::ProductionCoreLoom(InvariantId::FlowReaderDrain)
     ),
     contract!(
-        ThreadSleep,
+        AllowedReadinessWait,
         BoundedByDeadline,
-        RuntimeSupervisor,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
+        WakeDescriptor,
+        ReturnTypedTimeout,
+        EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
+    ),
+    contract!(
+        AllowedShutdownWait,
+        BoundedByDeadline,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
+        ConditionVariableNotification,
+        ReturnTypedTimeout,
+        EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
+    ),
+    contract!(
+        SleepWithRunnableWork,
+        BoundedByDeadline,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
         NoneRequired,
         ReturnTypedTimeout,
         EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
     ),
     contract!(
+        MutexLock,
+        KernelBoundedFallback,
+        ThreadSupervisorV1,
+        ParentProcess,
+        ProcessTermination,
+        FatalProcessExit,
+        EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
+    ),
+    contract!(
         CondvarWait,
         BoundedByDeadline,
-        FifoReservationCore,
-        RuntimeSupervisor,
+        FifoReservationV1,
+        RuntimeSupervisorV1,
         ConditionVariableNotification,
         ReturnTypedTimeout,
         EvidenceSource::ProductionCoreLoom(InvariantId::FifoReservation)
@@ -57,16 +84,25 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         ChannelReceive,
         BoundedByDeadline,
-        RuntimeSupervisor,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
         ConditionVariableNotification,
         ReturnTypedTimeout,
         EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
     ),
     contract!(
+        ChannelSend,
+        KernelBoundedFallback,
+        ThreadSupervisorV1,
+        ParentProcess,
+        ProcessTermination,
+        FatalProcessExit,
+        EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
+    ),
+    contract!(
         Allocator,
         KernelBoundedFallback,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
         ParentProcess,
         ProcessTermination,
         FatalProcessExit,
@@ -75,7 +111,7 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         Formatting,
         KernelBoundedFallback,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
         ParentProcess,
         ProcessTermination,
         FatalProcessExit,
@@ -84,7 +120,7 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         Logging,
         KernelBoundedFallback,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
         ParentProcess,
         ProcessTermination,
         FatalProcessExit,
@@ -93,7 +129,25 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         JsonSerialization,
         KernelBoundedFallback,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        ParentProcess,
+        ProcessTermination,
+        FatalProcessExit,
+        EvidenceSource::PlatformReality
+    ),
+    contract!(
+        DiagnosticRender,
+        KernelBoundedFallback,
+        DiagnosticRuntimeV1,
+        ParentProcess,
+        ProcessTermination,
+        FatalProcessExit,
+        EvidenceSource::ProductionCoreLoom(InvariantId::DeferredDiagnosticPublication)
+    ),
+    contract!(
+        DiagnosticSinkWrite,
+        PotentiallyUninterruptible,
+        ThreadSupervisorV1,
         ParentProcess,
         ProcessTermination,
         FatalProcessExit,
@@ -102,35 +156,62 @@ pub(crate) const BLOCKING_CONTRACTS: &[BlockingContract] = &[
     contract!(
         SocketDescriptorClose,
         KernelBoundedFallback,
-        ManagedSocketInner,
+        ManagedSocketInnerV1,
         ParentProcess,
         ProcessTermination,
         FatalProcessExit,
-        EvidenceSource::DeterministicRegression(InvariantId::DescriptorRevocation)
+        EvidenceSource::DeterministicRegression(InvariantId::SocketRetirementTypestate)
     ),
     contract!(
         ThreadJoin,
         BoundedByDeadline,
-        RuntimeSupervisor,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
         NoneRequired,
         FatalProcessExit,
         EvidenceSource::DeterministicRegression(InvariantId::ShutdownPublication)
     ),
     contract!(
+        ControlWakeWait,
+        BoundedByDeadline,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
+        PersistentThreadWake,
+        ReturnTypedTimeout,
+        EvidenceSource::ProductionCoreLoom(InvariantId::ControlWake)
+    ),
+    contract!(
+        StatsDeadlineWait,
+        BoundedByDeadline,
+        StatsFinalityV1,
+        RuntimeSupervisorV1,
+        PersistentThreadWake,
+        ReturnTypedTimeout,
+        EvidenceSource::ProductionCoreLoom(InvariantId::StatsWakeCoalescing)
+    ),
+    contract!(
+        DiagnosticDeadlineWait,
+        BoundedByDeadline,
+        DiagnosticRuntimeV1,
+        RuntimeSupervisorV1,
+        PersistentThreadWake,
+        ReturnTypedTimeout,
+        EvidenceSource::ProductionCoreLoom(InvariantId::DeferredDiagnosticPublication)
+    ),
+    contract!(
         StatsFlush,
         BoundedByDeadline,
-        StatsFinalityCore,
-        RuntimeSupervisor,
-        ConditionVariableNotification,
+        StatsFinalityV1,
+        RuntimeSupervisorV1,
+        PersistentThreadWake,
         ReturnTypedTimeout,
         EvidenceSource::ProductionCoreLoom(InvariantId::StatsFinality)
     ),
     contract!(
         PipelineBarrier,
         BoundedByDeadline,
-        RuntimeSupervisor,
-        RuntimeSupervisor,
+        ThreadSupervisorV1,
+        RuntimeSupervisorV1,
         ConditionVariableNotification,
         ReturnTypedTimeout,
         EvidenceSource::DeterministicRegression(InvariantId::SendCompletion)

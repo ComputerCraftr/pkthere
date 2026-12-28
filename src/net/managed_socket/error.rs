@@ -17,6 +17,7 @@ impl AssociationStale {
         self.expected_epoch
     }
 
+    #[cfg(test)]
     pub(crate) fn from_io(error: &io::Error) -> Option<Self> {
         error
             .get_ref()
@@ -36,6 +37,46 @@ impl fmt::Display for AssociationStale {
 }
 
 impl std::error::Error for AssociationStale {}
+
+#[derive(Debug)]
+#[must_use]
+pub(crate) enum ManagedSendFailureV1 {
+    Io(io::Error),
+    AssociationStale(AssociationStale),
+    RealtimeWindowClosed,
+}
+
+impl ManagedSendFailureV1 {
+    pub(crate) const fn association_stale(&self) -> Option<AssociationStale> {
+        match self {
+            Self::AssociationStale(stale) => Some(*stale),
+            Self::Io(_) | Self::RealtimeWindowClosed => None,
+        }
+    }
+
+    pub(crate) fn raw_os_error(&self) -> Option<i32> {
+        match self {
+            Self::Io(error) => error.raw_os_error(),
+            Self::AssociationStale(_) => Some(super::DEST_ADDR_REQUIRED),
+            Self::RealtimeWindowClosed => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_test_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            Self::AssociationStale(stale) => io::Error::new(io::ErrorKind::WouldBlock, stale),
+            Self::RealtimeWindowClosed => io::Error::from(io::ErrorKind::TimedOut),
+        }
+    }
+}
+
+impl From<io::Error> for ManagedSendFailureV1 {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum ManagedSocketError {
@@ -72,8 +113,9 @@ pub(crate) enum ManagedSocketError {
     TopologyReservationLost {
         operation: AssociationOperation,
     },
-    PublicationAuthorityLost {
-        source: crate::authority::AuthorityError,
+    TopologyBusy {
+        operation: AssociationOperation,
+        epoch: u64,
     },
     AuthorityIdentityConflict {
         expected_flow: u64,
@@ -86,29 +128,19 @@ pub(crate) enum ManagedSocketError {
     DescriptorOwnershipLost {
         stage: &'static str,
     },
-    DescriptorAuthorityLost {
-        source: crate::authority::AuthorityError,
-    },
-    DescriptorOwnershipEscaped {
-        strong_count: usize,
-    },
-    DescriptorRevocationExhausted,
-    DescriptorRevocationTimedOut {
-        generation: u64,
-    },
     DisconnectUnchanged {
         local: SocketAddr,
         peer: SocketAddr,
-        syscall_error: Option<String>,
+        syscall_error: Option<io::Error>,
     },
     DisconnectChangedUnexpectedly {
         local: SocketAddr,
         peer: Option<SocketAddr>,
-        syscall_error: Option<String>,
+        syscall_error: Option<io::Error>,
     },
     DisconnectIndeterminate {
-        cause: String,
-        syscall_error: Option<String>,
+        cause: io::Error,
+        syscall_error: Option<io::Error>,
     },
     Retired {
         operation: AssociationOperation,
@@ -169,9 +201,9 @@ impl fmt::Display for ManagedSocketError {
                 formatter,
                 "{operation:?} lost the managed socket topology reservation"
             ),
-            Self::PublicationAuthorityLost { source } => write!(
+            Self::TopologyBusy { operation, epoch } => write!(
                 formatter,
-                "managed socket publication authority was lost: {source}"
+                "{operation:?} deferred while managed socket I/O remains active at epoch {epoch}"
             ),
             Self::AuthorityIdentityConflict {
                 expected_flow,
@@ -190,26 +222,6 @@ impl fmt::Display for ManagedSocketError {
                     "managed socket descriptor ownership was lost during {stage}"
                 )
             }
-            Self::DescriptorAuthorityLost { source } => {
-                write!(
-                    formatter,
-                    "managed socket descriptor authority was lost: {source}"
-                )
-            }
-            Self::DescriptorOwnershipEscaped { strong_count } => write!(
-                formatter,
-                "managed socket descriptor ownership escaped after I/O drain: strong_count={strong_count}"
-            ),
-            Self::DescriptorRevocationExhausted => {
-                write!(
-                    formatter,
-                    "managed socket descriptor revocation generation exhausted"
-                )
-            }
-            Self::DescriptorRevocationTimedOut { generation } => write!(
-                formatter,
-                "managed socket descriptor revocation generation {generation} was not acknowledged before the topology deadline"
-            ),
             Self::DisconnectUnchanged {
                 local,
                 peer,
@@ -259,8 +271,6 @@ impl std::error::Error for ManagedSocketError {
             Self::Syscall { source, .. }
             | Self::NonblockingSetup(source)
             | Self::PeerInspection(source) => Some(source),
-            Self::PublicationAuthorityLost { source }
-            | Self::DescriptorAuthorityLost { source } => Some(source),
             Self::InvalidTransition { .. }
             | Self::UnexpectedInitialAssociation { .. }
             | Self::Poisoned { .. }
@@ -269,11 +279,9 @@ impl std::error::Error for ManagedSocketError {
             | Self::ActiveIoExhausted
             | Self::TopologyQuiescenceLost { .. }
             | Self::TopologyReservationLost { .. }
+            | Self::TopologyBusy { .. }
             | Self::AuthorityIdentityConflict { .. }
             | Self::DescriptorOwnershipLost { .. }
-            | Self::DescriptorOwnershipEscaped { .. }
-            | Self::DescriptorRevocationExhausted
-            | Self::DescriptorRevocationTimedOut { .. }
             | Self::DisconnectUnchanged { .. }
             | Self::DisconnectChangedUnexpectedly { .. }
             | Self::DisconnectIndeterminate { .. }
@@ -283,6 +291,10 @@ impl std::error::Error for ManagedSocketError {
 }
 
 impl ManagedSocketError {
+    pub(crate) const fn is_retryable_topology_contention(&self) -> bool {
+        matches!(self, Self::TopologyBusy { .. })
+    }
+
     pub(crate) const fn is_fatal_topology_invariant(&self) -> bool {
         matches!(
             self,
@@ -291,10 +303,6 @@ impl ManagedSocketError {
                 | Self::EpochExhausted { .. }
                 | Self::ActiveIoExhausted
                 | Self::DescriptorOwnershipLost { .. }
-                | Self::DescriptorAuthorityLost { .. }
-                | Self::DescriptorOwnershipEscaped { .. }
-                | Self::DescriptorRevocationExhausted
-                | Self::DescriptorRevocationTimedOut { .. }
                 | Self::DisconnectChangedUnexpectedly { .. }
                 | Self::DisconnectIndeterminate { .. }
         )

@@ -1,21 +1,30 @@
 [tool.pkthere.ci-tools]
-actionlint_image = "rhysd/actionlint:1.7.12"
-cross_revision = "1d07d3f9cc465c435256f1aabc1d18024517891a"
-mypy = "2.3.0"
-miri_toolchain = "nightly-2026-07-28"
-pipx = "1.16.5"
+actionlint_image = "rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+cross_revision = "8c1a8aa4b661711f4b7b6ac07c2e8929ce2f7d27"
+mypy = "2.5.0"
+miri_toolchain = "nightly-2026-08-31"
+pipx = "1.22.0"
 prettier = "3.9.6"
-ruff = "0.16.1"
-shfmt_image = "mvdan/shfmt:v3.13.1-alpine"
+pytest = "9.2.0"
+ruff = "0.17.8"
+shellcheck_image = "koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149"
+shfmt_image = "mvdan/shfmt:v3.15.0-alpine@sha256:101447230da2975c23fb57e8d047836af6e05b6cb31bd4adf0112aa0a617ea6f"
 taplo_cli = "0.10.0"
 yamllint = "1.38.0"
 
 [tool.ruff]
 extend-exclude = [".artifacts", "cross-artifacts", "docker-artifacts", "target"]
-target-version = "py313"
+target-version = "py314"
+
+[tool.ruff.lint]
+extend-select = ["I"]
 
 [tool.mypy]
 exclude = ["^\\.artifacts/", "^cross-artifacts/", "^docker-artifacts/", "^target/"]
 files = ["ci", "docker"]
-python_version = "3.13"
+python_version = "3.14"
 strict = true
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+testpaths = ["ci/tests", "docker/alpine/tests"]

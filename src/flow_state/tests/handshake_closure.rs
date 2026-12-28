@@ -1,106 +1,174 @@
 use super::{
-    Duration, FlowRuntimeState, Instant, PayloadEvent, ReplyIdHandshakeAck,
-    ReplyIdHandshakeAckIgnored, SessionId, SessionKey, ack_for_test, buffered_payload,
-    pending_client_lock, thread,
+    Duration, FlowRuntimeStateV1, Instant, ReplyIdHandshakeAck, ReplyIdHandshakeAckIgnored,
+    SessionId, SessionKey, ack_for_test, buffered_payload, pending_client_lock, thread,
 };
+use crate::allocation_test_support::count_allocations;
+use crate::diagnostics::PacketTraceId;
+use crate::flow_state::BoundReplyIdControlSendCompletionV1;
+use crate::flow_state::FlowReaderLane;
+use crate::flow_state::HandshakeCommitAuthorityV1;
+use crate::flow_state::PendingHandshakeActivationV1;
+use crate::flow_state::PostManagerHandshakeV1;
+use crate::flow_state::PreparedReplyIdControlSendV1;
+use crate::flow_state::ReplyIdControlSendCompletionV1;
+use crate::flow_state::ReplyIdHandshakeManagerCommitV1;
+use crate::flow_state::ReplyPayloadSendTaskV1;
+use crate::flow_state::TxHandshakeAckExecutionV1::Observed;
+use crate::flow_state::TxHandshakeAckRouteV1;
+use crate::flow_state::expire_reply_id_handshake_for_test;
+use crate::flow_state::publish_control_observation_fixture_v1;
+use crate::flow_state::runtime::bind_worker_publication_for_test;
+use crate::flow_state::send_due_control_at;
+use crate::flow_state::tests::ControlTransactionKeyV1;
+use crate::net::framing_shim::IcmpTunnelControl::NegotiateAck;
+use crate::net::framing_shim::IcmpTunnelControl::SessionActivated as SessionActivatedControl;
+use crate::net::framing_shim::ReplyIdNegotiation;
+use crate::net::framing_shim::SessionActivated;
+use crate::net::payload::IcmpPayloadMeta;
+use crate::test_timing::RUNTIME_READINESS_WAIT;
+use crate::worker_support::ScriptedControlAttemptV1::Sent;
+use crate::worker_support::ScriptedControlSendHarnessV1;
 use std::sync::Arc;
 
 #[test]
 fn delayed_ack_cancels_an_unsequenced_retry_without_reporting_lease_corruption() {
     const INSTANCE: u64 = 0xbeef;
-    let state = FlowRuntimeState::new();
-    state.begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"first"));
-    let first_due = Instant::now();
-    let first = state
-        .lease_due_upstream_reply_id_negotiation(first_due)
-        .expect("first negotiation lease");
+    let state = FlowRuntimeStateV1::new();
     state
-        .record_upstream_negotiation_sequence(&first, 7)
-        .expect("record first negotiation sequence");
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"first"))
+        .assert_started_for_test();
+    let first_due = Instant::now();
+    let mut retry_transport = ScriptedControlSendHarnessV1::at(first_due, 0);
+    let Sent(first) = retry_transport
+        .execute_due(&state)
+        .expect("initial retry control send")
+    else {
+        panic!("initial retry control was not due");
+    };
     assert_eq!(
-        state.complete_upstream_reply_id_negotiation_send(first, 7, true, first_due),
+        first.completion(),
         super::ReplyIdControlSendCompletion::RetryScheduled
     );
 
-    let retry = state
-        .lease_due_upstream_reply_id_negotiation(first_due + Duration::from_secs(1))
-        .expect("retry lease");
-    let ReplyIdHandshakeAck::Matched { .. } =
-        state.ack_upstream_reply_id_handshake(2002, INSTANCE, 7, None)
+    retry_transport
+        .advance(Duration::from_secs(1))
+        .expect("advance the sealed retry transport clock");
+    let retry = retry_transport
+        .reserve_due(&state)
+        .expect("retry control scan")
+        .expect("retry task");
+    let Observed(observation) = first
+        .observe_peer_response()
+        .expect("delayed scripted response retains exact receive evidence")
     else {
+        panic!("the delayed response was not an ACK");
+    };
+    let ReplyIdHandshakeAck::Matched { .. } = observation.into_parts().0 else {
         panic!("the delayed ACK for the sent attempt must advance the handshake");
     };
 
     assert_eq!(
-        state
-            .record_upstream_negotiation_sequence(&retry, 8)
-            .expect("an ACK-winning retry race is not ownership corruption"),
-        crate::flow_state::ReplyIdControlSequenceRecord::HandshakeAdvanced
+        retry
+            .complete(&mut retry_transport)
+            .expect("an ACK-winning retry race is not ownership corruption")
+            .completion(),
+        super::ReplyIdControlSendCompletion::HandshakeAdvanced
     );
 }
 
 #[test]
 fn corrupted_pending_control_identity_fails_before_leasing_or_mutating_retry_state() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
-    state.begin_upstream_reply_id_handshake(2002, 41, 1, buffered_payload(b"pending"));
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.control.upstream_pending_key = None;
-    }
+    state
+        .begin_upstream_reply_id_handshake(2002, 41, 1, buffered_payload(b"pending"))
+        .assert_started_for_test();
+    state.corrupt_pending_tx_control_identity_fixture_v1();
 
     assert!(
-        state
-            .try_lease_due_upstream_reply_id_negotiation(now + Duration::from_secs(1))
+        crate::worker_support::ScriptedControlSendHarnessV1::at(now + Duration::from_secs(1), 0,)
+            .execute_due(&state)
             .is_err()
     );
-    let sessions = state.sessions.lock().unwrap();
-    let super::ReplyIdHandshake::Pending { control, .. } =
-        &sessions.control.upstream_reply_id_handshake
-    else {
-        panic!("handshake remains pending");
-    };
-    assert!(!control.in_flight());
+    assert!(!state.tx_control_in_flight_fixture_v1());
 }
 
 #[test]
-fn duplicate_sent_control_accounting_is_an_invariant_error_not_stale_traffic() {
-    let state = FlowRuntimeState::new();
-    state.begin_upstream_reply_id_handshake(2002, 42, 1, buffered_payload(b"pending"));
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-control-send-preparedreplyidcontrolsend-drop|drop"]
+fn armed_prepared_control_send_drop_is_fixed_and_retains_the_exact_sequence_lease() {
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
-    let lease = state
-        .try_lease_due_upstream_reply_id_negotiation(now)
-        .expect("coherent lease result")
-        .expect("due control lease");
     state
-        .record_upstream_negotiation_sequence(&lease, 17)
-        .expect("record in-flight sequence");
-    assert_eq!(
-        state
-            .try_complete_upstream_reply_id_negotiation_send(lease, 17, true, now)
-            .expect("first send completion"),
-        super::ReplyIdControlSendCompletion::RetryScheduled
-    );
-    let retry = state
-        .try_lease_due_upstream_reply_id_negotiation(now + Duration::from_secs(1))
-        .expect("coherent retry lease")
-        .expect("retry is due");
-    assert_eq!(
-        state.record_upstream_negotiation_sequence(&retry, 17),
-        Err(super::ReplyIdHandshakeInvariantError)
-    );
+        .begin_upstream_reply_id_handshake(2002, 9_100, 1, buffered_payload(b"armed"))
+        .assert_started_for_test();
+    let mut transport = ScriptedControlSendHarnessV1::at(now + Duration::from_secs(1), 0);
+    let owner: PreparedReplyIdControlSendV1 = transport
+        .reserve_due(&state)
+        .expect("reserve prepared control send")
+        .expect("prepared control send is due")
+        .into_prepared_for_allocation_test();
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert!(state.tx_control_in_flight_fixture_v1());
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-control-send-replyidcontrolsendcompletion-drop|drop"]
+fn armed_control_send_completion_drop_is_fixed_and_retains_the_exact_sequence_lease() {
+    let state = FlowRuntimeStateV1::new();
+    let now = Instant::now();
+    state
+        .begin_upstream_reply_id_handshake(2002, 9_101, 1, buffered_payload(b"armed"))
+        .assert_started_for_test();
+    let mut transport = ScriptedControlSendHarnessV1::at(now + Duration::from_secs(1), 0);
+    let completion: ReplyIdControlSendCompletionV1 = transport
+        .reserve_due(&state)
+        .expect("reserve prepared control send")
+        .expect("prepared control send is due")
+        .into_unsubmitted_completion_for_allocation_test();
+
+    let ((), allocations) = count_allocations(|| drop(completion));
+    assert_eq!(allocations, 0);
+    assert!(state.tx_control_in_flight_fixture_v1());
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-runtime-boundreplyidcontrolsendcompletion-drop|drop"]
+fn armed_bound_control_send_completion_drop_is_fixed_and_retains_flow_and_sequence_authority() {
+    let state = FlowRuntimeStateV1::new();
+    let now = Instant::now();
+    state
+        .begin_upstream_reply_id_handshake(2002, 9_102, 1, buffered_payload(b"armed"))
+        .assert_started_for_test();
+    let mut transport = ScriptedControlSendHarnessV1::at(now + Duration::from_secs(1), 0);
+    let owner = transport
+        .reserve_due(&state)
+        .expect("reserve prepared control send")
+        .expect("prepared control send is due");
+
+    let bound: BoundReplyIdControlSendCompletionV1 =
+        owner.into_bound_completion_for_allocation_test();
+    let ((), allocations) = count_allocations(|| drop(bound));
+    assert_eq!(allocations, 0);
+    assert!(state.tx_control_in_flight_fixture_v1());
+}
+
+#[test]
+#[doc = "pkthere-allocation-supplement|handshake-manager-failure-rollback-v1"]
 fn manager_failure_rollback_keeps_payload_retryable() {
     const INSTANCE: u64 = 32;
-    let state = FlowRuntimeState::new();
-    state.begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"retry"));
+    let state = FlowRuntimeStateV1::new();
+    state
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"retry"))
+        .assert_started_for_test();
     let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, INSTANCE) else {
         panic!("ACK starts transactional commit");
     };
-    let (rollback, allocations) = crate::allocation_test_support::count_allocations(|| {
-        state.rollback_upstream_reply_id_handshake(token, Instant::now())
+    let (rollback, allocations) = count_allocations(|| {
+        state
+            .own_upstream_reply_id_handshake_commit(token)
+            .rollback()
     });
     rollback.expect("matching rollback token");
     assert_eq!(
@@ -114,55 +182,175 @@ fn manager_failure_rollback_keeps_payload_retryable() {
     let payload = state
         .commit_upstream_reply_id_handshake(token)
         .expect("rolled-back ACK leases payload");
-    assert!(matches!(
-        payload.as_event(),
-        PayloadEvent::UserPayload { bytes, .. } if bytes == b"retry"
-    ));
+    assert_eq!(payload.payload_len(), 0);
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-runtime-handshakecommitauthority-drop|drop"]
+fn armed_handshake_commit_authority_drop_is_fixed_and_allocation_free() {
+    let state = FlowRuntimeStateV1::new();
+    let owner: HandshakeCommitAuthorityV1<'_> =
+        state.own_upstream_reply_id_handshake_commit(super::ReplyIdHandshakeCommitTokenV1 {
+            instance: 9_001,
+        });
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-runtime-replyidhandshakemanagercommit-drop|drop"]
+fn armed_manager_commit_drop_is_fixed_and_retains_flow_authority() {
+    let state = FlowRuntimeStateV1::new();
+    let owner: ReplyIdHandshakeManagerCommitV1<'_, '_> = state
+        .own_upstream_reply_id_handshake_commit(super::ReplyIdHandshakeCommitTokenV1 {
+            instance: 9_002,
+        })
+        .enter_manager_phase(state.reserve_client_flow());
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-runtime-postmanagerhandshake-drop|drop"]
+fn armed_post_manager_handshake_drop_is_fixed_and_retains_both_authorities() {
+    const INSTANCE: u64 = 9_003;
+    let state = FlowRuntimeStateV1::new();
+    state
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"post-manager"))
+        .assert_started_for_test();
+    let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, INSTANCE) else {
+        panic!("ACK starts the manager commit transaction");
+    };
+    let owner: PostManagerHandshakeV1<'_, '_> = state
+        .own_upstream_reply_id_handshake_commit(token)
+        .enter_manager_phase(state.reserve_client_flow())
+        .commit()
+        .expect("manager phase commits before abandonment");
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-runtime-pendinghandshakeactivation-drop|drop"]
+fn armed_pending_activation_drop_is_fixed_and_retains_the_exact_state_anchor() {
+    const INSTANCE: u64 = 9_004;
+    let state = Arc::new(FlowRuntimeStateV1::new());
+    state
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"pending"))
+        .assert_started_for_test();
+    let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, INSTANCE) else {
+        panic!("ACK starts the pending activation transaction");
+    };
+    let post_manager = state
+        .own_upstream_reply_id_handshake_commit(token)
+        .enter_manager_phase(state.reserve_client_flow())
+        .commit()
+        .expect("manager phase commits");
+    let owner: PendingHandshakeActivationV1 =
+        bind_worker_publication_for_test(post_manager, Arc::clone(&state))
+            .expect("bind exact state anchor before abandonment");
+    assert_eq!(Arc::strong_count(&state), 2);
+
+    let ((), allocations) = count_allocations(|| drop(owner));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        Arc::strong_count(&state),
+        2,
+        "armed Drop must retain rather than release the exact state anchor",
+    );
+}
+
+#[test]
+#[doc = "pkthere-miri|Handshake runtime ManuallyDrop custody transfers and releases the state anchor exactly once|pkthere|--bin|pkthere|net::flow_state::tests::handshake_closure::handshake_runtime_custody_transfers_and_releases_the_state_anchor_exactly_once"]
+fn handshake_runtime_custody_transfers_and_releases_the_state_anchor_exactly_once() {
+    const INSTANCE: u64 = 9_006;
+    let state = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
+    state
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"complete"))
+        .assert_started_for_test();
+    let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, INSTANCE) else {
+        panic!("ACK starts the exact manager commit transaction");
+    };
+    let post_manager = state
+        .own_upstream_reply_id_handshake_commit(token)
+        .enter_manager_phase(state.reserve_client_flow())
+        .commit()
+        .expect("manager phase transfers both retained authorities");
+    let pending: PendingHandshakeActivationV1 =
+        bind_worker_publication_for_test(post_manager, Arc::clone(&state))
+            .expect("worker publication binds the exact state anchor");
+    assert_eq!(Arc::strong_count(&state), 2);
+
+    pending
+        .complete_after_worker_ack()
+        .expect("worker ACK consumes activation and releases its state anchor");
+    assert_eq!(
+        Arc::strong_count(&state),
+        1,
+        "normal terminalization must release the retained Arc exactly once",
+    );
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-reply-payload-replypayloadsendtask-drop|drop"]
+fn armed_reply_payload_task_drop_is_fixed_and_retains_its_packet_lease() {
+    const INSTANCE: u64 = 9_005;
+    let state = FlowRuntimeStateV1::new();
+    state
+        .begin_upstream_reply_id_handshake(2002, INSTANCE, 1, buffered_payload(b"reply-task"))
+        .assert_started_for_test();
+    let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, INSTANCE) else {
+        panic!("ACK starts the reply payload transaction");
+    };
+    let task: ReplyPayloadSendTaskV1 = state
+        .commit_upstream_reply_id_handshake(token)
+        .expect("commit produces the exact reply payload task");
+    assert_eq!(
+        task.payload_len(),
+        0,
+        "control-plane reply tasks retain only the protocol-safe packet proxy",
+    );
+
+    let ((), allocations) = count_allocations(|| drop(task));
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+#[doc = "pkthere-miri|Handshake receive-time deadline boundary|pkthere|--bin|pkthere|net::flow_state::tests::handshake_closure::initial_ack_uses_packet_observation_time_and_preserves_expired_state"]
 fn initial_ack_uses_packet_observation_time_and_preserves_expired_state() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::for_single_owner_test();
     let session = SessionId::new(34).expect("test session");
     let key = SessionKey::initial(session).expect("test session reserves a response identity");
     let lease_time = Instant::now();
     let initial_deadline = lease_time + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        initial_deadline,
-        buffered_payload(b"deadline"),
-    );
-    let lease_time = Instant::now();
-    let lease = state
-        .lease_due_upstream_reply_id_negotiation(lease_time)
-        .expect("negotiation before deadline");
     state
-        .record_upstream_negotiation_sequence(&lease, 7)
-        .expect("record negotiation");
-    state.complete_upstream_reply_id_negotiation_send(lease, 7, true, lease_time);
-    let deadline = Instant::now() - Duration::from_secs(1);
-    let mut sessions = state.sessions.lock().unwrap();
-    let super::ReplyIdHandshake::Pending {
-        absolute_deadline, ..
-    } = &mut sessions.control.upstream_reply_id_handshake
-    else {
-        panic!("test handshake remains pending");
-    };
-    *absolute_deadline = deadline;
-    drop(sessions);
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            initial_deadline,
+            buffered_payload(b"deadline"),
+        )
+        .assert_started_for_test();
+    let lease_time = Instant::now();
+    let exchange = send_due_control_at(&state, lease_time);
+    let sequence = exchange.sequence();
+    let deadline = state.expire_pending_tx_handshake_fixture_v1();
 
     assert!(matches!(
-        state.ack_upstream_reply_id_handshake_key(2002, key, 7, 0, deadline, None),
+        state
+            .ack_upstream_reply_id_handshake_key_fixture_v1(2002, key, sequence, 0, deadline, None),
         ReplyIdHandshakeAck::Ignored(ReplyIdHandshakeAckIgnored::Expired { .. })
     ));
     assert!(
         matches!(
-            state.ack_upstream_reply_id_handshake_key(
+            state.ack_upstream_reply_id_handshake_key_fixture_v1(
                 2002,
                 key,
-                7,
+                sequence,
                 0,
                 deadline - Duration::from_nanos(1),
                 None,
@@ -175,161 +363,227 @@ fn initial_ack_uses_packet_observation_time_and_preserves_expired_state() {
 
 #[test]
 fn initial_control_cannot_be_leased_at_its_deadline() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let session = SessionId::new(35).expect("test session");
     let now = Instant::now();
     let deadline = now + Duration::from_millis(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        SessionKey::initial(session).expect("test session reserves a response identity"),
-        1,
-        deadline,
-        buffered_payload(b"deadline"),
-    );
+    state
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            SessionKey::initial(session).expect("test session reserves a response identity"),
+            1,
+            deadline,
+            buffered_payload(b"deadline"),
+        )
+        .assert_started_for_test();
 
+    assert!(matches!(
+        crate::worker_support::ScriptedControlSendHarnessV1::at(deadline, 0)
+            .execute_due(&state)
+            .expect("deadline scan remains coherent"),
+        crate::worker_support::ScriptedControlAttemptV1::NotDue
+    ));
+}
+
+#[test]
+#[doc = "pkthere-evidence|handshake-expiry-awaits-local-completion|HANDSHAKE-CONTROL-SEND-001|production-core|native|net::flow_state::tests::handshake_closure::expired_handshake_retains_control_storage_until_local_completion"]
+fn expired_handshake_retains_control_storage_until_local_completion() {
+    let state = FlowRuntimeStateV1::new();
+    let session = SessionId::new(350).expect("test session");
+    let now = Instant::now();
+    state
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            SessionKey::initial(session).expect("test session reserves a response identity"),
+            1,
+            now + Duration::from_secs(1),
+            buffered_payload(b"completion-owned"),
+        )
+        .assert_started_for_test();
+    let mut transport = ScriptedControlSendHarnessV1::at(Instant::now(), 0);
+    let in_flight = transport
+        .reserve_due(&state)
+        .expect("reserve production control send")
+        .expect("control send is due");
+    let expired_at = state.expire_pending_tx_handshake_fixture_v1();
+
+    assert_eq!(
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            expired_at + Duration::from_secs(1),
+        ),
+        None,
+        "expiry cannot recycle storage still owned by local completion"
+    );
+    assert!(state.tx_control_in_flight_fixture_v1());
+
+    let completion = in_flight
+        .complete(&mut transport)
+        .expect("local completion returns physical control ownership");
+    assert_eq!(
+        completion.completion(),
+        crate::flow_state::ReplyIdControlSendCompletion::RetryScheduled
+    );
     assert!(
-        state
-            .lease_due_upstream_reply_id_negotiation(deadline)
-            .is_none()
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            expired_at + Duration::from_secs(1),
+        )
+        .is_some(),
+        "the completed control can now be terminally recycled"
     );
 }
 
 #[test]
 fn stale_commit_and_rollback_tokens_are_typed_errors() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     assert!(matches!(
-        state.commit_upstream_reply_id_handshake(super::ReplyIdHandshakeCommitToken {
+        state.commit_upstream_reply_id_handshake(super::ReplyIdHandshakeCommitTokenV1 {
             instance: 99
         }),
         Err(super::ReplyIdHandshakeTransitionError::InvalidPhase)
     ));
     assert!(matches!(
-        state.rollback_upstream_reply_id_handshake(
-            super::ReplyIdHandshakeCommitToken { instance: 99 },
-            Instant::now(),
-        ),
+        state
+            .own_upstream_reply_id_handshake_commit(super::ReplyIdHandshakeCommitTokenV1 {
+                instance: 99,
+            })
+            .rollback(),
         Err(super::ReplyIdHandshakeTransitionError::InvalidPhase)
     ));
 }
 
 #[test]
 fn pre_deadline_receive_observation_prevents_maintenance_reclamation() {
-    let state = FlowRuntimeState::new();
+    let state = Arc::new(FlowRuntimeStateV1::new());
     let session = SessionId::new(36).expect("session");
     let key = SessionKey::initial(session).expect("test session reserves a response identity");
     let deadline = Instant::now() + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        deadline,
-        buffered_payload(b"observed-before-expiry"),
-    );
-    let observed_at = Instant::now();
-    let lease = state
-        .lease_due_upstream_reply_id_negotiation(observed_at)
-        .expect("control lease before deadline");
     state
-        .record_upstream_negotiation_sequence(&lease, 9)
-        .expect("record control sequence");
-    state.complete_upstream_reply_id_negotiation_send(lease, 9, true, observed_at);
-    let expired_deadline = Instant::now() - Duration::from_nanos(1);
-    let mut sessions = state.sessions.lock().unwrap();
-    let super::ReplyIdHandshake::Pending {
-        absolute_deadline, ..
-    } = &mut sessions.control.upstream_reply_id_handshake
-    else {
-        panic!("test handshake remains pending");
-    };
-    *absolute_deadline = expired_deadline;
-    drop(sessions);
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            deadline,
+            buffered_payload(b"observed-before-expiry"),
+        )
+        .assert_started_for_test();
+    let observed_at = Instant::now();
+    let exchange = send_due_control_at(&state, observed_at);
+    let sequence = exchange.sequence();
+    let expired_deadline = state.expire_pending_tx_handshake_fixture_v1();
 
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), false)
-        .expect("reserve received packet")
-        .observe(observed_at)
-        .finish(Some(super::ControlTransactionKey::new(
-            state.flow_epoch(),
+    let icmp = IcmpPayloadMeta::new_control(
+        2002,
+        2002,
+        sequence,
+        NegotiateAck(
+            ReplyIdNegotiation::acknowledge_key_and_challenge(2002, key, 0)
+                .expect("valid ACK metadata"),
+        ),
+    );
+    let read = state
+        .try_topology_read(FlowReaderLane::new(0))
+        .expect("pre-deadline packet owns its production flow read permit");
+    let packet_epoch = read.transaction_epoch();
+    let observation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        false,
+        observed_at,
+        Some(ControlTransactionKeyV1::new(
+            packet_epoch,
             false,
             None,
-            crate::net::payload::IcmpPayloadMeta::new_control(
-                2002,
-                2002,
-                9,
-                crate::net::framing_shim::IcmpTunnelControl::NegotiateAck(
-                    crate::net::framing_shim::ReplyIdNegotiation::acknowledge_key_and_challenge(
-                        2002, key, 0,
-                    )
-                    .expect("valid ACK metadata"),
-                ),
-            ),
-        )))
-        .expect("announce exact received packet")
-        .expect("pre-deadline ACK needs a control observation");
-    assert_eq!(
-        state.expire_reply_id_handshake(expired_deadline + Duration::from_secs(1)),
-        None
-    );
+            icmp,
+        )),
+    )
+    .expect("announce exact received packet")
+    .expect("pre-deadline ACK needs a control observation");
+    let expiry_state = Arc::clone(&state);
+    let expiry = std::thread::spawn(move || {
+        expire_reply_id_handshake_for_test(&expiry_state, expired_deadline + Duration::from_secs(1))
+    });
+    let verified = state
+        .validate_tx_control_observation(
+            packet_epoch,
+            observation
+                .into_tx_control()
+                .expect("bind retained ACK observation"),
+            icmp,
+        )
+        .expect("validate retained ACK observation");
+    let Observed(observed) = verified.execute_handshake_ack(
+        &state,
+        TxHandshakeAckRouteV1::from_control_send(2002, 0),
+        PacketTraceId {
+            worker_id: 0,
+            c2u: false,
+            packet_id: 1,
+        },
+    ) else {
+        panic!("retained ACK must enter the production transaction");
+    };
     assert!(matches!(
-        state.ack_upstream_reply_id_handshake_key(2002, key, 9, 0, observed_at, None),
+        observed.into_parts().0,
         ReplyIdHandshakeAck::Matched { .. }
     ));
-    drop(observation);
+    read.release();
+    assert_eq!(expiry.join().expect("timeout transition"), None);
 }
 
 #[test]
 fn pre_deadline_observation_is_reserved_before_waiting_for_session_state() {
-    let state = Arc::new(FlowRuntimeState::new());
+    let state = Arc::new(FlowRuntimeStateV1::new());
     let session = SessionId::new(40).expect("session");
     let key = SessionKey::initial(session).expect("test session reserves a response identity");
     let deadline = Instant::now() + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        deadline,
-        buffered_payload(b"mutex-contention"),
-    );
-    let observed_at = Instant::now();
-    let lease = state
-        .lease_due_upstream_reply_id_negotiation(observed_at)
-        .expect("control lease before session mutex contention");
     state
-        .record_upstream_negotiation_sequence(&lease, 9)
-        .expect("record control sequence before receive");
-    state.complete_upstream_reply_id_negotiation_send(lease, 9, true, observed_at);
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            deadline,
+            buffered_payload(b"mutex-contention"),
+        )
+        .assert_started_for_test();
+    let observed_at = Instant::now();
+    let exchange = send_due_control_at(&state, observed_at);
+    let sequence = exchange.sequence();
     let sessions = state.sessions.lock().unwrap();
     let (guard_ready_tx, guard_ready_rx) = std::sync::mpsc::sync_channel(0);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
     let receiver_state = Arc::clone(&state);
     let receiver = thread::spawn(move || {
-        let observation = receiver_state
-            .reserve_control_observation(0, receiver_state.flow_epoch(), false)
-            .expect("reserve pre-deadline receive")
-            .observe(observed_at)
-            .finish(Some(super::ControlTransactionKey::new(
+        let observation = publish_control_observation_fixture_v1(
+            &receiver_state,
+            0,
+            false,
+            observed_at,
+            Some(ControlTransactionKeyV1::new(
                 receiver_state.flow_epoch(),
                 false,
                 None,
-                crate::net::payload::IcmpPayloadMeta::new_control(
+                IcmpPayloadMeta::new_control(
                     2002,
                     2002,
-                    9,
-                    crate::net::framing_shim::IcmpTunnelControl::NegotiateAck(
-                        crate::net::framing_shim::ReplyIdNegotiation::acknowledge_key_and_challenge(
-                            2002, key, 0,
-                        )
-                        .expect("valid ACK metadata"),
+                    sequence,
+                    NegotiateAck(
+                        ReplyIdNegotiation::acknowledge_key_and_challenge(2002, key, 0)
+                            .expect("valid ACK metadata"),
                     ),
                 ),
-            )))
-            .expect("publish exact received transaction")
-            .expect("pre-deadline packet has timed state");
+            )),
+        )
+        .expect("publish exact received transaction")
+        .expect("pre-deadline packet has timed state");
         guard_ready_tx
             .send(())
             .expect("publish acquired observation guard");
         release_rx.recv().expect("release observation guard");
-        drop(observation);
+        observation
+            .release_unhandled()
+            .expect("release control observation");
     });
 
     let count_deadline = Instant::now() + Duration::from_secs(1);
@@ -341,75 +595,90 @@ fn pre_deadline_observation_is_reserved_before_waiting_for_session_state() {
         1,
         "the receive announces itself before waiting for the session mutex"
     );
-    drop(sessions);
+    sessions.terminal_release();
     guard_ready_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(RUNTIME_READINESS_WAIT)
         .expect("receive observation guard before deadline");
     assert_eq!(
-        state.expire_reply_id_handshake(deadline + Duration::from_secs(1)),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            deadline + Duration::from_secs(1),
+        ),
         None,
         "maintenance cannot reclaim state while the received packet is classified"
     );
     release_tx.send(()).expect("release receive observation");
     receiver.join().expect("join receive observer");
     assert!(
-        state
-            .expire_reply_id_handshake(deadline + Duration::from_secs(1))
-            .is_some(),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            deadline + Duration::from_secs(1),
+        )
+        .is_some(),
         "maintenance reclaims the transaction after classification releases it"
     );
 }
 
 #[test]
 fn post_deadline_receive_attempt_cannot_pin_expired_control_state() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let session = SessionId::new(39).expect("session");
     let key = SessionKey::initial(session).expect("test session reserves a response identity");
     let now = Instant::now();
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        now,
-        buffered_payload(b"already-expired"),
-    );
+    state
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            now,
+            buffered_payload(b"already-expired"),
+        )
+        .assert_started_for_test();
 
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), true)
-        .expect("reserve observation")
-        .observe(now)
-        .finish(Some(super::ControlTransactionKey::new(
+    let observation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        true,
+        now,
+        Some(ControlTransactionKeyV1::new(
             state.flow_epoch(),
             true,
             None,
-            crate::net::payload::IcmpPayloadMeta::new(1, 1, 0, session, None),
-        )))
-        .expect("publish exact observation")
-        .expect("the lane records exact receive evidence even at the deadline");
+            IcmpPayloadMeta::new(1, 1, 0, session, None),
+        )),
+    )
+    .expect("publish exact observation")
+    .expect("the lane records exact receive evidence even at the deadline");
     assert!(
-        state
-            .expire_reply_id_handshake(now + Duration::from_nanos(1))
-            .is_some(),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            now + Duration::from_nanos(1),
+        )
+        .is_some(),
         "an observation at the deadline cannot retain expired control state"
     );
-    drop(observation);
+    observation
+        .release_unhandled()
+        .expect("release control observation");
 }
 
 #[test]
 fn observation_for_an_unrelated_session_cannot_pin_expired_handshake() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
     let handshake_session = SessionId::new(401).expect("handshake session");
     let handshake_key =
         SessionKey::initial(handshake_session).expect("handshake response identity");
     let handshake_deadline = now + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        handshake_key,
-        1,
-        handshake_deadline,
-        buffered_payload(b"expires-independently"),
-    );
+    state
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            handshake_key,
+            1,
+            handshake_deadline,
+            buffered_payload(b"expires-independently"),
+        )
+        .assert_started_for_test();
 
     let observed_session = SessionId::new(402).expect("independent session");
     let pending = super::pending_client_lock_with_session(
@@ -417,148 +686,159 @@ fn observation_for_an_unrelated_session_cannot_pin_expired_handshake() {
         SessionKey::initial(observed_session).expect("independent response identity"),
     );
     state
-        .set_pending_icmp_client_lock_until(
+        .set_pending_icmp_client_lock_at(
             pending,
-            1,
-            crate::diagnostics::PacketTraceId {
+            PacketTraceId {
                 worker_id: 0,
                 c2u: true,
                 packet_id: 1,
             },
             1,
             now,
-            now + Duration::from_secs(10),
         )
         .expect("install independent pending receive session");
 
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), true)
-        .expect("reserve observation")
-        .observe(now)
-        .finish(Some(super::ControlTransactionKey::new(
+    let observation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        true,
+        now,
+        Some(ControlTransactionKeyV1::new(
             state.flow_epoch(),
             true,
             None,
-            crate::net::payload::IcmpPayloadMeta::new(1, 1, 0, observed_session, None),
-        )))
-        .expect("classify observation")
-        .expect("independent session has a deadline");
+            IcmpPayloadMeta::new(1, 1, 0, observed_session, None),
+        )),
+    )
+    .expect("classify observation")
+    .expect("independent session has a deadline");
     assert!(
-        state
-            .expire_reply_id_handshake(handshake_deadline + Duration::from_nanos(1))
-            .is_some(),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            handshake_deadline + Duration::from_nanos(1),
+        )
+        .is_some(),
         "a guard for another session must not postpone this handshake"
     );
-    drop(observation);
+    observation
+        .release_unhandled()
+        .expect("release control observation");
 }
 
 #[test]
 fn unrelated_control_for_the_same_session_cannot_pin_expired_handshake() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
     let session = SessionId::new(404).expect("handshake session");
     let key = SessionKey::initial(session).expect("handshake response identity");
     let deadline = now + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        deadline,
-        buffered_payload(b"same-session-unrelated-control"),
-    );
-    let lease_time = Instant::now();
-    let lease = state
-        .try_lease_due_upstream_reply_id_negotiation(lease_time)
-        .expect("coherent control lease")
-        .expect("control lease");
     state
-        .record_upstream_negotiation_sequence(&lease, 17)
-        .expect("record expected ACK sequence");
-    state.complete_upstream_reply_id_negotiation_send(lease, 17, true, lease_time);
-
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), false)
-        .expect("reserve observation")
-        .observe(now)
-        .finish(Some(super::ControlTransactionKey::new(
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            deadline,
+            buffered_payload(b"same-session-unrelated-control"),
+        )
+        .assert_started_for_test();
+    let lease_time = Instant::now();
+    let _exchange = send_due_control_at(&state, lease_time);
+    let observation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        false,
+        now,
+        Some(ControlTransactionKeyV1::new(
             state.flow_epoch(),
             false,
             None,
-            crate::net::payload::IcmpPayloadMeta::new_control(
+            IcmpPayloadMeta::new_control(
                 2002,
                 2002,
                 17,
-                crate::net::framing_shim::IcmpTunnelControl::SessionActivated(
-                    crate::net::framing_shim::SessionActivated::new(key, 17),
-                ),
+                SessionActivatedControl(SessionActivated::new(key, 17)),
             ),
-        )))
-        .expect("publish unrelated same-session control")
-        .expect("candidate traffic receives an observation guard");
+        )),
+    )
+    .expect("publish unrelated same-session control")
+    .expect("candidate traffic receives an observation guard");
     assert!(
-        state
-            .expire_reply_id_handshake(deadline + Duration::from_nanos(1))
-            .is_some(),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            deadline + Duration::from_nanos(1),
+        )
+        .is_some(),
         "only the exact ACK transaction may retain an expired handshake"
     );
-    drop(observation);
+    observation
+        .release_unhandled()
+        .expect("release control observation");
 }
 
 #[test]
 fn post_deadline_reservation_cannot_pin_expired_handshake() {
-    let state = FlowRuntimeState::new();
+    let state = FlowRuntimeStateV1::new();
     let now = Instant::now();
     let session = SessionId::new(403).expect("handshake session");
     let key = SessionKey::initial(session).expect("handshake response identity");
     let deadline = now + Duration::from_secs(1);
-    state.begin_upstream_reply_id_handshake_with_key(
-        2002,
-        key,
-        1,
-        deadline,
-        buffered_payload(b"expires-under-post-deadline-traffic"),
-    );
+    state
+        .begin_upstream_reply_id_handshake_with_key(
+            2002,
+            key,
+            1,
+            deadline,
+            buffered_payload(b"expires-under-post-deadline-traffic"),
+        )
+        .assert_started_for_test();
 
-    let reservation = state
-        .reserve_control_observation(0, state.flow_epoch(), true)
-        .expect("reserve post-deadline observation");
-    let reservation = reservation.observe(deadline);
+    let observation_session = SessionId::new(43).expect("post-deadline observation session");
+    let reservation = publish_control_observation_fixture_v1(
+        &state,
+        0,
+        true,
+        deadline + Duration::from_nanos(1),
+        Some(ControlTransactionKeyV1::new(
+            state.flow_epoch(),
+            true,
+            None,
+            IcmpPayloadMeta::new(1, 1, 0, observation_session, None),
+        )),
+    )
+    .expect("execute received observation transaction")
+    .expect("post-deadline control observation remains explicitly owned");
     assert!(
-        state
-            .expire_reply_id_handshake(deadline + Duration::from_nanos(1))
-            .is_some(),
+        crate::flow_state::expire_reply_id_handshake_for_test(
+            &state,
+            deadline + Duration::from_nanos(1),
+        )
+        .is_some(),
         "traffic observed at or after the deadline cannot postpone expiry"
     );
-    drop(reservation);
+    reservation
+        .release_unhandled()
+        .expect("post-deadline received observation reaches consuming rejection terminal");
 }
 
 #[test]
 fn rollback_applies_timeout_or_reset_that_won_during_manager_publication() {
     for reset in [false, true] {
-        let state = FlowRuntimeState::new();
+        let state = FlowRuntimeStateV1::new();
         let session = if reset { 38 } else { 37 };
-        state.begin_upstream_reply_id_handshake(
-            2002,
-            session,
-            1,
-            buffered_payload(b"rollback-race"),
-        );
+        state
+            .begin_upstream_reply_id_handshake(2002, session, 1, buffered_payload(b"rollback-race"))
+            .assert_started_for_test();
         let ReplyIdHandshakeAck::Matched { token, .. } = ack_for_test(&state, 2002, session) else {
             panic!("ACK starts commit");
         };
         if reset {
             state.reset();
         } else {
-            let mut sessions = state.sessions.lock().unwrap();
-            let super::ReplyIdHandshake::Committing { commit, .. } =
-                &mut sessions.control.upstream_reply_id_handshake
-            else {
-                panic!("handshake remains committing");
-            };
-            commit.request_timeout();
+            state.request_committing_tx_timeout_fixture_v1();
         }
         let outcome = state
-            .rollback_upstream_reply_id_handshake(token, Instant::now())
+            .own_upstream_reply_id_handshake_commit(token)
+            .rollback()
             .expect("matching token restores payload ownership");
         assert!(matches!(
             (reset, outcome),
@@ -566,40 +846,13 @@ fn rollback_applies_timeout_or_reset_that_won_during_manager_publication() {
                 | (true, super::HandshakeRollbackOutcome::ResetApplied { .. })
         ));
         assert!(
-            state
-                .lease_due_upstream_reply_id_negotiation(Instant::now())
-                .is_none(),
+            matches!(
+                crate::worker_support::ScriptedControlSendHarnessV1::pass()
+                    .execute_due(&state)
+                    .expect("terminal control scan remains coherent"),
+                crate::worker_support::ScriptedControlAttemptV1::NotDue
+            ),
             "authoritative timeout/reset cannot return payload to negotiation retry"
         );
     }
-}
-
-#[test]
-fn unsequenced_control_lease_returns_after_socket_admission_failure() {
-    let state = FlowRuntimeState::new();
-    state.begin_upstream_reply_id_handshake(2002, 42, 1, buffered_payload(b"pending"));
-    let now = Instant::now();
-    let first = state
-        .try_lease_due_upstream_reply_id_negotiation(now)
-        .expect("coherent first control lease")
-        .expect("first control is due");
-    let first_session_key = first.session_key;
-    let first_session_id = first.session_id;
-    let first_attempt = first.attempt.number();
-
-    state
-        .release_unsequenced_upstream_negotiation(first, now)
-        .expect("return unsequenced lease");
-
-    let second = state
-        .try_lease_due_upstream_reply_id_negotiation(now)
-        .expect("coherent retried control lease")
-        .expect("returned control is immediately retryable");
-    assert_eq!(second.session_key, first_session_key);
-    assert_eq!(second.session_id, first_session_id);
-    assert_ne!(
-        second.attempt.number(),
-        first_attempt,
-        "retry must consume a fresh control-attempt token"
-    );
 }

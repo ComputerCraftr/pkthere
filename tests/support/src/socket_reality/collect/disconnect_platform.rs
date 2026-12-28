@@ -5,6 +5,8 @@
 //! policy. Keeping this as one test-support authority also prevents individual
 //! probes from growing bespoke disconnect implementations.
 
+#[cfg(not(windows))]
+use crate::runtime_io::acknowledge_unavailable_target_input;
 use socket2::Domain;
 use socket2::Socket;
 use std::io;
@@ -18,9 +20,14 @@ use socket2::SockAddr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(windows)]
 use std::os::windows::io::AsRawSocket;
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{
+    RCVALL_IPLEVEL, SIO_RCVALL, WSAGetLastError, WSAIoctl,
+};
 
 #[cfg(unix)]
-pub(super) fn disconnect(socket: &impl AsRawFd, _domain: Domain) -> io::Result<()> {
+pub(super) fn disconnect(socket: &impl AsRawFd, domain: Domain) -> io::Result<()> {
+    assert!(matches!(domain, Domain::IPV4 | Domain::IPV6));
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -46,6 +53,8 @@ pub(super) fn disconnect(socket: &impl AsRawFd, _domain: Domain) -> io::Result<(
         sa_family: libc::AF_UNSPEC as libc::sa_family_t,
         sa_data: [0; 14],
     };
+    // SAFETY: `address` is a fully initialized AF_UNSPEC value and the live
+    // borrowed descriptor and address remain valid for the synchronous call.
     let result = unsafe {
         libc::connect(
             socket.as_raw_fd(),
@@ -71,6 +80,8 @@ pub(super) fn disconnect(socket: &impl AsRawSocket, domain: Domain) -> io::Resul
         _ => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
     };
     let address = SockAddr::from(unspecified);
+    // SAFETY: `address` owns initialized storage for the selected domain and
+    // the live borrowed socket remains valid for the synchronous call.
     let result = unsafe {
         windows_sys::Win32::Networking::WinSock::connect(
             socket.as_raw_socket() as _,
@@ -81,13 +92,16 @@ pub(super) fn disconnect(socket: &impl AsRawSocket, domain: Domain) -> io::Resul
     if result == 0 {
         Ok(())
     } else {
+        // SAFETY: WSAGetLastError has no pointer preconditions and is queried
+        // on the same thread immediately after the failed connect call.
         let code = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
         Err(io::Error::from_raw_os_error(code))
     }
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn disconnect<T>(_socket: &T, _domain: Domain) -> io::Result<()> {
+pub(super) fn disconnect<T>(socket: &T, domain: Domain) -> io::Result<()> {
+    acknowledge_unavailable_target_input((socket, domain));
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "independent datagram disconnect probe is unavailable",
@@ -96,11 +110,6 @@ pub(super) fn disconnect<T>(_socket: &T, _domain: Domain) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(super) fn configure_protocol_zero_capture(socket: &Socket) -> io::Result<()> {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{
-        RCVALL_IPLEVEL, SIO_RCVALL, WSAGetLastError, WSAIoctl,
-    };
-
     let mut bytes_returned = 0;
     let option = RCVALL_IPLEVEL as u32;
     // SAFETY: this synchronous call borrows a live socket. The input option
@@ -127,7 +136,8 @@ pub(super) fn configure_protocol_zero_capture(socket: &Socket) -> io::Result<()>
 }
 
 #[cfg(not(windows))]
-pub(super) fn configure_protocol_zero_capture(_socket: &Socket) -> io::Result<()> {
+pub(super) fn configure_protocol_zero_capture(socket: &Socket) -> io::Result<()> {
+    acknowledge_unavailable_target_input(socket);
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "SIO_RCVALL protocol-zero capture is available only on Windows",

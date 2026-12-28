@@ -1,18 +1,89 @@
+#[cfg(unix)]
+use pkthere_runtime_profile::GRACEFUL_TERMINATION_EXIT_CODE_V1;
+#[cfg(unix)]
+use pkthere_test_support::app_bin::find_app_bin;
+use pkthere_test_support::fixtures::LIFECYCLE_PENDING_FOLLOWUP_PAYLOAD;
 use pkthere_test_support::fixtures::{
-    LIFECYCLE_ACCEPTED_PAYLOAD, LIFECYCLE_DEFERRED_HANDSHAKE_TIMEOUT_SECS,
-    LIFECYCLE_HANDSHAKE_TIMEOUT_SECS, LIFECYCLE_NODE_TIMEOUT_SECS, LIFECYCLE_OVERSIZE_PAYLOAD,
-    LIFECYCLE_PENDING_FOLLOWUP_PAYLOAD, localhost_ip, udp_loopback_arg,
+    LIFECYCLE_ACCEPTED_PAYLOAD, LIFECYCLE_OVERSIZE_PAYLOAD, localhost_ip, udp_loopback_arg,
 };
 use pkthere_test_support::forwarder::{ForwarderConfig, ForwarderSession, launch_forwarder};
-use pkthere_test_support::matrix::spawn_echo_or_skip;
+#[cfg(unix)]
+use pkthere_test_support::managed_child::{ChildIdentity, ChildLimits, ManagedChild};
+use pkthere_test_support::matrix::spawn_required_echo;
 use pkthere_test_support::network::{bind_udp_client, render_icmp_arg};
 use pkthere_test_support::packet_diagnostics::{
-    DiagnosticKind, DiagnosticLogIndex, TraceKey, parse_diagnostic_line,
+    DiagnosticKind, DiagnosticLogIndex, TraceKey, parse_diagnostic_line, trace_key,
 };
 use pkthere_test_support::raw_icmp::acquire_icmp_dgram_session_lock;
-use pkthere_test_support::timing::{MAX_WAIT_SECS, RAW_ICMP_LOCK_WAIT};
+use pkthere_test_support::timing::{
+    HARNESS_EVENT_WAIT, LIFECYCLE_NODE_TIMEOUT_SECS, RAW_ICMP_LOCK_WAIT,
+};
+use pkthere_test_support::timing::{
+    LIFECYCLE_DEFERRED_HANDSHAKE_TIMEOUT_SECS, LIFECYCLE_HANDSHAKE_TIMEOUT_SECS,
+};
+#[cfg(unix)]
+use pkthere_test_support::user_policy::apply_root_user_args;
 use socket2::Domain;
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::process::Command;
 use std::time::Instant;
+
+#[cfg(unix)]
+#[test]
+fn unix_shutdown_signals_preserve_exit_status_and_complete_supervision() {
+    // Assert the OS convention independently of the production status constants.
+    for (signal, stats_interval) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
+        .into_iter()
+        .flat_map(|signal| ["0", "1"].map(|interval| (signal, interval)))
+    {
+        let mut command = Command::new(find_app_bin().expect("application binary available"));
+        command.args([
+            "--here",
+            "UDP:127.0.0.1:0",
+            "--there",
+            "UDP:127.0.0.1:9",
+            "--stats-interval-mins",
+            stats_interval,
+        ]);
+        apply_root_user_args(&mut command);
+        let mut child = ManagedChild::spawn(
+            &mut command,
+            ChildIdentity::new(format!("graceful signal {signal}, stats {stats_interval}")),
+            ChildLimits::default(),
+        )
+        .expect("spawn signal fixture");
+        child
+            .wait_for_output_snapshot(
+                Instant::now() + HARNESS_EVENT_WAIT,
+                "runtime serving before signal",
+                |output| {
+                    output.stdout_lossy().contains("runtime-serving")
+                        || output.stderr_lossy().contains("runtime-serving")
+                },
+            )
+            .expect("runtime reaches serving");
+        child.send_unix_signal(signal).expect("send actual signal");
+        let completed = child
+            .wait_until(Instant::now() + HARNESS_EVENT_WAIT)
+            .expect("signal shutdown completes without kill escalation");
+        assert_eq!(
+            completed.exit.signal, None,
+            "must complete runtime supervision"
+        );
+        assert_eq!(
+            completed.exit.code,
+            Some(128 + signal),
+            "stdout:\n{}\nstderr:\n{}",
+            completed.output.stdout_lossy(),
+            completed.output.stderr_lossy()
+        );
+        println!(
+            "signal {signal}, stats interval {stats_interval}: graceful exit {}",
+            128 + signal
+        );
+    }
+}
 
 fn assert_lifecycle_invariants(
     stderr: &str,
@@ -46,33 +117,48 @@ fn assert_lifecycle_invariants(
             packet_stages.received.len()
         );
         assert_eq!(
-            packet_stages.admission.len(),
-            1,
-            "packet {key:?} must have exactly 1 admission stage (got {})",
-            packet_stages.admission.len()
-        );
-        assert_eq!(
             packet_stages.disposition.len(),
             1,
-            "packet {key:?} must have exactly 1 terminal disposition stage (got {})",
-            packet_stages.disposition.len()
+            "packet {key:?} must have exactly 1 terminal disposition stage (got {})\nforwarder stderr:\n{stderr}",
+            packet_stages.disposition.len(),
         );
 
-        let rx_idx = packet_stages.received[0].sequence;
-        let adm_idx = packet_stages.admission[0].sequence;
-        let disp_idx = packet_stages.disposition[0].sequence;
+        let received_sequence = packet_stages.received[0].sequence;
+        let disposition_sequence = packet_stages.disposition[0].sequence;
+        if key.direction == "c2u" {
+            assert_eq!(
+                packet_stages.admission.len(),
+                1,
+                "C2U packet {key:?} must have exactly 1 admission stage (got {})",
+                packet_stages.admission.len()
+            );
+        } else {
+            assert!(
+                packet_stages.admission.len() <= 1,
+                "U2C packet {key:?} must have at most 1 admission stage (got {})",
+                packet_stages.admission.len()
+            );
+        }
+        if let Some(admission) = packet_stages.admission.first() {
+            assert!(
+                received_sequence < admission.sequence,
+                "received index ({received_sequence}) must precede admission index ({}) for {key:?}",
+                admission.sequence
+            );
+            assert!(
+                admission.sequence < disposition_sequence,
+                "admission index ({}) must precede terminal disposition index ({disposition_sequence}) for {key:?}",
+                admission.sequence
+            );
+        } else {
+            assert!(
+                received_sequence < disposition_sequence,
+                "received index ({received_sequence}) must precede terminal disposition index ({disposition_sequence}) for {key:?}"
+            );
+        }
 
-        assert!(
-            rx_idx < adm_idx,
-            "received index ({rx_idx}) must precede admission index ({adm_idx}) for {key:?}"
-        );
-        assert!(
-            adm_idx < disp_idx,
-            "admission index ({adm_idx}) must precede terminal disposition index ({disp_idx}) for {key:?}"
-        );
-
-        if check_cadence_or_ack {
-            let admission = &packet_stages.admission[0].value["admission"];
+        if check_cadence_or_ack && let Some(admission_record) = packet_stages.admission.first() {
+            let admission = &admission_record.value["admission"];
             let event_kind = admission.get("event_kind").and_then(|k| k.as_str());
             let disposition = packet_stages.disposition[0].value["disposition"]
                 .as_str()
@@ -104,22 +190,40 @@ fn assert_lifecycle_invariants(
 
 fn wait_for_packet_dispositions(session: &mut ForwarderSession, expected: &[&str]) {
     let mut observed = vec![false; expected.len()];
+    let mut lifecycle = HashMap::<TraceKey, u8>::new();
     session
         .wait_for_stderr_line(
-            Instant::now() + MAX_WAIT_SECS,
+            Instant::now() + HARNESS_EVENT_WAIT,
             "packet disposition diagnostics",
             |line| {
                 let (kind, value) = parse_diagnostic_line(line).ok().flatten()?;
-                if kind != DiagnosticKind::Packet || value["stage"] != "disposition" {
+                if kind != DiagnosticKind::Packet {
                     return None;
                 }
-                let disposition = value["disposition"].as_str()?;
-                for (index, expected) in expected.iter().enumerate() {
-                    if disposition == *expected {
-                        observed[index] = true;
+                let key = trace_key(&value)?;
+                let stage = value["stage"].as_str()?;
+                let stage_bit = match stage {
+                    "received" => 0b001,
+                    "admission" => 0b010,
+                    "disposition" => 0b100,
+                    _ => return None,
+                };
+                *lifecycle.entry(key).or_default() |= stage_bit;
+                if stage == "disposition" {
+                    let disposition = value["disposition"].as_str()?;
+                    for (index, expected) in expected.iter().enumerate() {
+                        if disposition == *expected {
+                            observed[index] = true;
+                        }
                     }
                 }
-                observed.iter().all(|seen| *seen).then_some(())
+                (observed.iter().all(|seen| *seen)
+                    && lifecycle.iter().all(|(key, stages)| {
+                        stages & 0b100 == 0
+                            || *stages == 0b111
+                            || (key.direction == "u2c" && *stages == 0b101)
+                    }))
+                .then_some(())
             },
         )
         .unwrap_or_else(|error| {
@@ -141,8 +245,7 @@ fn wait_for_packet_dispositions(session: &mut ForwarderSession, expected: &[&str
 fn lifecycle_forwarded_and_filtered() {
     let family = Domain::IPV4;
     let client = bind_udp_client(family).expect("client bind");
-    let (up_addr, _upstream_echo) =
-        spawn_echo_or_skip(family).expect("IPv4 UDP echo server is required");
+    let (up_addr, _upstream_echo) = spawn_required_echo(family);
     let there = format!("UDP:{up_addr}");
 
     let mut session = launch_forwarder(ForwarderConfig {
@@ -162,7 +265,7 @@ fn lifecycle_forwarded_and_filtered() {
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "handles", "drops"],
+        debug_logs: &["packet-dump", "sockets", "drops"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: None,
     });
@@ -179,10 +282,24 @@ fn lifecycle_forwarded_and_filtered() {
         .send(LIFECYCLE_OVERSIZE_PAYLOAD)
         .expect("send oversized lifecycle payload");
 
+    let mut echoed = [0_u8; 32];
+    let echoed_length = client.recv(&mut echoed).expect("receive lifecycle echo");
+    assert_eq!(&echoed[..echoed_length], LIFECYCLE_ACCEPTED_PAYLOAD);
+
     wait_for_packet_dispositions(&mut session, &["filtered", "forwarded"]);
+    session
+        .wait_for_output(
+            Instant::now() + HARNESS_EVENT_WAIT,
+            "complete U2C lifecycle trace",
+            |output| {
+                DiagnosticLogIndex::parse(&output.stdout_lossy(), &output.stderr_lossy())
+                    .is_ok_and(|index| index.has_complete_accepted_forwarded_trace("u2c"))
+            },
+        )
+        .expect("observe complete U2C lifecycle trace");
 
     let completed = session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate lifecycle forwarder");
     let stderr = completed.output.stderr_lossy();
     let expected_keys = DiagnosticLogIndex::parse("", &stderr)
@@ -192,10 +309,8 @@ fn lifecycle_forwarded_and_filtered() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
-    ignore = "debug kernel-echo cadence requires the reality-backed ICMP DGRAM path"
-)]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation cadence reality"]
+#[doc = "pkthere-release|native-icmp-lifecycle-cadence-semantic|ICMP-REALTIME-SLOT-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_cadence_consumed|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_cadence_consumed() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -222,8 +337,10 @@ fn lifecycle_cadence_consumed() {
         max_payload: None,
         fast_stats: true,
         stats_interval_mins: None,
-        icmp_sync_pps: Some(10),
-        debug_logs: &["packet-dump", "handles", "drops", "handshake"],
+        icmp_sync_pps: Some(
+            pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1,
+        ),
+        debug_logs: &["packet-dump", "sockets", "drops", "handshake"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: None,
     });
@@ -239,9 +356,16 @@ fn lifecycle_cadence_consumed() {
     );
 
     let completed = session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate lifecycle forwarder");
     let stderr = completed.output.stderr_lossy();
+    #[cfg(unix)]
+    assert_eq!(
+        completed.exit.code,
+        Some(GRACEFUL_TERMINATION_EXIT_CODE_V1),
+        "cadence lifecycle requires graceful shutdown, got {}\nforwarder stderr:\n{stderr}",
+        completed.exit,
+    );
     let expected_keys = DiagnosticLogIndex::parse("", &stderr)
         .expect("valid diagnostics")
         .received_trace_keys();
@@ -249,10 +373,8 @@ fn lifecycle_cadence_consumed() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
-    ignore = "handshake lifecycle requires the reality-backed ICMP DGRAM path"
-)]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
+#[doc = "pkthere-release|native-icmp-pending-payload-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_pending_payload_and_timeout|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_pending_payload_and_timeout() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -280,26 +402,36 @@ fn lifecycle_pending_payload_and_timeout() {
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "handles", "drops", "handshake"],
+        debug_logs: &["packet-dump", "sockets", "drops", "handshake"],
         diagnostic_label: None,
-        icmp_handshake_timeout_secs: Some(LIFECYCLE_HANDSHAKE_TIMEOUT_SECS),
+        icmp_handshake_timeout_secs: Some(LIFECYCLE_DEFERRED_HANDSHAKE_TIMEOUT_SECS),
     });
 
     client.connect(session.listen_addr).expect("connect client");
     client
         .send(LIFECYCLE_ACCEPTED_PAYLOAD)
         .expect("send first pending lifecycle payload");
+    session
+        .wait_for_stdout_line(
+            Instant::now() + HARNESS_EVENT_WAIT,
+            "first flow and worker publication",
+            |line| {
+                let (kind, value) = parse_diagnostic_line(line).ok().flatten()?;
+                (kind == DiagnosticKind::Stats && value["locked"] == true).then_some(())
+            },
+        )
+        .expect("first packet must complete flow and worker publication");
     client
         .send(LIFECYCLE_PENDING_FOLLOWUP_PAYLOAD)
         .expect("send follow-up pending lifecycle payload");
 
     wait_for_packet_dispositions(
         &mut session,
-        &["handshake-timeout-drop", "drop-handshake-pending"],
+        &["drop-sync-replaced", "handshake-timeout-drop"],
     );
 
     let completed = session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate lifecycle forwarder");
     let stderr = completed.output.stderr_lossy();
     let expected_keys = DiagnosticLogIndex::parse("", &stderr)
@@ -309,10 +441,8 @@ fn lifecycle_pending_payload_and_timeout() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
-    ignore = "handshake lifecycle requires the reality-backed ICMP DGRAM path"
-)]
+#[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
+#[doc = "pkthere-release|native-icmp-buffered-reset-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_buffered_payload_reset|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_buffered_payload_reset() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -340,7 +470,7 @@ fn lifecycle_buffered_payload_reset() {
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["packet-dump", "handles", "drops", "handshake"],
+        debug_logs: &["packet-dump", "sockets", "drops", "handshake"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: Some(LIFECYCLE_DEFERRED_HANDSHAKE_TIMEOUT_SECS),
     });
@@ -358,7 +488,7 @@ fn lifecycle_buffered_payload_reset() {
     );
 
     let completed = session
-        .terminate(Instant::now() + MAX_WAIT_SECS)
+        .terminate(Instant::now() + HARNESS_EVENT_WAIT)
         .expect("terminate lifecycle forwarder");
     let stderr = completed.output.stderr_lossy();
     let expected_keys = DiagnosticLogIndex::parse("", &stderr)

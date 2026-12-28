@@ -1,134 +1,293 @@
-//! Synchronization and ownership authority catalog.
-//!
-const EMERGENCY_KIND_MASK: u64 = u8::MAX as u64;
-const EMERGENCY_EXPECTED_SHIFT: u32 = 8;
-const EMERGENCY_OBSERVED_SHIFT: u32 = 16;
-const EMERGENCY_EXPECTED_INSTANCE_SHIFT: u32 = 24;
-const EMERGENCY_OBSERVED_INSTANCE_SHIFT: u32 = 40;
-const EMERGENCY_INSTANCE_MASK: u64 = u16::MAX as u64;
-const EMERGENCY_MISSING_ORDINAL: u64 = u8::MAX as u64;
-
 mod catalog;
 pub(crate) use catalog::{
-    ATOMIC_PROTOCOL_RECORDS, AUTHORITY_RECORDS, BLOCKING_CONTRACTS, BLOCKING_EDGES, COHOLD_RULES,
-    LIFECYCLE_OWNERSHIP_RECORDS, NEGATIVE_CONTROL_EXPECTATIONS, OPERATION_RECORDS,
-    OPERATION_REQUIREMENTS, PUBLICATION_RECORDS, REFERENCE_COUNT_OWNERSHIP_RECORDS,
-    SHARED_RMW_RECORDS, WAIT_PROTOCOL_RECORDS, WAIT_RECORDS,
+    ATOMIC_PROTOCOL_RECORDS, AtomicProtocolId, BLOCKING_CONTRACTS, BLOCKING_EDGES,
+    CLEANUP_LIVENESS_RECORDS, COHOLD_RULES, LIFECYCLE_OWNERSHIP_RECORDS, OPERATION_RECORDS,
+    OPERATION_REQUIREMENTS, SHARED_RMW_RECORDS, TERMINAL_DISPOSITION_RECORDS,
+    WAIT_PROTOCOL_RECORDS, WAIT_RECORDS,
 };
+pub(crate) use tags::{AuthorityId, RECORDS};
 mod error;
 pub(crate) use error::{AuthorityError, AuthorityInstance, AuthorityTryLockError};
+mod field_identity;
+pub(crate) use field_identity::FieldIdentity;
+mod identities;
+pub(crate) use identities::{InvariantId, TypeIdentity};
+
+/// Compiler-enforced binding between a physical synchronization owner and its
+/// reviewed atomic protocol. Catalog rows that use this trait name the exact
+/// Rust type path instead of relying on a coincidentally matching basename.
+pub(crate) trait ExactAtomicProtocolOwnerV1 {
+    const PROTOCOL_ID: AtomicProtocolId;
+    const TYPE_IDENTITY: TypeIdentity;
+}
+mod atomic_protocol {
+    use super::{AtomicProtocolId, AuthorityId};
+
+    pub(super) const fn atomic_protocol_for_authority(id: AuthorityId) -> AtomicProtocolId {
+        match id {
+            AuthorityId::FlowRead | AuthorityId::FlowWrite => AtomicProtocolId::FlowGateSnapshot,
+            AuthorityId::FlowReservation | AuthorityId::ManagerTransaction => {
+                AtomicProtocolId::ReservationOwnership
+            }
+            AuthorityId::ReadyPublicationFinality => AtomicProtocolId::ReadyPublicationFinality,
+            AuthorityId::FlowClaimV1 => AtomicProtocolId::FlowClaimOwnership,
+            AuthorityId::ManagerState => AtomicProtocolId::ManagerPublication,
+            AuthorityId::SocketTopology
+            | AuthorityId::SocketAssociation
+            | AuthorityId::SocketIo => AtomicProtocolId::SocketGateAssociation,
+            AuthorityId::SocketDescriptor => AtomicProtocolId::WorkerSocketIoOwnership,
+            AuthorityId::ControlObservation => AtomicProtocolId::ControlObservation,
+            AuthorityId::ResetBudget
+            | AuthorityId::SessionControl
+            | AuthorityId::SessionPoolTxV1
+            | AuthorityId::SessionPoolRxV1 => AtomicProtocolId::ControlPlaneStateOwnership,
+            AuthorityId::ProtocolTransmit => AtomicProtocolId::TransmitCompletion,
+            AuthorityId::ProtocolReceive => AtomicProtocolId::ReceiveReplay,
+            AuthorityId::IdentityAllocation => AtomicProtocolId::IdentityGeneration,
+            AuthorityId::Activity => AtomicProtocolId::ActivityPublication,
+            AuthorityId::Maintenance => AtomicProtocolId::MaintenanceDeadline,
+            AuthorityId::WakeGeneration | AuthorityId::WaitCoordination => {
+                AtomicProtocolId::WakeCoalescing
+            }
+            AuthorityId::ReceiverClaimV1 => AtomicProtocolId::ReceiverGeneration,
+            AuthorityId::RuntimeSupervisorV1 => AtomicProtocolId::ShutdownPublication,
+            AuthorityId::StatsPublication => AtomicProtocolId::StatsFinality,
+            AuthorityId::DiagnosticCounter | AuthorityId::Diagnostic => {
+                AtomicProtocolId::DiagnosticCounter
+            }
+        }
+    }
+}
+use atomic_protocol::atomic_protocol_for_authority;
+mod emergency;
+#[cfg(all(feature = "authority-audit", not(test)))]
+pub(crate) use emergency::audit_slot_emergency_failure_code;
+pub(crate) use emergency::{
+    EMERGENCY_CONTROL_SEND_KIND, EMERGENCY_DESCRIPTOR_CACHE_KIND, EMERGENCY_EPOCH_LANE_KIND,
+    EMERGENCY_EXPECTED_INSTANCE_SHIFT, EMERGENCY_EXPECTED_SHIFT,
+    EMERGENCY_FLOW_CLAIM_ABANDONED_KIND, EMERGENCY_FLOW_TOPOLOGY_KIND,
+    EMERGENCY_GROUP_PUBLICATION_KIND, EMERGENCY_HANDSHAKE_KIND, EMERGENCY_INSTANCE_MASK,
+    EMERGENCY_KIND_MASK, EMERGENCY_MANAGER_RESERVATION_KIND, EMERGENCY_MISSING_ORDINAL,
+    EMERGENCY_OBSERVED_INSTANCE_SHIFT, EMERGENCY_OBSERVED_SHIFT, EMERGENCY_OPERATION_ENTRY_KIND,
+    EMERGENCY_RECEIVER_CLAIM_KIND, EMERGENCY_RERESOLVE_KIND, EMERGENCY_RUNTIME_FATAL_KIND,
+    EMERGENCY_SEQUENCE_KIND, EMERGENCY_SHARED_RMW_KIND, EMERGENCY_SOCKET_TOPOLOGY_KIND,
+    EMERGENCY_STATS_KIND, emergency_secondary_failure_count, flow_claim_emergency_failure_code,
+    load_emergency_failure_code,
+};
+#[cfg(not(test))]
+pub(crate) use emergency::{
+    control_observation_emergency_failure_code, control_send_emergency_failure_code,
+    deferred_observation_emergency_failure_code, epoch_lane_emergency_failure_code,
+    flow_topology_emergency_failure_code, group_publication_emergency_failure_code,
+    handshake_emergency_failure_code, latch_emergency_failure_code,
+    manager_reservation_emergency_failure_code, receiver_claim_emergency_failure_code,
+    refcount_emergency_failure_code, reresolve_emergency_failure_code,
+    runtime_fatal_emergency_failure_code, runtime_fatal_emergency_failure_code_at,
+    runtime_static_fatal_emergency_failure_code, sequence_emergency_failure_code,
+    socket_io_owner_emergency_failure_code, socket_topology_emergency_failure_code,
+    stats_emergency_failure_code, wake_publication_emergency_failure_code,
+};
 mod catalog_validation;
+mod cleanup_liveness {
+    use super::InvariantId;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum CleanupPath {
+        RecoverableCleanupLiveness,
+        FatalShutdownLiveness,
+    }
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum LivenessRequirement {
+        Required,
+        Prohibited,
+        NotApplicable,
+    }
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) struct CleanupLivenessRecord {
+        pub(crate) invariant: InvariantId,
+        pub(crate) path: CleanupPath,
+        pub(crate) protocol_remains_usable: LivenessRequirement,
+        pub(crate) next_legitimate_owner_can_progress: LivenessRequirement,
+        pub(crate) protocol_remains_poisoned: LivenessRequirement,
+        pub(crate) new_normal_owner_admitted: LivenessRequirement,
+        pub(crate) waiters_can_wake_and_terminate: LivenessRequirement,
+    }
+}
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+mod mutex_loom;
 mod scopes;
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
-mod single_consumer_loom;
+mod single_consumer_loom {
+    use super::SingleConsumerTransferV1;
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::thread;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap|SINGLE-CONSUMER-TRANSFER-001|production-core|loom|authority::single_consumer_loom::single_consumer_bootstrap_moves_payload_to_exactly_one_runtime_owner"]
+    fn single_consumer_bootstrap_moves_payload_to_exactly_one_runtime_owner() {
+        loom::model(|| {
+            let consumed = Arc::new(AtomicUsize::new(0));
+            let token = SingleConsumerTransferV1::new(Arc::clone(&consumed));
+            let owner = thread::spawn(move || {
+                token.transfer().fetch_add(1, Ordering::AcqRel);
+            });
+            owner.join().expect("single consumer owner");
+            assert_eq!(consumed.load(Ordering::Acquire), 1);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "weakened bootstrap retained a second payload owner")]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap-clone-weakened|SINGLE-CONSUMER-TRANSFER-001|negative-control|loom|authority::single_consumer_loom::weakened_single_consumer_bootstrap_retains_caller_payload_clone"]
+    fn weakened_single_consumer_bootstrap_retains_caller_payload_clone() {
+        loom::model(|| {
+            let payload = Arc::new(());
+            let retained = Arc::clone(&payload);
+            let token = SingleConsumerTransferV1::new(payload);
+            let owner = thread::spawn(move || token.transfer());
+            let runtime_owner = owner.join().expect("runtime owner");
+            assert_eq!(
+                Arc::strong_count(&runtime_owner),
+                1,
+                "weakened bootstrap retained a second payload owner"
+            );
+            drop(retained);
+        });
+    }
+
+    #[test]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap-unwind|SINGLE-CONSUMER-TRANSFER-001|production-core|loom|authority::single_consumer_loom::single_consumer_bootstrap_worker_unwind_drops_untransferred_payload_once"]
+    fn single_consumer_bootstrap_worker_unwind_drops_untransferred_payload_once() {
+        loom::model(|| {
+            let payload = Arc::new(());
+            let observed = Arc::clone(&payload);
+            let token = SingleConsumerTransferV1::new(payload);
+            let owner = thread::spawn(move || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let _owned = token;
+                    panic!("injected bootstrap-owner unwind");
+                }))
+            });
+            assert!(owner.join().expect("bootstrap unwind actor").is_err());
+            assert_eq!(Arc::strong_count(&observed), 1);
+        });
+    }
+}
 mod synchronization;
+pub(crate) use synchronization::{
+    ReviewedSynchronizationBorrowV1, ReviewedSynchronizationOwnerV1, SealedConsumingTransactionV1,
+    assert_reviewed_synchronization_borrow_v1, assert_sealed_consuming_transaction_v1,
+};
 mod thread_owned;
 mod validation;
-mod wait_core;
-#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
-mod wait_core_loom;
 mod worker_audit;
 #[cfg(any(test, feature = "authority-audit"))]
 mod worker_audit_core;
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 mod worker_audit_core_loom;
 
+pub(crate) use cleanup_liveness::{CleanupLivenessRecord, CleanupPath, LivenessRequirement};
+pub(crate) use scopes::AuditedPollWait;
 pub(crate) use scopes::{
-    AuditedOperationScope, AuthorityChannelReceiver, AuthorityChannelSender, AuthorityQueue,
-    AuthorityScope, SingleConsumerBootstrap, bounded_authority_channel,
+    AuditedOperationScope, AuthorityScope, SingleConsumerTransferV1, clone_shared_owner,
+    shared_owner_allocation_bytes_v1,
+};
+#[cfg(test)]
+pub(crate) use scopes::{
+    reset_scope_abandonments_for_test, scope_abandonments_for_test, upgrade_shared_owner,
 };
 pub(crate) use synchronization::{
-    AuthorityAtomic, AuthorityCondvar, AuthorityMutex, AuthorityMutexGuard, AuthorityMutexGuardSet,
-    AuthorityOnceLock, audited_operation, audited_thread_sleep,
+    AuthorityAtomic, AuthorityOnceLock, ControlPlaneCellGuardV1, ControlPlaneCellV1,
+    EmergencyFailureLatch, audited_operation,
 };
-pub(crate) use thread_owned::ThreadOwned;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use synchronization::{AuthorityMutex, AuthorityMutexGuard};
+#[cfg(all(test, loom))]
+pub(crate) use synchronization::{
+    ModeledAuthorityContextV1, load_modeled_copy_cell, modeled_operation, store_modeled_copy_cell,
+};
+pub(crate) use thread_owned::{IdentityGenerationV1, ThreadOwned};
 #[cfg(test)]
 pub(crate) use validation::{
     acquisition_count_for_test, allocation_violation_count_for_authority_for_test,
-    allocation_violation_count_for_test, is_held_for_test, operation_count_for_test,
-    shared_rmw_count_for_test, wait_count_for_test,
+    allocation_violation_count_for_test, audit_failed_for_test,
+    first_audit_violation_code_for_test, is_held_for_test, operation_count_for_test,
+    protocol_rmw_count_for_test, shared_rmw_count_for_test,
 };
-pub(crate) use validation::{
-    emergency_failure_code, emergency_failure_report, emergency_failure_source, validate_catalog,
-};
+pub(crate) use validation::{emergency_failure_code, emergency_failure_report, validate_catalog};
 #[cfg(any(test, feature = "authority-audit"))]
 pub(crate) use worker_audit::AuditThreadRecord;
-pub(crate) use worker_audit::{AuditDirection, WorkerAuditIdentity, WorkerAuditRegistry};
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use worker_audit::WorkerAuditAggregationError;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use worker_audit::WorkerAuditFailureReasonV1;
+#[cfg(test)]
+pub(crate) use worker_audit::WorkerAuditValidationError;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use worker_audit::WorkerObservabilityAuditV1;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use worker_audit::worker_operation_violation_code;
+pub(crate) use worker_audit::{
+    AuditDirection, IcmpRealtimeAuditEvidenceV1, RunningAuditWorker, WorkerAuditIdentity,
+    WorkerAuditRegistry,
+};
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use worker_audit::{WorkerAuditInvariant, WorkerAuditPhase};
 
 #[cfg(any(test, feature = "authority-audit"))]
 mod audit_enabled;
 #[cfg(any(test, feature = "authority-audit"))]
+mod runtime_wait;
+#[cfg(test)]
+mod runtime_wait_tests;
+#[cfg(any(test, feature = "authority-audit"))]
 use audit_enabled as audit;
+#[cfg(test)]
+pub(crate) use audit_enabled::record_payload_copy;
+#[cfg(feature = "authority-audit")]
+pub(crate) use audit_enabled::runtime_wait_cycles;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use audit_enabled::runtime_wait_snapshots;
+#[cfg(any(test, feature = "authority-audit"))]
+pub(crate) use audit_enabled::{
+    audit_allocator_boundary, record_endpoint_normalization, record_forwarded_packet,
+    record_packet_admission, record_pipeline_stage, record_worker_phase, record_worker_ready,
+};
 #[cfg(not(any(test, feature = "authority-audit")))]
 mod audit_disabled;
 #[cfg(not(any(test, feature = "authority-audit")))]
 use audit_disabled as audit;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[repr(u8)]
-pub(crate) enum AuthorityId {
-    FlowRead,
-    FlowReservation,
-    FlowClaim,
-    FlowWrite,
-    ManagerTransaction,
-    ManagerState,
-    SocketTopology,
-    SocketAssociation,
-    SocketDescriptor,
-    SocketIo,
-    ControlObservation,
-    ProtocolTransmit,
-    ProtocolReceive,
-    ResetBudget,
-    SessionControl,
-    Activity,
-    Maintenance,
-    WakeGeneration,
-    ReceiverClaim,
-    WaitCoordination,
-    RuntimeSupervisor,
-    StatsPublication,
-    IdentityAllocation,
-    Pacing,
-    DiagnosticCounter,
-    Diagnostic,
+pub(crate) fn record_diagnostic_evidence(losses: u64, copies: u64, bytes: u64) {
+    audit::record_diagnostic_evidence(losses, copies, bytes);
 }
 
-impl AuthorityId {
-    const COUNT: usize = Self::Diagnostic as usize + 1;
+pub(crate) fn record_icmp_realtime_evidence(evidence: IcmpRealtimeAuditEvidenceV1) {
+    audit::record_icmp_realtime_evidence(evidence);
+}
 
-    const fn from_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(Self::FlowRead),
-            1 => Some(Self::FlowReservation),
-            2 => Some(Self::FlowClaim),
-            3 => Some(Self::FlowWrite),
-            4 => Some(Self::ManagerTransaction),
-            5 => Some(Self::ManagerState),
-            6 => Some(Self::SocketTopology),
-            7 => Some(Self::SocketAssociation),
-            8 => Some(Self::SocketDescriptor),
-            9 => Some(Self::SocketIo),
-            10 => Some(Self::ControlObservation),
-            11 => Some(Self::ProtocolTransmit),
-            12 => Some(Self::ProtocolReceive),
-            13 => Some(Self::ResetBudget),
-            14 => Some(Self::SessionControl),
-            15 => Some(Self::Activity),
-            16 => Some(Self::Maintenance),
-            17 => Some(Self::WakeGeneration),
-            18 => Some(Self::ReceiverClaim),
-            19 => Some(Self::WaitCoordination),
-            20 => Some(Self::RuntimeSupervisor),
-            21 => Some(Self::StatsPublication),
-            22 => Some(Self::IdentityAllocation),
-            23 => Some(Self::Pacing),
-            24 => Some(Self::DiagnosticCounter),
-            25 => Some(Self::Diagnostic),
-            _ => None,
+macro_rules! define_indexed_identity {
+    ($(#[$attribute:meta])* $visibility:vis enum $name:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$attribute])*
+        $visibility enum $name {
+            $($variant),+
         }
-    }
+
+        impl $name {
+            const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+            const COUNT: usize = Self::ALL.len();
+
+            const fn from_index(index: usize) -> Option<Self> {
+                if index < Self::COUNT {
+                    Some(Self::ALL[index])
+                } else {
+                    None
+                }
+            }
+        }
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,6 +311,7 @@ pub(crate) enum OwnershipModel {
     UniqueClaim,
 }
 
+#[cfg(any(test, feature = "authority-audit"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InstancePolicy {
     SingletonNonReentrant,
@@ -159,6 +319,7 @@ pub(crate) enum InstancePolicy {
     StrictAscending(InstanceKeyKind),
 }
 
+#[cfg(any(test, feature = "authority-audit"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InstanceKeyKind {
     Flow,
@@ -183,6 +344,7 @@ pub(crate) struct AuthorityRecord {
 }
 
 impl AuthorityRecord {
+    #[cfg(any(test, feature = "authority-audit"))]
     pub(crate) const fn instance_policy(self) -> InstancePolicy {
         match self.id {
             AuthorityId::FlowRead | AuthorityId::FlowWrite => {
@@ -196,7 +358,7 @@ impl AuthorityRecord {
             | AuthorityId::SocketAssociation
             | AuthorityId::SocketDescriptor
             | AuthorityId::SocketIo
-            | AuthorityId::ReceiverClaim => {
+            | AuthorityId::ReceiverClaimV1 => {
                 InstancePolicy::StrictAscending(InstanceKeyKind::SocketSlot)
             }
             AuthorityId::ControlObservation
@@ -206,144 +368,25 @@ impl AuthorityRecord {
             }
             AuthorityId::ProtocolTransmit
             | AuthorityId::ProtocolReceive
-            | AuthorityId::SessionControl => {
+            | AuthorityId::SessionControl
+            | AuthorityId::SessionPoolTxV1
+            | AuthorityId::SessionPoolRxV1 => {
                 InstancePolicy::StrictAscending(InstanceKeyKind::Session)
             }
             AuthorityId::StatsPublication => {
                 InstancePolicy::StrictAscending(InstanceKeyKind::Worker)
             }
             AuthorityId::ResetBudget => InstancePolicy::AtMostOne,
-            AuthorityId::FlowClaim
+            AuthorityId::FlowClaimV1
+            | AuthorityId::ReadyPublicationFinality
             | AuthorityId::Maintenance
             | AuthorityId::WaitCoordination
-            | AuthorityId::RuntimeSupervisor
+            | AuthorityId::RuntimeSupervisorV1
             | AuthorityId::IdentityAllocation
-            | AuthorityId::Pacing
             | AuthorityId::DiagnosticCounter
             | AuthorityId::Diagnostic => InstancePolicy::SingletonNonReentrant,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[repr(u8)]
-pub(crate) enum InvariantId {
-    SendCompletion,
-    GroupPublication,
-    ReceiverTransfer,
-    ControlObservation,
-    StaleAssociationRetry,
-    HandshakeCompletion,
-    RecoveryPayload,
-    StatsFinality,
-    ShutdownPublication,
-    ThreadOutcomePublication,
-    FlowReaderDrain,
-    SocketIoDrain,
-    FifoReservation,
-    DescriptorCacheOwnership,
-    DescriptorRevocation,
-    ReresolvePublication,
-    MaintenancePublication,
-    PacingPublication,
-    FlowClaimOwnership,
-    AuditSlotPublication,
-    SingleConsumerTransfer,
-    AssociationStateCohesion,
-    FlowTopologyTypestate,
-    SocketRetirementTypestate,
-    WorkerStateTransaction,
-    DiagnosticCapture,
-}
-
-impl InvariantId {
-    const COUNT: usize = Self::DiagnosticCapture as usize + 1;
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum TypeIdentity {
-    SendCompletionCore,
-    GroupPublicationCore,
-    GroupPublicationTransaction,
-    ReceiverTransferCore,
-    ObservationLifecycleCore,
-    ObservedStaleRetry,
-    HandshakeCommitCore,
-    RecoverySendCore,
-    StatsFinalityCore,
-    ShutdownPublicationCore,
-    ThreadOutcomeCore,
-    FlowTopologyCoordinator,
-    FlowRuntimeState,
-    GlobalSyncPacer,
-    ManagedSocket,
-    ManagedSocketInner,
-    DescriptorCacheCore,
-    ReresolvePublicationCore,
-    WorkerDescriptorCache,
-    FifoReservationCore,
-    RuntimeSupervisor,
-    ReceiveSession,
-    DescriptorOwner,
-    ManagedReceiver,
-    ManagerMetadata,
-    FlowSnapshot,
-    PreparedReresolveGroup,
-    FlowVisibilityLease,
-    DeferredPeerControl,
-    OwnedPayload,
-    StatsPublicationQueue,
-    ShutdownCause,
-    FlowClaimOwnershipCore,
-    AuditSlotPublicationCore,
-    SingleConsumerBootstrap,
-    AssociationAuthorityState,
-    StatsSealingTransaction,
-    FlowTopologyTransaction,
-    SocketRetirementTransaction,
-    WorkerStateTransaction,
-    DiagnosticCaptureTransaction,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum FieldIdentity {
-    SendStates,
-    SendAllocation,
-    SendRetirement,
-    DeferredControl,
-    Receiver,
-    ReceiverGeneration,
-    ReceiverOwner,
-    ObservationState,
-    ObservationBinding,
-    RetryPayload,
-    RetryIdentity,
-    HandshakePayload,
-    HandshakePhase,
-    RecoveryPayload,
-    RecoveryPhase,
-    ShutdownState,
-    ThreadOutcome,
-    GateState,
-    GateLanes,
-    ReservationTickets,
-    DescriptorGeneration,
-    DescriptorAcknowledgements,
-    DescriptorOwner,
-    CachedDescriptor,
-    DescriptorCacheRegistration,
-    DescriptorCacheEpoch,
-    ReresolveManagerBundle,
-    ReresolveFlowVisibility,
-    FlowClaimState,
-    AuditSlotState,
-    AuditSlotPayload,
-    SingleConsumerValue,
-    AssociationPair,
-    WorkerStateBundle,
-    DiagnosticManagerSnapshot,
-    DiagnosticFlowLease,
-    DiagnosticFlowSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -355,38 +398,49 @@ pub(crate) enum FunctionIdentity {
     SendCompleteFailure,
     SendRequestRetirement,
     SendCompleteRetirement,
+    SendBindingAcquire,
+    SendBindingRelease,
+    SendBindingRebind,
+    RelayReplyReserve,
+    RelayReplyPublish,
+    RelayReplyConsume,
+    RelayReplyBackendTerminal,
+    RelayReplyReclaim,
     GroupNew,
     GroupSocketTransitionsApplied,
     GroupManagerStatePrepared,
     GroupSessionCommitted,
     GroupPublishCommitted,
-    GroupRollback,
-    GroupPoison,
+    GroupAbandonFatal,
     ReceiverClaim,
     ReceiverPublishReplacement,
     ReceiverTransferToOwner,
     ReceiverOwnerExit,
     ObservationBegin,
-    ObservationFinishReceive,
+    ObservationReceiveSucceeded,
+    ObservationPublishExact,
     ObservationBlocksExact,
-    ObservationClear,
-    StaleRetryNew,
-    StaleRetryAuthorizeTransition,
-    StaleRetryReconciled,
-    StaleRetryAuthorize,
-    StaleRetryComplete,
+    ObservationClearUnrelated,
     HandshakeNew,
-    HandshakeManagerPublished,
-    HandshakeCommitSession,
-    HandshakeBeginSend,
-    HandshakeCompleteSuccess,
-    HandshakeCompleteFailure,
+    HandshakeManagerSessionCommit,
+    HandshakeActivationSend,
+    HandshakeSendSucceeded,
+    HandshakeSendFailed,
     HandshakeRollback,
+    ControlSendLease,
+    ControlSendRecordSequence,
+    ControlSendResolve,
+    ControlSendCancel,
+    ControlSendExecute,
     RecoveryNew,
-    RecoveryLeaseDue,
-    RecoveryPrepareSequence,
+    RecoveryBeginAttempt,
     RecoveryCompleteSend,
+    RecoveryResolveAttempt,
     RecoveryObserveRecognition,
+    CandidateReplyComplete,
+    SyncPayloadComplete,
+    WakePublicationResolve,
+    OutboundDataResolve,
     StatsNew,
     StatsClaim,
     StatsBeginSealing,
@@ -395,51 +449,73 @@ pub(crate) enum FunctionIdentity {
     StatsAcceptNext,
     StatsAcknowledge,
     StatsAbandon,
+    StatsFinalPublicationExecute,
+    StatsReserveReceive,
+    StatsPublishReceived,
+    StatsCompleteReceive,
+    StatsExcludeReceive,
+    StatsReadFrontier,
+    StatsPopComplete,
     ShutdownPublishFatal,
+    ProcessDeadlineArm,
+    ProcessDeadlineObserve,
+    ProcessDeadlineCompleteAfterRetirement,
     WorkerTerminationBegin,
     WorkerTerminationComplete,
     FlowCloseAndDrain,
+    FlowReaderAcquire,
     FlowReaderRelease,
+    FlowSnapshotPublish,
+    FlowSnapshotRead,
+    ActivityGenerationAdvance,
     SocketCloseAndDrain,
+    SocketIoAcquire,
     SocketIoRelease,
     ReservationAllocate,
     ReservationCancel,
     ReservationRelease,
     ReservationDrop,
-    DescriptorCacheRegister,
-    DescriptorCacheAcknowledge,
-    DescriptorCacheUnregister,
+    WorkerSocketIoPrepare,
+    WorkerSocketIoRetire,
+    ReceiveBufferBegin,
+    ReceiveBufferReturnLocal,
+    ReceiveBufferDrainLocal,
+    ReceiveBufferRetire,
     ReresolveNew,
     ReresolvePublishManager,
     ReresolvePublishFlow,
-    DescriptorRequestRevocation,
-    DescriptorAcknowledgeRevocation,
     SupervisorEnforceDeadline,
+    ReplayBind,
     ReplayAdmit,
-    ReplayReset,
+    ReplayRetire,
     MaintenancePublish,
     MaintenanceRead,
+    IcmpTimingPublish,
+    IcmpTimingAcquire,
     IdentityAllocate,
     IdentityRead,
-    PacingPublish,
-    PacingRead,
     DiagnosticIncrement,
     DiagnosticRead,
-    DescriptorCacheClone,
-    DescriptorCacheUpgrade,
-    RetireDescriptorAfterRevocation,
+    PrinterReadinessPublish,
+    PrinterReadinessAwait,
+    RuntimeStopPublish,
+    RuntimeStopRead,
     FlowClaimReserve,
-    FlowClaimCommit,
-    FlowClaimTake,
-    FlowClaimRelease,
+    FlowClaimPrepareManager,
+    FlowClaimEnterManager,
+    FlowClaimFinishManagerSuccess,
+    FlowClaimFinishManagerFailure,
+    FlowClaimCancelBeforeManager,
+    FlowClaimReleaseAfterManager,
+    FlowClaimReleaseActive,
+    FlowClaimAbandon,
+    FlowClaimEstablishClientFlow,
     AuditSlotRegister,
     AuditSlotBegin,
     AuditSlotSeal,
     AuditSlotAbandon,
     SingleConsumerTransfer,
     AssociationPublish,
-    WorkerStateRun,
-    DiagnosticCaptureRun,
     FlowTopologyApplySockets,
     FlowTopologyPrepareManager,
     FlowTopologyCommitSession,
@@ -447,6 +523,58 @@ pub(crate) enum FunctionIdentity {
     SocketRetireDescriptor,
     SocketBindReplacement,
     SocketPublishRetirement,
+    ReadinessConstruct,
+    ReadinessWorkersSpawned,
+    ReadinessActivate,
+    ReadinessPublish,
+    ReadinessAwait,
+    ReadinessServe,
+    ReadinessFail,
+    FlowReservationFinishRecoverable,
+    ReadyPublicationFinalityClaim,
+    ReadyPublicationFinalityPublish,
+    ReadyPublicationFinalityRead,
+    ReadyCandidateStartClaim,
+    ReadyCandidateStartRelease,
+    DiagnosticTryPublish,
+    DiagnosticDrain,
+    DiagnosticDetailClaim,
+    DiagnosticDetailReturn,
+    DiagnosticProducerSeal,
+    DiagnosticFinalizationRequest,
+    DiagnosticFinalDrain,
+    DiagnosticSinkPrepare,
+    DiagnosticSinkDegrade,
+    DiagnosticSinkConstruct,
+    DiagnosticSinkHandoff,
+    DiagnosticSinkEmit,
+    DiagnosticSinkDrop,
+    SessionPoolTxAcquire,
+    SessionPoolTxMaintain,
+    SessionPoolTxObserveControl,
+    SessionPoolTxRollover,
+    SessionPoolTxDeplete,
+    SessionPoolRxAcquire,
+    SessionPoolRxAdmit,
+    SessionPoolRxAcknowledge,
+    SessionPoolRxPromote,
+    SessionActivationConstruct,
+    SessionActivationStageTx,
+    SessionActivationStageRx,
+    SessionActivationCommitTx,
+    SessionActivationCommitRx,
+    SessionActivationPublish,
+    SessionActivationAbandon,
+    ControlWakePublish,
+    ControlWakeBeginDrain,
+    ControlWakeRecheck,
+    ControlWakeClose,
+    ControlPlaneStateClaim,
+    ControlPlaneStateRelease,
+    RuntimeWaitAuditRead,
+    RuntimeWaitAuditWrite,
+    EmergencyFailureLatchPublish,
+    EmergencyFailureLatchRead,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -467,46 +595,40 @@ pub(crate) enum ResourceIdentity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LifecycleOwnershipRecord {
     pub(crate) invariant: InvariantId,
-    pub(crate) loom_class: LoomEvidenceClass,
     pub(crate) owner: TypeIdentity,
+    /// Concrete physical owners, including consuming-transfer typestates.
+    pub(crate) resource_owners: &'static [TypeIdentity],
     pub(crate) resources: &'static [ResourceIdentity],
+    pub(crate) aliases: &'static [LifecycleResourceAlias],
     pub(crate) acquisition_methods: &'static [FunctionIdentity],
     pub(crate) mutation_methods: &'static [FunctionIdentity],
     pub(crate) terminal_methods: &'static [FunctionIdentity],
+    pub(crate) irreversible_points: &'static [FunctionIdentity],
+    pub(crate) success_dispositions: &'static [FunctionIdentity],
+    pub(crate) failure_dispositions: &'static [FunctionIdentity],
+    pub(crate) drop_disposition: LifecycleDropDisposition,
     pub(crate) runtime_entry_points: &'static [FunctionIdentity],
     pub(crate) loom_entry_points: &'static [FunctionIdentity],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LoomEvidenceClass {
-    ProductionCore,
-    PrimitiveOnly,
-    NegativeControl,
-    ExplanatoryModel,
+pub(crate) struct LifecycleResourceAlias {
+    pub(crate) resource_owner: TypeIdentity,
+    pub(crate) resource_field: FieldIdentity,
+    pub(crate) alias_owner: TypeIdentity,
+    pub(crate) alias_field: FieldIdentity,
+    pub(crate) alias_source_field: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DiagnosticClass {
-    AuthorityEdge,
-    ResourceOwnership,
-    BadTerminalState,
+pub(crate) enum LifecycleDropDisposition {
+    NoOwnedDrop,
+    InertAfterExplicitTerminal,
+    RecoverableCancellationBeforeIrreversible,
+    EmergencyFatalLatchIfArmed,
+    ObservationalDegradation,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BadStateId {
-    StrandedDeferredControl,
-    MixedReresolvePublication,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NegativeControlExpectation {
-    pub(crate) invariant: InvariantId,
-    pub(crate) diagnostic_class: DiagnosticClass,
-    pub(crate) source: FunctionIdentity,
-    pub(crate) offending_edge: Option<BlockingEdge>,
-    pub(crate) resource: Option<ResourceIdentity>,
-    pub(crate) bad_terminal_state: Option<BadStateId>,
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct BlockingEdge {
     pub(crate) from: AuthorityId,
@@ -517,20 +639,16 @@ pub(crate) struct CoholdRule {
     pub(crate) held: AuthorityId,
     pub(crate) acquired: AuthorityId,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub(crate) enum WaitId {
-    FlowReadersDrain,
-    SocketIoDrain,
-    SocketTopologyPublication,
-    FifoReservation,
-    SupervisorTerminal,
-    StatsFinalMarkers,
-    DescriptorRevocation,
-}
-
-impl WaitId {
-    const COUNT: usize = Self::DescriptorRevocation as usize + 1;
+define_indexed_identity! {
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    #[repr(u8)]
+    pub(crate) enum WaitId {
+        FlowReadersDrain,
+        FifoReservation,
+        SupervisorTerminal,
+        StatsFinalMarkers,
+        RuntimeStartup,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -554,74 +672,6 @@ pub(crate) struct WaitProtocolRecord {
     pub(crate) teardown: FunctionIdentity,
     pub(crate) loom_invariant: InvariantId,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub(crate) enum PublicationId {
-    FlowGateSnapshot,
-    SocketGateAssociation,
-    ReceiverGeneration,
-    DescriptorGeneration,
-    TransmitSequence,
-    ActivityLane,
-    IdleTimeoutTransition,
-    ControlObservationLane,
-    WakeGeneration,
-    ShutdownState,
-    StatsProducerLifecycle,
-    ReservationOwnership,
-    ThreadOutcome,
-    StatsNotification,
-    MaintenanceDeadline,
-    ListenerReplacement,
-}
-
-impl PublicationId {
-    const COUNT: usize = Self::ListenerReplacement as usize + 1;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PublicationRecord {
-    pub(crate) id: PublicationId,
-    pub(crate) linearization: &'static str,
-    pub(crate) ordering: &'static str,
-    pub(crate) overflow: &'static str,
-    pub(crate) aba_prevention: &'static str,
-    pub(crate) shutdown_interaction: &'static str,
-    pub(crate) rollback_advances_epoch: bool,
-    pub(crate) stale_rejected: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[repr(u8)]
-pub(crate) enum AtomicProtocolId {
-    FlowGateSnapshot,
-    ReservationOwnership,
-    FlowClaimOwnership,
-    ManagerPublication,
-    SocketGateAssociation,
-    DescriptorCacheOwnership,
-    DescriptorGeneration,
-    ReceiverGeneration,
-    TransmitCompletion,
-    ReceiveReplay,
-    ControlObservation,
-    ActivityPublication,
-    MaintenanceDeadline,
-    MaintenanceRepairOwnership,
-    WakeCoalescing,
-    ShutdownPublication,
-    ThreadOutcome,
-    AuditSlotPublication,
-    StatsFinality,
-    IdentityGeneration,
-    PacingDeadline,
-    DiagnosticCounter,
-}
-
-impl AtomicProtocolId {
-    const COUNT: usize = Self::DiagnosticCounter as usize + 1;
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AtomicRole {
     DiagnosticOnly,
@@ -704,6 +754,7 @@ impl EffectSet {
         self.0 & other.0 == other.0
     }
 }
+define_indexed_identity! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub(crate) enum OperationId {
@@ -715,17 +766,26 @@ pub(crate) enum OperationId {
     SocketLocalInspection,
     SocketConfigure,
     SocketCaptureEnable,
-    Poll,
+    AllowedIngressWait,
+    AllowedReadinessWait,
+    AllowedShutdownWait,
     SocketSend,
     SocketReceive,
     WakeSocketSend,
     WakeSocketReceive,
     TopologyDrain,
-    ThreadSleep,
+    SleepWithRunnableWork,
+    MutexLock,
+    MutexTryLock,
     CondvarWait,
+    ConditionNotify,
     SupervisorHintSend,
     ChannelSend,
+    ChannelTrySend,
     ChannelReceive,
+    ChannelTryReceive,
+    DescriptorRetirementTryPublish,
+    DescriptorRetirementTryReceive,
     Allocator,
     Formatting,
     Logging,
@@ -734,16 +794,33 @@ pub(crate) enum OperationId {
     RefcountFinalize,
     SocketDescriptorClose,
     ThreadJoin,
+    ControlWakeHint,
+    ControlWakeWait,
+    StatsWakeHint,
+    StatsDeadlineWait,
+    DiagnosticWakeHint,
+    DiagnosticDeadlineWait,
     StatsFlush,
-    FixedQueue,
+    StatsQueueTryPublish,
+    StatsQueueDrain,
+    MaintenanceHintTryPublish,
+    DiagnosticCapturePrefix,
+    DiagnosticTryPublish,
+    DiagnosticReadinessPublish,
+    DiagnosticDrain,
+    DiagnosticDetailReturn,
+    DiagnosticDetailReclaim,
+    DiagnosticLossCounter,
+    DiagnosticRender,
+    DiagnosticSinkWrite,
+    StatsOutputTryPublish,
     ProcessImmediateExit,
+    PipelineCheckpoint,
     PipelineBarrier,
     RefcountClone,
     RefcountUpgrade,
+    RefcountDecrement,
 }
-
-impl OperationId {
-    const COUNT: usize = Self::RefcountUpgrade as usize + 1;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -764,7 +841,7 @@ pub(crate) enum BlockingClass {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WatchdogOwner {
-    RuntimeSupervisor,
+    RuntimeSupervisorV1,
     ParentProcess,
 }
 
@@ -772,6 +849,7 @@ pub(crate) enum WatchdogOwner {
 pub(crate) enum InterruptMechanism {
     NoneRequired,
     WakeDescriptor,
+    PersistentThreadWake,
     ConditionVariableNotification,
     ProcessTermination,
 }
@@ -807,6 +885,7 @@ pub(crate) struct OperationRequirement {
     pub(crate) authority: AuthorityId,
 }
 
+define_indexed_identity! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub(crate) enum SharedRmwId {
@@ -816,18 +895,26 @@ pub(crate) enum SharedRmwId {
     ManagedSocketLifetimePin,
     DescriptorReferenceCount,
     TransmitSequenceAllocation,
-    StatsQueuePublication,
-    GlobalCadencePacing,
+    SameSessionReplayAdmission,
+    TransmitSessionBindingOwnership,
+    RelayReplyCorrelation,
+    ActivityGenerationAdvance,
+    StatsFrontierReservation,
+    StatsFrontierCertification,
 }
-
-impl SharedRmwId {
-    const COUNT: usize = Self::GlobalCadencePacing as usize + 1;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SharedRmwDisposition {
     Approved,
     Forbidden,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RmwSemanticValidity {
+    Until(FunctionIdentity),
+    OwnerLifetime,
+    CandidatesStrictlyBeforeCertification,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -838,93 +925,17 @@ pub(crate) struct SharedRmwRecord {
     pub(crate) directional: bool,
     pub(crate) stable_path: bool,
     pub(crate) disposition: SharedRmwDisposition,
-    pub(crate) contract: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DropClass {
-    Trivial,
-    BoundedInfallible,
-    AuthorityCleanup,
-    PotentiallyAllocating,
-    PotentiallyBlocking,
-    UnboundedContainer,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ReferenceCountOwnershipRecord {
-    pub(crate) resource: ResourceIdentity,
-    pub(crate) wrapper: TypeIdentity,
-    pub(crate) clone_methods: &'static [FunctionIdentity],
-    pub(crate) upgrade_methods: &'static [FunctionIdentity],
-    pub(crate) permitted_authorities: &'static [AuthorityId],
-    pub(crate) retirement_owner: TypeIdentity,
-    pub(crate) final_drop_owner: TypeIdentity,
-    pub(crate) final_drop_method: FunctionIdentity,
-    pub(crate) final_drop_class: DropClass,
+    pub(crate) structural_contract: &'static str,
+    pub(crate) linearization: Option<FunctionIdentity>,
+    pub(crate) validity: Option<RmwSemanticValidity>,
+    pub(crate) semantic_invariant: InvariantId,
 }
 pub(crate) trait AuthoritySpec: tags::Sealed + 'static {
     const RECORD: AuthorityRecord;
     const ATOMIC_PROTOCOL: AtomicProtocolId;
 }
 
-const fn atomic_protocol_for_authority(id: AuthorityId) -> AtomicProtocolId {
-    match id {
-        AuthorityId::FlowRead | AuthorityId::FlowWrite => AtomicProtocolId::FlowGateSnapshot,
-        AuthorityId::FlowReservation | AuthorityId::ManagerTransaction => {
-            AtomicProtocolId::ReservationOwnership
-        }
-        AuthorityId::FlowClaim => AtomicProtocolId::FlowClaimOwnership,
-        AuthorityId::ManagerState => AtomicProtocolId::ManagerPublication,
-        AuthorityId::SocketTopology | AuthorityId::SocketAssociation | AuthorityId::SocketIo => {
-            AtomicProtocolId::SocketGateAssociation
-        }
-        AuthorityId::SocketDescriptor => AtomicProtocolId::DescriptorGeneration,
-        AuthorityId::ControlObservation => AtomicProtocolId::ControlObservation,
-        AuthorityId::ProtocolTransmit => AtomicProtocolId::TransmitCompletion,
-        AuthorityId::ProtocolReceive | AuthorityId::SessionControl => {
-            AtomicProtocolId::ReceiveReplay
-        }
-        AuthorityId::ResetBudget | AuthorityId::IdentityAllocation => {
-            AtomicProtocolId::IdentityGeneration
-        }
-        AuthorityId::Activity => AtomicProtocolId::ActivityPublication,
-        AuthorityId::Maintenance => AtomicProtocolId::MaintenanceDeadline,
-        AuthorityId::WakeGeneration | AuthorityId::WaitCoordination => {
-            AtomicProtocolId::WakeCoalescing
-        }
-        AuthorityId::ReceiverClaim => AtomicProtocolId::ReceiverGeneration,
-        AuthorityId::RuntimeSupervisor => AtomicProtocolId::ShutdownPublication,
-        AuthorityId::StatsPublication => AtomicProtocolId::StatsFinality,
-        AuthorityId::Pacing => AtomicProtocolId::PacingDeadline,
-        AuthorityId::DiagnosticCounter | AuthorityId::Diagnostic => {
-            AtomicProtocolId::DiagnosticCounter
-        }
-    }
-}
-
 pub(crate) mod tags;
-
-fn publish_poison(id: AuthorityId) {
-    crate::runtime_support::publish_process_fatal(format_args!(
-        "synchronization authority {id:?} is poisoned"
-    ));
-}
-
-#[cfg(any(test, feature = "authority-audit"))]
-pub(crate) fn audit_allocator_boundary() {
-    audit::allocator_boundary();
-}
-
-#[cfg(any(test, feature = "authority-audit"))]
-pub(crate) fn record_pipeline_stage(direction: bool, stage: usize) {
-    audit::record_pipeline_stage(direction, stage);
-}
-
-#[cfg(any(test, feature = "authority-audit"))]
-pub(crate) fn record_payload_copy() {
-    audit::record_payload_copy();
-}
 
 #[cfg(all(test, not(miri)))]
 mod tests;

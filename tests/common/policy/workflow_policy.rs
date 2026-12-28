@@ -1,9 +1,20 @@
+use crate::common::policy::portable_policy::DockerfilePolicy;
+use crate::common::source_layout_policy::tracked_repository_paths;
+use pkthere_repository_policy::{
+    FREEBSD_VM_ACTION, active_workflow_job_command_count, possible_workflow_command_count,
+    workflow_step_is_active,
+};
+pub(super) use pkthere_repository_policy::{
+    active_workflow_command_count as active_command_count,
+    unauthorized_workflow_process_count as unauthorized_process_count,
+};
 use serde_yaml_ng::Value;
 
 use super::{read, repo_root};
 
 const APPROVED_CI_ACTIONS: &[&str] = &[
     "./.github/actions/enable_icmp_ping",
+    "./.github/actions/setup_rust",
     "Swatinem/rust-cache@v2",
     "actions/cache/restore@v6",
     "actions/cache/save@v6",
@@ -14,16 +25,8 @@ const APPROVED_CI_ACTIONS: &[&str] = &[
     "docker/build-push-action@v7",
     "docker/setup-buildx-action@v4",
     "dtolnay/rust-toolchain@v1",
-    "vmactions/freebsd-vm@v1.5.2",
+    FREEBSD_VM_ACTION,
 ];
-
-fn active(step: &Value) -> bool {
-    match step.get("if") {
-        Some(Value::Bool(false)) => false,
-        Some(Value::String(condition)) if condition.trim().eq_ignore_ascii_case("false") => false,
-        _ => true,
-    }
-}
 
 fn jobs(workflow: &Value) -> &serde_yaml_ng::Mapping {
     workflow
@@ -46,75 +49,13 @@ fn steps(job: &Value) -> &[Value] {
 }
 
 fn active_steps(job: &Value) -> impl Iterator<Item = &Value> {
-    steps(job).iter().filter(|step| active(step))
-}
-
-fn executable_blocks(step: &Value) -> impl Iterator<Item = &str> {
-    let direct = step.get("run").and_then(Value::as_str);
-    let action_inputs = ["prepare", "run"].into_iter().filter_map(|name| {
-        step.get("with")
-            .and_then(|configuration| configuration.get(name))
-            .and_then(Value::as_str)
-    });
-    direct.into_iter().chain(action_inputs)
-}
-
-fn executable_processes(step: &Value) -> impl Iterator<Item = &str> {
-    let direct = step.get("run").and_then(Value::as_str);
-    let action_run = step
-        .get("with")
-        .and_then(|configuration| configuration.get("run"))
-        .and_then(Value::as_str);
-    direct.into_iter().chain(action_run)
-}
-
-fn executable_lines(step: &Value) -> impl Iterator<Item = &str> {
-    executable_blocks(step)
-        .flat_map(str::lines)
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-}
-
-pub(super) fn active_command_count(workflow: &Value, needle: &str) -> usize {
-    jobs(workflow)
-        .values()
-        .flat_map(active_steps)
-        .flat_map(executable_lines)
-        .map(|line| line.matches(needle).count())
-        .sum()
-}
-
-pub(super) fn unauthorized_process_count(workflow: &Value) -> usize {
-    jobs(workflow)
-        .values()
-        .flat_map(active_steps)
-        .map(|step| {
-            let unauthorized_runs = executable_processes(step)
-                .filter(|command| {
-                    let command = command.trim();
-                    !command.starts_with("python -m ci.pkthere_ci ")
-                        && !command.starts_with("python3 -m ci.pkthere_ci ")
-                        && !command.starts_with("python3.13 -m ci.pkthere_ci ")
-                })
-                .count();
-            let unauthorized_prepare = step
-                .get("with")
-                .and_then(|configuration| configuration.get("prepare"))
-                .and_then(Value::as_str)
-                .is_some_and(|prepare| {
-                    step.get("uses").and_then(Value::as_str) != Some("vmactions/freebsd-vm@v1.5.2")
-                        || prepare != "/bin/sh .github/scripts/prepare_freebsd_ci.sh v1"
-                });
-            unauthorized_runs + usize::from(unauthorized_prepare)
-        })
-        .sum()
+    steps(job)
+        .iter()
+        .filter(|step| workflow_step_is_active(step))
 }
 
 fn active_job_command_count(workflow: &Value, job_name: &str, needle: &str) -> usize {
-    active_steps(job(workflow, job_name))
-        .flat_map(executable_lines)
-        .map(|line| line.matches(needle).count())
-        .sum()
+    active_workflow_job_command_count(workflow, job_name, needle)
 }
 
 fn named_step<'a>(workflow: &'a Value, job_name: &str, step_name: &str) -> &'a Value {
@@ -143,13 +84,86 @@ fn assert_approved_action_tags(workflow: &Value) {
     }
 }
 
+fn validate_checkout_submodules(workflow: &Value) -> Result<(), &'static str> {
+    let mut checkout_count = 0;
+    for step in jobs(workflow).values().flat_map(active_steps) {
+        let Some(action) = step.get("uses").and_then(Value::as_str) else {
+            continue;
+        };
+        if action.split_once('@').map(|(name, _)| name) != Some("actions/checkout") {
+            continue;
+        }
+        checkout_count += 1;
+        if step
+            .get("with")
+            .and_then(|with| with.get("submodules"))
+            .and_then(Value::as_str)
+            != Some("recursive")
+        {
+            return Err("every active checkout must initialize submodules recursively");
+        }
+    }
+    if checkout_count == 0 {
+        return Err("workflow has no active source checkout");
+    }
+    Ok(())
+}
+
+fn validate_rust_setup_action(action: &Value) -> Result<(), &'static str> {
+    let runs = action.get("runs").ok_or("missing composite runs")?;
+    if runs.as_mapping().is_none_or(|map| map.len() != 2)
+        || runs.get("using").and_then(Value::as_str) != Some("composite")
+    {
+        return Err("Rust setup must be a composite with only its declared steps");
+    }
+    let steps = runs
+        .get("steps")
+        .and_then(Value::as_sequence)
+        .ok_or("missing Rust setup steps")?;
+    let [step] = steps.as_slice() else {
+        return Err("Rust setup must execute exactly one action");
+    };
+    if step.as_mapping().is_none_or(|map| map.len() != 2)
+        || step.get("uses").and_then(Value::as_str) != Some("dtolnay/rust-toolchain@v1")
+        || step
+            .get("with")
+            .and_then(Value::as_mapping)
+            .is_none_or(|map| map.len() != 1)
+        || step
+            .get("with")
+            .and_then(|value| value.get("toolchain"))
+            .and_then(Value::as_str)
+            != Some("stable")
+    {
+        return Err("Rust setup must install only the stable toolchain");
+    }
+    if action.get("inputs").is_some() || action.get("outputs").is_some() {
+        return Err("Rust setup must not expose alternate behavior");
+    }
+    Ok(())
+}
+
 fn assert_canonical_workflow_inventory(root: &std::path::Path) {
-    let paths = crate::common::source_layout_policy::tracked_repository_paths()
+    let path = canonical_workflow_path(root);
+    let metadata =
+        std::fs::symlink_metadata(root.join(&path)).expect("canonical workflow metadata");
+    assert!(
+        metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
+        "canonical workflow must be a regular non-symlink file"
+    );
+}
+
+pub(super) fn canonical_workflow_path(root: &std::path::Path) -> std::path::PathBuf {
+    let paths = tracked_repository_paths()
         .into_iter()
         .filter_map(|path| {
-            path.strip_prefix(root)
-                .ok()
-                .map(std::path::Path::to_path_buf)
+            if path.is_absolute() {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(std::path::Path::to_path_buf)
+            } else {
+                Some(path)
+            }
         })
         .filter(|path| path.starts_with(".github/workflows"))
         .map(|path| path.to_string_lossy().replace('\\', "/"))
@@ -159,16 +173,19 @@ fn assert_canonical_workflow_inventory(root: &std::path::Path) {
         canonical_workflow_paths(&path_refs).is_ok(),
         "WORKFLOW-CANONICAL-OWNER-001: rust.yml must be the sole workflow owner"
     );
-    let metadata =
-        std::fs::symlink_metadata(root.join(&paths[0])).expect("canonical workflow metadata");
-    assert!(
-        metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
-        "canonical workflow must be a regular non-symlink file"
-    );
+    paths
+        .into_iter()
+        .next()
+        .expect("canonical workflow path")
+        .into()
 }
 
 pub(super) fn canonical_workflow_paths(paths: &[&str]) -> Result<(), &'static str> {
-    if paths == [".github/workflows/rust.yml"] {
+    if paths.len() == 1
+        && paths[0]
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| matches!(extension, "yml" | "yaml"))
+    {
         Ok(())
     } else {
         Err("WORKFLOW-CANONICAL-OWNER-001")
@@ -178,7 +195,8 @@ pub(super) fn canonical_workflow_paths(paths: &[&str]) -> Result<(), &'static st
 pub(super) fn assert_ci_workflow_has_executable_semantics() {
     let root = repo_root();
     assert_canonical_workflow_inventory(&root);
-    let workflow: Value = serde_yaml_ng::from_str(&read(&root.join(".github/workflows/rust.yml")))
+    let workflow_path = canonical_workflow_path(&root);
+    let workflow: Value = serde_yaml_ng::from_str(&read(&root.join(workflow_path)))
         .expect("parse Rust workflow YAML");
 
     assert_eq!(
@@ -187,9 +205,19 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "Rust workflow executable processes must delegate to the canonical runner"
     );
     assert_approved_action_tags(&workflow);
+    validate_checkout_submodules(&workflow).expect("recursive source checkout policy");
+    let action_path = root.join(".github/actions/setup_rust/action.yml");
+    let action_metadata =
+        std::fs::symlink_metadata(&action_path).expect("Rust setup action metadata");
+    assert!(action_metadata.file_type().is_file());
+    let action: Value =
+        serde_yaml_ng::from_str(&read(&action_path)).expect("parse Rust setup action");
+    validate_rust_setup_action(&action).expect("stable Rust setup action policy");
 
     for (name, timeout) in [
         ("quality", 30),
+        ("authority-audit", 30),
+        ("allocation-audit", 30),
         ("msrv", 30),
         ("macos-profile", 30),
         ("miri-production-units", 30),
@@ -211,6 +239,8 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "-m ci.pkthere_ci aarch64-musl",
         "-m ci.pkthere_ci alpine-build",
         "-m ci.pkthere_ci alpine-runtime",
+        "-m ci.pkthere_ci allocation-audit",
+        "-m ci.pkthere_ci authority-audit-deep",
         "-m ci.pkthere_ci bootstrap-quality-tools",
         "-m ci.pkthere_ci ci-tool-outputs",
         "-m ci.pkthere_ci quality",
@@ -255,7 +285,7 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "sudo apt-get",
     ] {
         assert_eq!(
-            active_command_count(&workflow, forbidden),
+            possible_workflow_command_count(&workflow, forbidden),
             0,
             "forbidden/dead workflow command became executable: {forbidden}"
         );
@@ -265,6 +295,33 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         active_job_command_count(&workflow, "stress-release", "ci.pkthere_ci release-stress",),
         1,
         "workflow must delegate the complete stress profile to one command owner"
+    );
+    assert_eq!(
+        active_job_command_count(
+            &workflow,
+            "authority-audit",
+            "ci.pkthere_ci authority-audit-deep",
+        ),
+        1,
+        "authority evidence must have one authority-only CI owner"
+    );
+    assert_eq!(
+        active_job_command_count(
+            &workflow,
+            "authority-audit",
+            "ci.pkthere_ci allocation-audit",
+        ),
+        0,
+        "authority evidence must not execute allocation owners"
+    );
+    assert_eq!(
+        active_job_command_count(
+            &workflow,
+            "allocation-audit",
+            "ci.pkthere_ci allocation-audit",
+        ),
+        1,
+        "allocation evidence must have one allocation-only CI owner"
     );
     for active_job in jobs(&workflow).values() {
         let has_runner_command = active_steps(active_job).any(|step| {
@@ -341,13 +398,11 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         step.get("uses").and_then(Value::as_str) == Some("./.github/actions/enable_icmp_ping")
     }));
     assert!(
-        active_command_count(&workflow, "ping_group_range") == 0,
+        possible_workflow_command_count(&workflow, "ping_group_range") == 0,
         "Linux socket setup command must remain owned by its composite action"
     );
 
-    let dockerfile = super::portable_policy::DockerfilePolicy::parse(&read(
-        &root.join("docker/alpine/Dockerfile"),
-    ));
+    let dockerfile = DockerfilePolicy::parse(&read(&root.join("docker/alpine/Dockerfile")));
     assert!(!dockerfile.contains("PKTHERE_ALLOW_RAW_ICMP"));
 
     assert_freebsd_workflow(&workflow);
@@ -434,7 +489,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     );
     assert_eq!(
         lifecycle.get("uses").and_then(Value::as_str),
-        Some("vmactions/freebsd-vm@v1.5.2")
+        Some(FREEBSD_VM_ACTION)
     );
     let configuration = lifecycle
         .get("with")
@@ -468,7 +523,10 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .get(Value::from("prepare"))
         .and_then(Value::as_str)
         .expect("FreeBSD package preparation");
-    assert_eq!(prepare, "/bin/sh .github/scripts/prepare_freebsd_ci.sh v1");
+    assert_eq!(
+        prepare,
+        "/bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1"
+    );
     let command = configuration
         .get(Value::from("run"))
         .and_then(Value::as_str)
@@ -480,7 +538,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     assert!(
         command
             .trim()
-            .starts_with("python3.13 -m ci.pkthere_ci platform-ci-vm")
+            .starts_with("python3.14 -m ci.pkthere_ci platform-ci-vm")
     );
     assert!(command.contains("--result freebsd-${{ matrix.release }}.result.json"));
     for forbidden in [
@@ -527,4 +585,48 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .expect("FreeBSD result verification command");
     assert!(verification_command.contains("-m ci.pkthere_ci platform-ci-result"));
     assert!(verification_command.contains("--result freebsd-${{ matrix.release }}.result.json"));
+}
+
+#[cfg(test)]
+mod checkout_policy_tests {
+    use super::{validate_checkout_submodules, validate_rust_setup_action};
+    use serde_yaml_ng::Value;
+
+    #[test]
+    fn recursive_submodule_configuration_is_required_for_every_active_checkout() {
+        let parse = |source: &str| serde_yaml_ng::from_str::<Value>(source).unwrap();
+        let recursive = parse(
+            "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+        );
+        assert!(validate_checkout_submodules(&recursive).is_ok());
+        for configuration in [
+            "",
+            "        with:\n          submodules: true\n",
+            "        with:\n          submodules: false\n",
+            "        with:\n          submodules: ${{ inputs.submodules }}\n",
+        ] {
+            let workflow = parse(&format!(
+                "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n      - uses: actions/checkout@v7\n{configuration}"
+            ));
+            assert!(validate_checkout_submodules(&workflow).is_err());
+        }
+        let none = parse("jobs:\n  build:\n    steps:\n      - run: echo no checkout\n");
+        assert!(validate_checkout_submodules(&none).is_err());
+    }
+
+    #[test]
+    fn composite_rust_setup_cannot_change_toolchain_or_execute_extra_steps() {
+        let parse = |source: &str| serde_yaml_ng::from_str::<Value>(source).unwrap();
+        let valid = "runs:\n  using: composite\n  steps:\n    - uses: dtolnay/rust-toolchain@v1\n      with:\n        toolchain: stable\n";
+        assert!(validate_rust_setup_action(&parse(valid)).is_ok());
+        for invalid in [
+            valid.replace("toolchain: stable", "toolchain: nightly"),
+            valid.replace("dtolnay/rust-toolchain@v1", "untrusted/action@v1"),
+            format!("{valid}    - run: echo unwanted\n      shell: bash\n"),
+            valid.replace("    - uses:", "    - if: false\n      uses:"),
+            format!("inputs:\n  toolchain:\n    required: true\n{valid}"),
+        ] {
+            assert!(validate_rust_setup_action(&parse(&invalid)).is_err());
+        }
+    }
 }

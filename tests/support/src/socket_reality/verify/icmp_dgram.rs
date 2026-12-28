@@ -1,14 +1,16 @@
-use super::implementation::{
-    error, last_getsockname, parse_icmp_transport, parse_received_icmp, require_create_dimensions,
-    require_socket, successful_receives, successful_sends, verify_sent_icmp_transport_checksum,
-};
-use super::model::{DerivedFacts, VerificationError};
+use crate::socket_reality::case::icmp_dgram_probe_checksum_mode;
 use crate::socket_reality::case::{ICMP_DGRAM_FIXED_ID, RealityCase, RealityOperation};
 use crate::socket_reality::evidence::{
     IcmpDgramCollectionOutcome, IcmpDgramEvidence, IcmpDgramSharedIdEvidence, ProbeSocketEvidence,
     ReceiveApi, ReceiveEvidence, SocketCall,
 };
-use pkthere_socket_policy::{
+use crate::socket_reality::verify::implementation::{
+    error, last_getsockname, parse_icmp_transport, parse_received_icmp, require_create_dimensions,
+    require_socket, successful_receives, successful_sends, verify_sent_icmp_transport_checksum,
+};
+use crate::socket_reality::verify::model::VerificationErrorKind::PolicyCapabilityContradiction;
+use crate::socket_reality::verify::model::{DerivedFacts, VerificationError};
+use pkthere_socket_policy::v1::{
     IcmpChecksumMode, IcmpSocketIdCapability, PeerSourceRequirement, ReceiveSyscall,
     ResolvedSocketPolicy, upstream_socket_bind_policy, upstream_worker_socket_policy,
 };
@@ -98,7 +100,7 @@ pub(super) fn verify(
         ));
     }
     verify_sent_icmp_transport_checksum(
-        crate::socket_reality::case::icmp_dgram_probe_checksum_mode(requested.domain),
+        icmp_dgram_probe_checksum_mode(requested.domain),
         requested.domain,
         sent,
     )?;
@@ -115,8 +117,7 @@ pub(super) fn verify(
         .find_map(|received| {
             let parsed = parse_received_icmp(requested.domain, policy, &received.1.bytes).ok()?;
             let icmp = parsed.icmp?;
-            let extent = parsed
-                .declared_extent_with_ipv4_length(&received.1.bytes, policy.ipv4_receive_length)?;
+            let extent = parsed.declared_extent(&received.1.bytes)?;
             let nonce = received.1.bytes.get(extent.payload.clone())?;
             (!icmp.is_req && icmp.seq == sent_icmp.seq && nonce == sent_nonce)
                 .then_some((received, parsed, extent))
@@ -288,7 +289,7 @@ pub(super) fn verify_shared_id(
     .shares_icmp_identity()
     {
         return Err(VerificationError {
-            kind: super::model::VerificationErrorKind::PolicyCapabilityContradiction,
+            kind: PolicyCapabilityContradiction,
             message: "shared ICMP DGRAM evidence executed where policy marks it unsupported"
                 .to_owned(),
         });
@@ -347,7 +348,7 @@ pub(super) fn verify_shared_id(
             .next()
             .ok_or_else(|| error("shared ICMP DGRAM socket produced no successful probe send"))?;
         verify_sent_icmp_transport_checksum(
-            crate::socket_reality::case::icmp_dgram_probe_checksum_mode(requested.domain),
+            icmp_dgram_probe_checksum_mode(requested.domain),
             requested.domain,
             sent,
         )?;
@@ -382,9 +383,7 @@ pub(super) fn verify_shared_id(
             let Some(icmp) = parsed.icmp else {
                 return false;
             };
-            let Some(extent) =
-                parsed.declared_extent_with_ipv4_length(&receive.bytes, policy.ipv4_receive_length)
-            else {
+            let Some(extent) = parsed.declared_extent(&receive.bytes) else {
                 return false;
             };
             !icmp.is_req
@@ -519,10 +518,7 @@ fn verify_reflected_request_identity(
         let Some(icmp) = parsed.icmp else {
             continue;
         };
-        let Some(extent) = parsed.declared_extent_with_ipv4_length(
-            &receive.bytes,
-            expectation.policy.ipv4_receive_length,
-        ) else {
+        let Some(extent) = parsed.declared_extent(&receive.bytes) else {
             continue;
         };
         if !icmp.is_req

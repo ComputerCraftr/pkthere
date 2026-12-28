@@ -1,6 +1,6 @@
 //! UDP test-network helpers shared across integration-style test targets.
 
-use crate::timing::{CLIENT_WAIT_MS, SOCKET_WITNESS_POLL, SOCKET_WITNESS_WAIT};
+use crate::timing::{CLIENT_WAIT, SOCKET_WITNESS_POLL, SOCKET_WITNESS_WAIT};
 use socket2::Domain;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
@@ -14,14 +14,25 @@ pub const ALL_IP_FAMILIES: [Domain; 2] = [Domain::IPV4, Domain::IPV6];
 pub const NODE1_IPV4: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 pub const NODE1_IPV4_STR: &str = "127.0.0.1";
 
+pub(crate) trait SocketWitnessShutdown {
+    fn has_running_thread(&self) -> bool;
+    fn shutdown_by(&mut self, deadline: Instant) -> io::Result<()>;
+
+    fn shutdown_on_drop(&mut self) {
+        if self.has_running_thread() {
+            drop(self.shutdown_by(Instant::now() + SOCKET_WITNESS_WAIT));
+        }
+    }
+}
+
 pub fn udp_listen_arg(addr: SocketAddr) -> String {
     format!("UDP:{}", render_canonical_ip_id(addr.ip(), addr.port()))
 }
 
 fn bind_udp_client_impl(addr: SocketAddr) -> io::Result<UdpSocket> {
     let sock = UdpSocket::bind(addr)?;
-    sock.set_read_timeout(Some(CLIENT_WAIT_MS))?;
-    sock.set_write_timeout(Some(CLIENT_WAIT_MS))?;
+    sock.set_read_timeout(Some(CLIENT_WAIT))?;
+    sock.set_write_timeout(Some(CLIENT_WAIT))?;
     Ok(sock)
 }
 
@@ -91,6 +102,7 @@ enum EchoMode {
     MultiplePeers,
 }
 
+#[must_use]
 pub struct UdpEchoServer {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -136,16 +148,24 @@ impl UdpEchoServer {
 
 impl Drop for UdpEchoServer {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            drop(self.shutdown_inner(Instant::now() + SOCKET_WITNESS_WAIT));
-        }
+        self.shutdown_on_drop();
+    }
+}
+
+impl SocketWitnessShutdown for UdpEchoServer {
+    fn has_running_thread(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    fn shutdown_by(&mut self, deadline: Instant) -> io::Result<()> {
+        self.shutdown_inner(deadline)
     }
 }
 
 fn spawn_udp_echo_server_impl(addr: SocketAddr, mode: EchoMode) -> io::Result<UdpEchoServer> {
     let socket = UdpSocket::bind(addr)?;
     socket.set_read_timeout(Some(SOCKET_WITNESS_POLL))?;
-    socket.set_write_timeout(Some(CLIENT_WAIT_MS))?;
+    socket.set_write_timeout(Some(CLIENT_WAIT))?;
     let address = socket.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
@@ -197,13 +217,21 @@ fn run_multi_peer_echo(socket: UdpSocket, stop: &AtomicBool) -> io::Result<()> {
     while !stop.load(Ordering::Acquire) {
         match socket.recv_from(&mut buffer) {
             Ok((count, peer)) => {
-                socket.send_to(&buffer[..count], peer)?;
+                if let Err(error) = socket.send_to(&buffer[..count], peer)
+                    && !is_retired_multi_peer(&error)
+                {
+                    return Err(error);
+                }
             }
-            Err(error) if is_socket_timeout(&error) => {}
+            Err(error) if is_socket_timeout(&error) || is_retired_multi_peer(&error) => {}
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+fn is_retired_multi_peer(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::ConnectionRefused
 }
 
 fn is_socket_timeout(error: &io::Error) -> bool {

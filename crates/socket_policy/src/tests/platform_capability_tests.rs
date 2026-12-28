@@ -1,14 +1,19 @@
-use super::super::listener_lifecycle::listener_lock_lifecycle_with_contract;
-use super::super::{
+use crate::creation::listener_worker_socket_policy_for;
+use crate::listener_lifecycle::listener_lock_lifecycle_with_contract;
+use crate::resolution::resolve_receive_header_mode_for_platform;
+use crate::v1::DatagramDisconnectCapability;
+use crate::v1::IcmpSocketRealityRecordV1;
+use crate::v1::{
     CapabilityEvidence, CapabilityEvidenceId, CapabilityUnsupportedReason,
     CapabilityUnverifiedReason, DisconnectBindShape, DisconnectRealityKey, IcmpChecksumMode,
-    IcmpPolicyIntent, IpHeaderMode, PeerVerification, ProtocolPolicyIntent, ReceiveCaptureScope,
-    ResolvedDisconnectContract, SocketCreationPath, SocketDisconnectCapability, SocketPathContext,
-    SocketPlatform, SocketRole, TimeoutAction, datagram_disconnect_evidence_for,
-    icmp_platform_capabilities, listener_reresolve_mode,
-    listener_same_bind_replacement_lifecycle_eligible, listener_worker_socket_policy,
-    resolve_receive_header_mode_for_platform,
-    resolve_socket_policy_for_creation_path_with_protocol_intent, socket_disconnect_evidence,
+    IcmpPolicyIntent, IcmpSocketRealityEvidenceIdV1, IcmpSocketRealityKeyV1, IpHeaderMode,
+    ListenerClearStrategy, ListenerLockLifecycle, ListenerWorkerSocketPolicy, PeerVerification,
+    ProtocolPolicyIntent, ReceiveCaptureScope, ResolvedDisconnectContract, SocketCreationPath,
+    SocketDisconnectCapability, SocketPathContext, SocketPlatform, SocketReresolveMode, SocketRole,
+    TimeoutAction, datagram_disconnect_evidence_for, icmp_socket_reality_record_v1,
+    listener_reresolve_mode, listener_same_bind_replacement_lifecycle_eligible,
+    listener_worker_socket_policy, resolve_socket_policy_for_creation_path_with_protocol_intent,
+    socket_disconnect_evidence,
 };
 use pkthere_wire::SupportedProtocol;
 use pkthere_wire::packet_headers::{Ipv4PacketLengthEncoding, ReceiveHeaderMode};
@@ -18,10 +23,20 @@ fn datagram_disconnect_capability_for(
     platform: SocketPlatform,
     protocol: SupportedProtocol,
     family: Domain,
-) -> super::super::DatagramDisconnectCapability {
+) -> DatagramDisconnectCapability {
     datagram_disconnect_evidence_for(platform, protocol, family)
         .measured()
         .expect("test platform row has measured UDP disconnect evidence")
+}
+
+fn dgram_reality(platform: SocketPlatform) -> IcmpSocketRealityRecordV1 {
+    icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+        platform,
+        family: Domain::IPV4,
+        socket_type: Type::DGRAM,
+        creation_path: SocketCreationPath::Datagram,
+    })
+    .expect("supported platform has exact ICMP-DGRAM semantic evidence")
 }
 
 #[test]
@@ -101,15 +116,17 @@ fn icmpv6_send_policy_explicitly_delegates_checksum_to_kernel() {
 }
 
 #[test]
-fn icmp_platform_capability_matrix_is_complete_and_conservative() {
+fn exact_icmp_socket_reality_records_are_complete_and_conservative() {
     for platform in [SocketPlatform::Linux, SocketPlatform::Android] {
-        let capabilities = icmp_platform_capabilities(platform);
+        let capabilities = dgram_reality(platform);
+        assert_eq!(
+            capabilities.evidence_id,
+            IcmpSocketRealityEvidenceIdV1::LinuxAndroidDatagram
+        );
         assert!(capabilities.shared_dgram_echo_id);
         assert!(capabilities.kernel_assigned_dgram_ids);
         assert!(capabilities.kernel_computed_dgram_checksum);
         assert!(capabilities.fixed_dgram_ids_honored);
-        assert!(capabilities.dgram_to_bound_raw_loopback);
-        assert!(capabilities.raw_to_bound_raw_loopback);
         assert_eq!(
             capabilities.icmp_v4_dgram_receive_header,
             ReceiveHeaderMode::TransportHeaderOnly
@@ -120,13 +137,15 @@ fn icmp_platform_capability_matrix_is_complete_and_conservative() {
         );
     }
 
-    let macos = icmp_platform_capabilities(SocketPlatform::Macos);
+    let macos = dgram_reality(SocketPlatform::Macos);
+    assert_eq!(
+        macos.evidence_id,
+        IcmpSocketRealityEvidenceIdV1::DarwinDatagram
+    );
     assert!(macos.shared_dgram_echo_id);
     assert!(!macos.kernel_assigned_dgram_ids);
     assert!(!macos.kernel_computed_dgram_checksum);
     assert!(macos.fixed_dgram_ids_honored);
-    assert!(!macos.dgram_to_bound_raw_loopback);
-    assert!(!macos.raw_to_bound_raw_loopback);
     assert_eq!(
         macos.icmp_v4_dgram_receive_header,
         ReceiveHeaderMode::IpHeaderIncluded
@@ -136,12 +155,11 @@ fn icmp_platform_capability_matrix_is_complete_and_conservative() {
         Ipv4PacketLengthEncoding::DarwinHostPayload
     );
 
-    let ios = icmp_platform_capabilities(SocketPlatform::Ios);
+    let ios = dgram_reality(SocketPlatform::Ios);
     assert!(!ios.shared_dgram_echo_id);
     assert!(!ios.kernel_assigned_dgram_ids);
     assert!(!ios.kernel_computed_dgram_checksum);
     assert!(!ios.fixed_dgram_ids_honored);
-    assert!(!ios.raw_to_bound_raw_loopback);
     assert_eq!(
         ios.icmp_v4_dgram_receive_header,
         ReceiveHeaderMode::IpHeaderIncluded
@@ -151,15 +169,11 @@ fn icmp_platform_capability_matrix_is_complete_and_conservative() {
         Ipv4PacketLengthEncoding::DarwinHostPayload
     );
 
-    let windows = icmp_platform_capabilities(SocketPlatform::Windows);
+    let windows = dgram_reality(SocketPlatform::Windows);
     assert!(!windows.shared_dgram_echo_id);
     assert!(!windows.kernel_assigned_dgram_ids);
     assert!(!windows.kernel_computed_dgram_checksum);
     assert!(!windows.fixed_dgram_ids_honored);
-    assert!(
-        !windows.raw_to_bound_raw_loopback,
-        "protocol-zero capture proves Windows forwarding but not isolated routing to separately bound RAW sockets"
-    );
     assert_eq!(
         windows.icmp_v4_dgram_receive_header,
         ReceiveHeaderMode::TransportHeaderOnly
@@ -169,13 +183,13 @@ fn icmp_platform_capability_matrix_is_complete_and_conservative() {
         Ipv4PacketLengthEncoding::NetworkTotal
     );
 
-    for platform in [SocketPlatform::Freebsd, SocketPlatform::Other] {
-        let capabilities = icmp_platform_capabilities(platform);
+    {
+        let platform = SocketPlatform::Freebsd;
+        let capabilities = dgram_reality(platform);
         assert!(!capabilities.shared_dgram_echo_id);
         assert!(!capabilities.kernel_assigned_dgram_ids);
         assert!(!capabilities.kernel_computed_dgram_checksum);
         assert!(!capabilities.fixed_dgram_ids_honored);
-        assert!(!capabilities.raw_to_bound_raw_loopback);
         assert_eq!(
             capabilities.icmp_v4_dgram_receive_header,
             ReceiveHeaderMode::TransportHeaderOnly
@@ -185,6 +199,16 @@ fn icmp_platform_capability_matrix_is_complete_and_conservative() {
             Ipv4PacketLengthEncoding::NetworkTotal
         );
     }
+    assert!(
+        icmp_socket_reality_record_v1(IcmpSocketRealityKeyV1 {
+            platform: SocketPlatform::Other,
+            family: Domain::IPV4,
+            socket_type: Type::DGRAM,
+            creation_path: SocketCreationPath::Datagram,
+        })
+        .is_none(),
+        "an unmeasured platform must not inherit adjacent ICMP semantics"
+    );
 }
 
 #[test]
@@ -196,11 +220,11 @@ fn same_bind_listener_replacement_lifecycle_table_records_committed_measurements
             SocketPlatform::Windows,
             SocketPlatform::Freebsd,
         ] {
-            let shared = crate::creation::listener_worker_socket_policy_for(platform, 2, false);
+            let shared = listener_worker_socket_policy_for(platform, 2, false);
             assert!(listener_same_bind_replacement_lifecycle_eligible(
                 platform, family, shared
             ));
-            let adjacent = crate::ListenerWorkerSocketPolicy {
+            let adjacent = ListenerWorkerSocketPolicy {
                 reuse_port: !shared.reuse_port,
                 ..shared
             };
@@ -214,7 +238,7 @@ fn same_bind_listener_replacement_lifecycle_table_records_committed_measurements
             SocketPlatform::Ios,
             SocketPlatform::Other,
         ] {
-            let shared = crate::creation::listener_worker_socket_policy_for(platform, 2, false);
+            let shared = listener_worker_socket_policy_for(platform, 2, false);
             assert!(
                 !listener_same_bind_replacement_lifecycle_eligible(platform, family, shared),
                 "{platform:?} has no exact same-bind replacement lifecycle evidence"
@@ -231,7 +255,7 @@ fn measured_platforms_authorize_the_exact_same_bind_lifecycle() {
         SocketPlatform::Windows,
         SocketPlatform::Freebsd,
     ] {
-        let shared = crate::creation::listener_worker_socket_policy_for(platform, 2, false);
+        let shared = listener_worker_socket_policy_for(platform, 2, false);
         for family in [Domain::IPV4, Domain::IPV6] {
             assert!(listener_same_bind_replacement_lifecycle_eligible(
                 platform, family, shared,
@@ -595,8 +619,6 @@ fn measured_false_unsupported_and_unverified_disconnect_states_are_distinct() {
 
 #[test]
 fn listener_reresolution_mapping_is_exhaustive_and_strategy_owned() {
-    use super::super::{ListenerClearStrategy, ListenerLockLifecycle, SocketReresolveMode};
-
     for (lifecycle, expected) in [
         (
             ListenerLockLifecycle::StayUnconnected,
@@ -631,8 +653,6 @@ fn listener_reresolution_mapping_is_exhaustive_and_strategy_owned() {
 
 #[test]
 fn force_unconnected_precedes_even_a_fully_capable_disconnect_contract() {
-    use super::super::ListenerLockLifecycle;
-
     let fingerprint = DisconnectRealityKey {
         platform: SocketPlatform::Linux,
         family: Domain::IPV4,
@@ -654,7 +674,6 @@ fn force_unconnected_precedes_even_a_fully_capable_disconnect_contract() {
         Type::DGRAM,
         TimeoutAction::Drop,
         true,
-        Domain::IPV4,
         listener_worker_socket_policy(1, false),
         ResolvedDisconnectContract {
             fingerprint,

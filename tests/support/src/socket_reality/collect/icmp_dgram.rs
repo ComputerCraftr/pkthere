@@ -1,5 +1,6 @@
+use crate::socket_reality::collect::direct_icmp::build_echo_with_payload;
 use crate::socket_reality::evidence::{IcmpDgramCollectionOutcome, ReceiveEvidence};
-use pkthere_socket_policy::IcmpChecksumMode;
+use pkthere_socket_policy::v1::IcmpChecksumMode;
 use pkthere_wire::packet_headers::{
     ICMP_TUNNEL_SESSION_ID_LEN, SHIM_IS_DATA, SHIM_SOURCE_ID_EQUALS_HEADER,
 };
@@ -55,13 +56,7 @@ pub(super) fn build_correlated_echo(
     payload.push(SHIM_IS_DATA | SHIM_SOURCE_ID_EQUALS_HEADER);
     payload.extend_from_slice(&ICMP_DGRAM_PROBE_SESSION_ID.to_be_bytes());
     payload.extend_from_slice(payload_nonce);
-    super::direct_icmp::build_echo_with_payload(
-        domain,
-        identifier,
-        sequence,
-        &payload,
-        checksum_mode,
-    )
+    build_echo_with_payload(domain, identifier, sequence, &payload, checksum_mode)
 }
 
 pub(super) fn next_nonce(domain: Domain) -> [u8; ICMP_DGRAM_NONCE_LEN] {
