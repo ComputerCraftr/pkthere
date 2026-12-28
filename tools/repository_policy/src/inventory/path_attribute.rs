@@ -109,7 +109,9 @@ fn normalize(root: &Path, base: &Path, literal: &str) -> Result<PathBuf, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, resolve};
+    #[cfg(unix)]
+    use super::normalize;
+    use super::resolve;
     #[test]
     fn renamed_deep_literal_paths_reject_escapes_and_ambiguous_cfg() {
         let unique = std::time::SystemTime::now()
