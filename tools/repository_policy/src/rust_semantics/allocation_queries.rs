@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 mod execution;
 use execution::Execution;
 
+const EXIT_PROVIDER: &str = "pkthere-allocation-provider|exit-allocation-count|closure-argument-0";
 const PROVIDER: &str = "pkthere-allocation-provider|allocation-count|closure-argument-0";
 
 #[derive(Default)]
@@ -138,7 +139,7 @@ impl<'a> AllocationBindings<'a> {
             if markers.is_empty() {
                 continue;
             }
-            if markers != [PROVIDER]
+            if !valid_provider(&markers)
                 || function.has_receiver
                 || function.explicit_argument_count != 1
             {
@@ -148,13 +149,16 @@ impl<'a> AllocationBindings<'a> {
                 ));
             }
             *targets
-                .entry(function.module.split("::").next().unwrap_or_default())
+                .entry((
+                    function.module.split("::").next().unwrap_or_default(),
+                    markers,
+                ))
                 .or_default() += 1;
         }
-        for (target, count) in targets {
+        for ((target, role), count) in targets {
             if count != 1 {
                 errors.push(format!(
-                    "ambiguous allocation measurement provider in {target}: {count}"
+                    "ambiguous allocation measurement provider in {target}: {count} for {role:?}"
                 ));
             }
         }
@@ -162,7 +166,8 @@ impl<'a> AllocationBindings<'a> {
     }
 
     fn is_counter(&self, function: &FunctionRecord) -> bool {
-        provider_markers(function) == [PROVIDER]
+        let markers = provider_markers(function);
+        valid_provider(&markers)
             && !function.has_receiver
             && function.explicit_argument_count == 1
             && self
@@ -171,11 +176,15 @@ impl<'a> AllocationBindings<'a> {
                 .iter()
                 .filter(|candidate| {
                     candidate.module.split("::").next() == function.module.split("::").next()
-                        && !provider_markers(candidate).is_empty()
+                        && provider_markers(candidate) == markers
                 })
                 .count()
                 == 1
     }
+}
+
+fn valid_provider(markers: &[String]) -> bool {
+    matches!(markers, [role] if matches!(role.as_str(), PROVIDER | EXIT_PROVIDER))
 }
 
 fn provider_markers(function: &FunctionRecord) -> Vec<String> {

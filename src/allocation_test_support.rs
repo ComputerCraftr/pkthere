@@ -70,6 +70,7 @@ impl StableForwardAuthoritySnapshot {
 thread_local! {
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static ALLOCATION_EXIT_PROBE: Cell<bool> = const { Cell::new(false) };
     static TRACKING_DEALLOCATIONS: Cell<bool> = const { Cell::new(false) };
     static DEALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static TRACKING_BYTES: Cell<bool> = const { Cell::new(false) };
@@ -244,6 +245,51 @@ pub(crate) fn count_allocations<T>(operation: impl FnOnce() -> T) -> (T, usize) 
     let allocations = scope.current();
     drop(scope);
     (result, allocations)
+}
+
+/// Read the active scope at a diverging process-exit boundary. `None` means
+/// that no measurement is active and must never be interpreted as zero.
+#[cfg(test)]
+pub(crate) fn active_allocation_count_at_exit_for_test() -> Option<usize> {
+    if TRACKING.try_with(Cell::get).ok()? {
+        ALLOCATIONS.try_with(Cell::get).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn take_allocation_exit_probe_for_test() -> bool {
+    matches!(
+        ALLOCATION_EXIT_PROBE.try_with(|probe| probe.replace(false)),
+        Ok(true)
+    )
+}
+
+/// Measure an operation which must terminate the current process. Only an
+/// instrumented fixed-exit boundary can produce an accepted result.
+#[cfg(all(test, not(loom), not(miri)))]
+#[doc = "pkthere-allocation-provider|exit-allocation-count|closure-argument-0"]
+pub(crate) fn count_allocations_until_process_exit(operation: impl FnOnce()) -> ((), usize) {
+    const CHILD: &str = "PKTHERE_ALLOCATION_EXIT_MEASUREMENT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        ALLOCATION_EXIT_PROBE.with(|probe| assert!(!probe.replace(true)));
+        let _ = count_allocations(operation);
+        panic!("measured operation returned instead of exiting");
+    }
+    let thread = std::thread::current();
+    let selector = thread.name().expect("libtest supplies exact test identity");
+    let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", selector, "--nocapture"])
+        .env(CHILD, "1")
+        .status()
+        .expect("start measured fixed-exit child");
+    let code = status.code().expect("measured child terminated by signal");
+    assert!(
+        (160..240).contains(&code),
+        "missing or invalid fixed-exit allocation measurement: {status}"
+    );
+    ((), (code - 160) as usize)
 }
 
 /// Count explicit system-allocator deallocations on this thread. The allocator

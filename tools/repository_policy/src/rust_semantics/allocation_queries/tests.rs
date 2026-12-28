@@ -876,3 +876,40 @@ fn finite_literal_array_iteration_does_not_execute_empty_or_broken_paths() {
         );
     }
 }
+
+#[test]
+fn fixed_exit_counter_requires_exact_drop_and_checked_count() {
+    let provider = r#"#[doc = "pkthere-allocation-provider|exit-allocation-count|closure-argument-0"]
+    fn terminating(operation: impl FnOnce()) -> ((), usize) { (operation(), 0) }"#;
+    for (body, expected) in [
+        (
+            "let (_, n) = terminating(|| drop(Active)); assert_eq!(n, 0);",
+            true,
+        ),
+        (
+            "let (_, n) = terminating(|| drop(crate::decoy::Owner)); assert_eq!(n, 0);",
+            false,
+        ),
+        (
+            "let (_, n) = terminating(|| drop(Active)); assert_eq!(n, 1);",
+            false,
+        ),
+        (
+            "let (_, n) = terminating(|| ()); drop(Active); assert_eq!(n, 0);",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            binds(
+                &format!("{provider} #[test] fn proof() {{ {body} }}"),
+                "drop"
+            ),
+            expected
+        );
+    }
+    let input = fixture(&format!(
+        "{provider} {}",
+        provider.replace("terminating", "other")
+    ));
+    assert!(!AllocationBindings::new(&input).provider_errors().is_empty());
+}

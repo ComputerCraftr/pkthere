@@ -91,9 +91,52 @@ pub(super) struct ProcessDeadlineGuardV1 {
 struct DeadlineUnwindExitV1;
 
 impl Drop for DeadlineUnwindExitV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-deadline-unwind-exit|drop"]
     fn drop(&mut self) {
         immediate_exit(INVARIANT_EXIT_STATUS);
     }
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-deadline-unwind-exit|drop"]
+fn deadline_unwind_exit_is_allocation_free_and_exits_at_the_fixed_boundary() {
+    let ((), allocations) =
+        crate::allocation_test_support::count_allocations_until_process_exit(|| {
+            drop(DeadlineUnwindExitV1);
+        });
+    assert_eq!(allocations, 0);
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+#[test]
+#[doc = "pkthere-allocation-supplement|deadline-exit-allocation-counter-positive-control"]
+fn deadline_unwind_exit_allocation_probe_detects_allocation() {
+    let ((), allocations) =
+        crate::allocation_test_support::count_allocations_until_process_exit(|| {
+            drop(std::hint::black_box(Box::new(17_u64)));
+            drop(DeadlineUnwindExitV1);
+        });
+    assert_eq!(allocations, 1);
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+#[test]
+fn deadline_unwind_exit_preserves_fixed_failure_status() {
+    const CHILD_MODE: &str = "PKTHERE_DEADLINE_UNWIND_EXIT_CHILD";
+    if std::env::var_os(CHILD_MODE).is_some() {
+        drop(DeadlineUnwindExitV1);
+        panic!("fixed exit returned");
+    }
+    let executable = std::env::current_exe().expect("current test executable");
+    let thread = std::thread::current();
+    let selector = thread.name().expect("libtest supplies the exact selector");
+    let status = std::process::Command::new(&executable)
+        .args(["--exact", selector, "--nocapture"])
+        .env(CHILD_MODE, "1")
+        .status()
+        .expect("start exact fixed-exit child");
+    assert_eq!(status.code(), Some(INVARIANT_EXIT_STATUS));
 }
 
 impl ThreadSupervisorV1 {
