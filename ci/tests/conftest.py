@@ -118,7 +118,7 @@ def synthetic_candidate_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(subprocess, "Popen", forbidden_process)
     selector = "renamed_domain::probe"
     executable = "renamed-probe"
-    plan = {
+    plan: dict[str, object] = {
         "schema": SCHEMA,
         "object_format": "sha256",
         "base_commit": "fixture-base-commit",

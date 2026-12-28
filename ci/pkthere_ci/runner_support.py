@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import weakref
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -818,7 +818,7 @@ class RunnerSupportMixin:
     @contextmanager
     def documentation_environment(
         self, overrides: Mapping[str, str] | None
-    ) -> Iterator[Mapping[str, str] | None]:
+    ) -> Generator[Mapping[str, str] | None]:
         """Rustdoc runs from disposable output. Sealed receipt inputs stay intact."""
         if not candidate_execution_is_claimed():
             yield overrides

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -800,7 +801,7 @@ def test_miri_identity_includes_exact_package_and_target(
     monkeypatch.setattr(
         miri_manifest, "candidate_plan_path", lambda: tmp_path / "plan.json"
     )
-    monkeypatch.setattr(miri_manifest, "catalog_rows", lambda _path, _family: rows)
+    monkeypatch.setattr(miri_manifest, "catalog_rows", Mock(return_value=rows))
     if duplicate:
         with pytest.raises(RuntimeError, match="identities are not unique"):
             miri_manifest.miri_boundary_tests()

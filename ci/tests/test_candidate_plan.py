@@ -9,6 +9,8 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -84,14 +86,14 @@ def test_immutable_catalog_rejects_the_wrong_root_before_test_body(
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", configured)
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.candidate_plan_path",
-        lambda _repository: path,
+        Mock(return_value=path),
     )
     monkeypatch.setattr(
-        "ci.pkthere_ci.candidate_plan.load_catalog", lambda *_a, **_k: {}
+        "ci.pkthere_ci.candidate_plan.load_catalog", Mock(return_value={})
     )
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.require_isolated_candidate_root",
-        lambda _repository: (_ for _ in ()).throw(RuntimeError("wrong root")),
+        Mock(side_effect=RuntimeError("wrong root")),
     )
     session = _verified_immutable_catalog(tmp_path, configured)
     with pytest.raises(RuntimeError, match="wrong root"):
@@ -108,14 +110,14 @@ def test_immutable_catalog_rejects_leaked_plan_authority_before_restoring_it(
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", configured)
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.candidate_plan_path",
-        lambda _repository: path,
+        Mock(return_value=path),
     )
     monkeypatch.setattr(
-        "ci.pkthere_ci.candidate_plan.load_catalog", lambda *_a, **_k: {}
+        "ci.pkthere_ci.candidate_plan.load_catalog", Mock(return_value={})
     )
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.require_isolated_candidate_root",
-        lambda _repository: None,
+        Mock(return_value=None),
     )
     session = _verified_immutable_catalog(tmp_path, configured)
     assert next(session)[0] == path
@@ -136,12 +138,16 @@ def test_candidate_phase_target_requires_explicit_claim_and_canonical_validation
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.require_isolated_candidate_root",
-        lambda root: observed.append(root),
+        observed.append,
     )
     assert candidate_phase_target(tmp_path, "platform-native") == (
         tmp_path / "target/candidate-execution"
     )
     assert observed == [tmp_path.resolve()]
+
+
+def _catalog_from_parent(path: Path) -> dict[str, str]:
+    return {"candidate_tree": path.parent.name}
 
 
 def test_configured_plan_switch_changes_path_and_loaded_plan_cache_identity(
@@ -155,13 +161,17 @@ def test_configured_plan_switch_changes_path_and_loaded_plan_cache_identity(
     first.write_text('{"candidate_tree":"tree-first"}\n', encoding="utf-8")
     second.write_text('{"candidate_tree":"tree-second"}\n', encoding="utf-8")
     observed: list[Path] = []
+
+    def record_binding(path: Path, _repository: Path) -> None:
+        observed.append(path)
+
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan._require_configured_plan_binding",
-        lambda path, _repository: observed.append(path),
+        record_binding,
     )
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.load_catalog",
-        lambda path: {"candidate_tree": path.parent.name},
+        _catalog_from_parent,
     )
 
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(first))
@@ -187,11 +197,11 @@ def test_mutable_plan_query_observes_a_new_tree_in_the_same_process(
     monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan._generated_candidate_plan_result",
-        lambda _repository: (next(plans), ""),
+        Mock(side_effect=((path, "") for path in plans)),
     )
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.load_catalog",
-        lambda path: {"candidate_tree": path.parent.name},
+        _catalog_from_parent,
     )
 
     assert current_plan(tmp_path)["candidate_tree"] == "sha1-first"
@@ -270,7 +280,7 @@ def test_mutable_phase_rejects_changed_plan_during_a_query(
     monkeypatch.setattr(
         candidate_plan_module,
         "_generated_candidate_plan_result",
-        lambda _repository: (plan, ""),
+        Mock(return_value=(plan, "")),
     )
     with (
         pytest.raises(RuntimeError, match="candidate plan changed during phase"),
@@ -300,7 +310,7 @@ def test_candidate_shared_cache_is_ignored_checkout_storage_not_archive_storage(
     plan = checkout / ".artifacts/release-audit/sha1-tree/candidate-plan.json"
     monkeypatch.setattr(
         "ci.pkthere_ci.candidate_plan.candidate_plan_path",
-        lambda _root: plan,
+        Mock(return_value=plan),
     )
     assert candidate_shared_cache_root(isolated) == checkout / ".artifacts/build-cache"
 
@@ -405,8 +415,7 @@ def _assert_semantic_plan() -> None:
     assert isinstance(portable_builds, list)
     assert all(
         "repository-policy-tests" not in row["features"]
-        for row in portable_builds
-        if isinstance(row, dict)
+        for row in cast(list[dict[str, list[str]]], portable_builds)
     )
     assert (
         not {
@@ -501,24 +510,24 @@ def test_nested_evidence_paths_are_not_execution_plan_fields(
         load_catalog(synthetic_candidate_plan)
 
 
-@pytest.mark.parametrize(
-    ("mutation", "message"),
-    [
-        (lambda rows: rows.clear(), "no local execution operations"),
-        (
-            lambda rows: rows.append({**rows[0], "ordinal": 1}),
-            "duplicate local execution operations",
-        ),
-        (
-            lambda rows: rows[0].__setitem__("ordinal", True),
-            "local execution operation is malformed",
-        ),
-        (
-            lambda rows: rows[0].__setitem__("callable_scope", []),
-            "local execution operation is malformed",
-        ),
-    ],
-)
+_OPERATION_MUTATIONS: list[tuple[Callable[[list[dict[str, object]]], None], str]] = [
+    (lambda rows: rows.clear(), "no local execution operations"),
+    (
+        lambda rows: rows.append({**rows[0], "ordinal": 1}),
+        "duplicate local execution operations",
+    ),
+    (
+        lambda rows: rows[0].__setitem__("ordinal", True),
+        "local execution operation is malformed",
+    ),
+    (
+        lambda rows: rows[0].__setitem__("callable_scope", []),
+        "local execution operation is malformed",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutation", "message"), _OPERATION_MUTATIONS)
 def test_local_execution_operations_are_exact_ordered_and_unique(
     synthetic_candidate_plan: Path,
     mutation: Callable[[list[dict[str, object]]], None],
@@ -527,7 +536,7 @@ def test_local_execution_operations_are_exact_ordered_and_unique(
     plan = json.loads(synthetic_candidate_plan.read_bytes())
     rows = plan["local_execution_operations"]
     assert isinstance(rows, list)
-    mutation(rows)
+    mutation(cast(list[dict[str, object]], rows))
     synthetic_candidate_plan.write_text(json.dumps(plan), encoding="utf-8")
     with pytest.raises(RuntimeError, match=message):
         load_catalog(synthetic_candidate_plan)
@@ -587,7 +596,7 @@ def test_generated_expected_failure_reaches_the_direct_test_selection(
     synthetic_candidate_plan.write_text(json.dumps(plan), encoding="utf-8")
     rows = load_catalog(synthetic_candidate_plan)["evidence"]
     assert isinstance(rows, list)
-    record = CatalogEvidenceRecord(rows[0])
+    record = CatalogEvidenceRecord(cast(list[dict[str, object]], rows)[0])
     assert record.selection().expected_failure == "renamed exact invariant"
 
 
@@ -661,7 +670,7 @@ def test_portable_phase_rechecks_cached_plan_through_canonical_capture(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "ci.pkthere_ci.candidate_plan.candidate_plan_path", lambda _root: plan
+        "ci.pkthere_ci.candidate_plan.candidate_plan_path", Mock(return_value=plan)
     )
     invoked: list[tuple[str, ...]] = []
 
