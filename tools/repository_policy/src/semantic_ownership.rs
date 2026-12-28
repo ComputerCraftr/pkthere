@@ -9,7 +9,9 @@ mod implicit_drop;
 mod inferred_evidence;
 mod model_type_bindings;
 mod module_bindings;
-pub use model_type_bindings::{ModeledTypeBindings, ModeledTypeIdentity, ModeledTypeShape};
+pub use model_type_bindings::{
+    ModeledTraitImplementation, ModeledTypeBindings, ModeledTypeIdentity, ModeledTypeShape,
+};
 mod must_use;
 mod workspace_authority;
 use self::ast_inventory::{

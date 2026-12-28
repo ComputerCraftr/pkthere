@@ -37,6 +37,22 @@ pub enum ModeledTypeShape {
     },
 }
 
+#[derive(Clone)]
+struct ImplementationAlternative {
+    source: std::path::PathBuf,
+    module: Vec<String>,
+    requirements: Option<BTreeMap<String, bool>>,
+    item: syn::ItemImpl,
+}
+
+/// Exact unbounded trait implementation and its concrete substitutions.
+pub struct ModeledTraitImplementation {
+    pub source: std::path::PathBuf,
+    pub module: Vec<String>,
+    pub implementation: syn::ItemImpl,
+    pub substitutions: BTreeMap<String, ModeledTypeShape>,
+}
+
 /// A target-bound index. Cfg-ambiguous declarations remain unproven.
 pub struct ModeledTypeBindings {
     roots: BTreeSet<String>,
@@ -44,6 +60,8 @@ pub struct ModeledTypeBindings {
     definitions: BTreeMap<String, Vec<Alternative>>,
     root: String,
     external_roots: BTreeSet<String>,
+    target: CargoTargetIdentity,
+    implementations: Vec<ImplementationAlternative>,
 }
 
 impl ModeledTypeBindings {
@@ -73,6 +91,7 @@ impl ModeledTypeBindings {
             true,
         );
         let mut definitions = BTreeMap::<String, Vec<Alternative>>::new();
+        let mut implementations = Vec::new();
         for context in selected {
             let mut inherited = context.context.attributes.clone();
             inherited.extend(context.source.syntax().attrs.iter().cloned());
@@ -93,6 +112,16 @@ impl ModeledTypeBindings {
             while let Some((module, logical_module, mut attrs, item)) = pending.pop() {
                 let item_attrs = attributes(item);
                 attrs.extend(item_attrs.iter().cloned());
+                if let syn::Item::Impl(implementation) = item
+                    && implementation.trait_.is_some()
+                {
+                    implementations.push(ImplementationAlternative {
+                        source: context.source.relative().to_path_buf(),
+                        module: logical_module.clone(),
+                        requirements: loom_condition_requirements(&attrs),
+                        item: implementation.clone(),
+                    });
+                }
                 if let Some(name) = declaration_name(item) {
                     let identity = ModeledTypeIdentity {
                         target: target.clone(),
@@ -131,6 +160,8 @@ impl ModeledTypeBindings {
             imports,
             definitions,
             root,
+            target: target.clone(),
+            implementations,
             external_roots: ["std", "core", "alloc"]
                 .into_iter()
                 .map(str::to_owned)
@@ -214,6 +245,223 @@ impl ModeledTypeBindings {
             .iter()
             .all(|(key, value)| domain.get(key) == Some(value))
             .then_some(definition)
+    }
+
+    /// Select one exact trait impl only when its instantiated owner shape is
+    /// proven and no generic or where-clause bound requires another proof.
+    /// This returns source syntax, not approval of the implementation body.
+    pub fn unique_unbounded_trait_impl(
+        &self,
+        trait_identity: &ModeledTypeIdentity,
+        actual: &ModeledTypeShape,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<ModeledTraitImplementation> {
+        if trait_identity.target != self.target {
+            return None;
+        }
+        let symbol = std::iter::once(self.root.as_str())
+            .chain(trait_identity.module.iter().map(String::as_str))
+            .chain(std::iter::once(trait_identity.name.as_str()))
+            .collect::<Vec<_>>()
+            .join("::");
+        let [declaration] = self.definitions.get(&symbol)?.as_slice() else {
+            return None;
+        };
+        if declaration.identity != *trait_identity
+            || !matches!(&declaration.item, syn::Item::Trait(_))
+            || !declaration
+                .requirements
+                .as_ref()?
+                .iter()
+                .all(|(key, value)| domain.get(key) == Some(value))
+        {
+            return None;
+        }
+        let mut selected = None;
+        for candidate in &self.implementations {
+            let (trait_path, _) = candidate.item.trait_.as_ref()?;
+            let mut nominal = trait_path.clone();
+            let last = nominal.segments.len().checked_sub(1)?;
+            if nominal
+                .segments
+                .iter()
+                .take(last)
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+            {
+                return None;
+            }
+            let arguments = std::mem::replace(
+                &mut nominal.segments.last_mut()?.arguments,
+                syn::PathArguments::None,
+            );
+            let candidate_trait = self.terminal(&candidate.module, &nominal, domain)?;
+            if candidate_trait != symbol {
+                continue;
+            }
+            if !matches!(arguments, syn::PathArguments::None) {
+                return None;
+            }
+            let mut parameters = BTreeSet::new();
+            for parameter in &candidate.item.generics.params {
+                let syn::GenericParam::Type(parameter) = parameter else {
+                    return None;
+                };
+                if !parameters.insert(parameter.ident.to_string()) {
+                    return None;
+                }
+            }
+            let mut substitutions = BTreeMap::new();
+            let matches = self.match_impl_shape(
+                &candidate.module,
+                &candidate.item.self_ty,
+                actual,
+                &parameters,
+                &mut substitutions,
+                domain,
+            )?;
+            if !matches {
+                continue;
+            }
+            let requirements = candidate.requirements.as_ref()?;
+            if requirements
+                .iter()
+                .any(|(key, value)| domain.get(key).is_some_and(|actual| actual != value))
+            {
+                continue;
+            }
+            if !requirements
+                .iter()
+                .all(|(key, value)| domain.get(key) == Some(value))
+            {
+                return None;
+            }
+            if substitutions.len() != parameters.len()
+                || candidate.item.modifiers.polarity.is_some()
+                || candidate.item.modifiers.defaultness.is_some()
+                || candidate.item.generics.where_clause.is_some()
+                || candidate
+                    .item
+                    .generics
+                    .type_params()
+                    .any(|parameter| !parameter.bounds.is_empty())
+            {
+                return None;
+            }
+            if selected.is_some() {
+                return None;
+            }
+            selected = Some(ModeledTraitImplementation {
+                source: candidate.source.clone(),
+                module: candidate.module.clone(),
+                implementation: candidate.item.clone(),
+                substitutions,
+            });
+        }
+        selected
+    }
+
+    fn match_impl_shape(
+        &self,
+        module: &[String],
+        pattern: &syn::Type,
+        actual: &ModeledTypeShape,
+        parameters: &BTreeSet<String>,
+        substitutions: &mut BTreeMap<String, ModeledTypeShape>,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<bool> {
+        let mut pending = vec![(pattern, actual)];
+        while let Some((pattern, actual)) = pending.pop() {
+            let syn::Type::Path(path) = pattern else {
+                return None;
+            };
+            if path.qself.is_some() {
+                return None;
+            }
+            if let Some(ident) = path.path.get_ident()
+                && parameters.contains(&ident.to_string())
+            {
+                let key = ident.to_string();
+                if let Some(previous) = substitutions.get(&key) {
+                    if previous != actual {
+                        return Some(false);
+                    }
+                } else {
+                    substitutions.insert(key, actual.clone());
+                }
+                continue;
+            }
+            let mut nominal = path.path.clone();
+            let last = nominal.segments.len().checked_sub(1)?;
+            if nominal
+                .segments
+                .iter()
+                .take(last)
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+            {
+                return None;
+            }
+            let arguments = std::mem::replace(
+                &mut nominal.segments.last_mut()?.arguments,
+                syn::PathArguments::None,
+            );
+            let arguments = match &arguments {
+                syn::PathArguments::None => Vec::new(),
+                syn::PathArguments::AngleBracketed(arguments) => arguments
+                    .args
+                    .iter()
+                    .map(|argument| match argument {
+                        syn::GenericArgument::Type(ty) => Some(ty),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                _ => return None,
+            };
+            let symbol = self.terminal(module, &nominal, domain)?;
+            let actual_arguments = match actual {
+                ModeledTypeShape::Declaration {
+                    identity,
+                    arguments: actual_arguments,
+                } => {
+                    let Some(definitions) = self.definitions.get(&symbol) else {
+                        return self
+                            .external_roots
+                            .contains(symbol.split("::").next()?)
+                            .then_some(false);
+                    };
+                    let [definition] = definitions.as_slice() else {
+                        return None;
+                    };
+                    if matches!(&definition.item, syn::Item::Type(_)) {
+                        return None;
+                    }
+                    if definition.identity != *identity {
+                        return Some(false);
+                    }
+                    actual_arguments
+                }
+                ModeledTypeShape::External {
+                    symbol: actual_symbol,
+                    arguments: actual_arguments,
+                } => {
+                    if !self.external_roots.contains(symbol.split("::").next()?) {
+                        return self
+                            .definitions
+                            .get(&symbol)
+                            .filter(|definitions| definitions.len() == 1)
+                            .map(|_| false);
+                    }
+                    if symbol != *actual_symbol {
+                        return Some(false);
+                    }
+                    actual_arguments
+                }
+            };
+            if arguments.len() != actual_arguments.len() {
+                return Some(false);
+            }
+            pending.extend(arguments.into_iter().zip(actual_arguments));
+        }
+        Some(true)
     }
 
     /// Resolve concrete, non-generic aliases without erasing target arguments.
@@ -372,6 +620,7 @@ fn attributes(item: &syn::Item) -> &[syn::Attribute] {
         syn::Item::Union(item) => &item.attrs,
         syn::Item::Trait(item) => &item.attrs,
         syn::Item::Type(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
         syn::Item::Mod(item) => &item.attrs,
         _ => &[],
     }
@@ -596,5 +845,145 @@ mod shape_tests {
         );
         assert!(shape("WrapperV92<GoodV93>").is_none());
         assert!(shape("unavailable_v100::WordV91").is_none());
+    }
+}
+
+#[cfg(test)]
+mod trait_impl_tests {
+    use super::{ModeledTypeBindings, ModeledTypeShape};
+    use crate::lifecycle_policy::structural_query_tests::canonical_fixture;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn exact_trait_impl_selection_preserves_generic_substitution_and_rejects_decoys() {
+        let fixture = canonical_fixture(&[
+            (
+                "Cargo.toml",
+                "[package]\nname='trait-impl-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"
+                mod real {
+                    pub trait CompareV91 { fn compare(&self); }
+                    pub struct WordV92; pub struct WrapperV93<T>(T); pub struct PairV94<A,B>(A,B);
+                    impl CompareV91 for WordV92 { fn compare(&self) {} }
+                    impl<T> CompareV91 for WrapperV93<T> { fn compare(&self) {} }
+                    impl<T> CompareV91 for PairV94<T,T> { fn compare(&self) {} }
+                }
+                mod decoy { pub trait CompareV91 { fn compare(&self); } pub struct WordV92; impl CompareV91 for WordV92 { fn compare(&self) {} } }
+                mod caller { use crate::real::{CompareV91 as ExactV95, WordV92, WrapperV93, PairV94}; use crate::decoy::WordV92 as DecoyV96; }
+            "#,
+            ),
+        ]);
+        let source = fixture
+            .index
+            .sources()
+            .iter()
+            .find(|source| source.relative().ends_with("src/lib.rs"))
+            .unwrap();
+        let target = source
+            .owners()
+            .iter()
+            .find(|target| target.kinds.contains("lib"))
+            .unwrap();
+        let index = ModeledTypeBindings::new(&fixture.index, target).unwrap();
+        let domain = BTreeMap::from([
+            ("test".into(), true),
+            ("loom".into(), true),
+            ("miri".into(), false),
+        ]);
+        let module = ["caller".into()];
+        let (trait_id, _) = index
+            .resolve(&module, &syn::parse_str("ExactV95").unwrap(), &domain)
+            .unwrap();
+        let shape = |spelling: &str| {
+            index
+                .resolve_shape(&module, &syn::parse_str(spelling).unwrap(), &domain)
+                .unwrap()
+        };
+        let actual = shape("WrapperV93<WordV92>");
+        let selected = index
+            .unique_unbounded_trait_impl(&trait_id, &actual, &domain)
+            .expect("exact impl");
+        assert_eq!(selected.module, ["real"]);
+        assert_eq!(selected.substitutions.get("T"), Some(&shape("WordV92")));
+        assert!(
+            matches!(selected.substitutions.get("T"), Some(ModeledTypeShape::Declaration { identity, .. }) if identity.module == ["real"])
+        );
+        assert!(
+            index
+                .unique_unbounded_trait_impl(&trait_id, &shape("DecoyV96"), &domain)
+                .is_none()
+        );
+        assert!(
+            index
+                .unique_unbounded_trait_impl(
+                    &trait_id,
+                    &shape("PairV94<WordV92, DecoyV96>"),
+                    &domain
+                )
+                .is_none()
+        );
+        assert!(
+            index
+                .unique_unbounded_trait_impl(
+                    &trait_id,
+                    &shape("PairV94<WordV92, WordV92>"),
+                    &domain
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn bounded_or_duplicate_impl_never_gets_unproved_credit() {
+        for implementation in [
+            "impl<T: BoundV93> CompareV91 for WrapperV92<T> { fn compare(&self) {} }",
+            "impl<T> CompareV91 for WrapperV92<T> { fn compare(&self) {} } impl<U> CompareV91 for WrapperV92<U> { fn compare(&self) {} }",
+        ] {
+            let source = format!(
+                "trait CompareV91 {{ fn compare(&self); }} trait BoundV93 {{}} struct WordV94; struct WrapperV92<T>(T); {implementation}"
+            );
+            let fixture = canonical_fixture(&[
+                (
+                    "Cargo.toml",
+                    "[package]\nname='unproved-impl-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+                ),
+                ("src/lib.rs", &source),
+            ]);
+            let source = fixture
+                .index
+                .sources()
+                .iter()
+                .find(|source| source.relative().ends_with("src/lib.rs"))
+                .unwrap();
+            let target = source
+                .owners()
+                .iter()
+                .find(|target| target.kinds.contains("lib"))
+                .unwrap();
+            let index = ModeledTypeBindings::new(&fixture.index, target).unwrap();
+            let domain = BTreeMap::from([
+                ("test".into(), true),
+                ("loom".into(), true),
+                ("miri".into(), false),
+            ]);
+            let (trait_id, _) = index
+                .resolve(&[], &syn::parse_str("CompareV91").unwrap(), &domain)
+                .unwrap();
+            let actual = index
+                .resolve_shape(
+                    &[],
+                    &syn::parse_str("WrapperV92<WordV94>").unwrap(),
+                    &domain,
+                )
+                .unwrap();
+            assert!(
+                index
+                    .unique_unbounded_trait_impl(&trait_id, &actual, &domain)
+                    .is_none()
+            );
+        }
     }
 }
