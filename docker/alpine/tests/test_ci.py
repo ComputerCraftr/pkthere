@@ -6,6 +6,7 @@ import unittest
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 from ci.pkthere_ci.timing import (
@@ -81,7 +82,7 @@ class OrchestratorTests(unittest.TestCase):
                 redirect_stderr(stderr),
                 self.assertRaisesRegex(RuntimeError, "authoritative status 7"),
             ):
-                orchestrator._run_services("topology", "driver")
+                orchestrator.topology()
         self.assertEqual(runner.commands[-1][-2:], ["down", "--remove-orphans"])
         self.assertTrue(
             any(command[:2] == ["docker", "wait"] for command in runner.commands)
@@ -105,7 +106,8 @@ class OrchestratorTests(unittest.TestCase):
             orchestrator = Orchestrator(
                 Path(directory), runner=runner, project_name="pkthere-test"
             )
-            orchestrator._run_services("reality", "reality")
+            with patch.object(orchestrator, "_require_artifacts"):
+                orchestrator.reality()
         logs_at = next(
             index for index, command in enumerate(runner.commands) if "logs" in command
         )
@@ -121,7 +123,7 @@ class OrchestratorTests(unittest.TestCase):
                 Path(directory), runner=runner, project_name="pkthere-test"
             )
             with self.assertRaisesRegex(RuntimeError, "forced logs failure"):
-                orchestrator._run_services("topology", "driver")
+                orchestrator.topology()
         self.assertIn("down", runner.commands[-1])
 
     def test_timeout_profile_waits_for_timeout_driver(self) -> None:
@@ -130,7 +132,8 @@ class OrchestratorTests(unittest.TestCase):
             orchestrator = Orchestrator(
                 Path(directory), runner=runner, project_name="pkthere-test"
             )
-            orchestrator._run_services("timeout", "timeout-driver")
+            with patch.object(orchestrator, "_require_artifacts"):
+                orchestrator.timeout()
         compose_ps = next(command for command in runner.commands if "ps" in command)
         self.assertIn("timeout-driver", compose_ps)
         docker_wait = next(
@@ -150,7 +153,13 @@ class OrchestratorTests(unittest.TestCase):
                 orchestrator = Orchestrator(
                     Path(directory), runner=runner, project_name="pkthere-test"
                 )
-                orchestrator._run_services(profile, service)
+                with patch.object(orchestrator, "_require_artifacts"):
+                    {
+                        "reality": orchestrator.reality,
+                        "topology": orchestrator.topology,
+                    }[profile]()
+            compose_ps = next(command for command in runner.commands if "ps" in command)
+            self.assertIn(service, compose_ps)
             wait_index = next(
                 index
                 for index, command in enumerate(runner.commands)
@@ -167,7 +176,7 @@ class OrchestratorTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 RuntimeError, "authoritative status 9"
             ) as raised:
-                orchestrator._run_services("topology", "driver")
+                orchestrator.topology()
         self.assertTrue(
             any(
                 "secondary teardown failure" in note

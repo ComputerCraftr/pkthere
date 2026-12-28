@@ -7,6 +7,7 @@ import platform
 import shutil
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -21,9 +22,9 @@ from docker.alpine.portable_build import (
     NATIVE_CONTAINER_MARKER,
     STAGED_EXECUTABLE_NAMES,
     X86_TARGET,
-    _build_alpine_executables,
-    _replace_directory,
-    _select_aarch64_backend,
+    build_alpine_executables,
+    replace_directory,
+    select_aarch64_backend,
     build_aarch64,
     build_x86_64,
     sanitize_environment,
@@ -60,25 +61,32 @@ class PortableArtifactInventoryTests(unittest.TestCase):
         self,
     ) -> None:
         runner = Mock(spec=CommandRunner)
+
+        def fake_cargo(
+            _arguments: Sequence[str], names: set[str], **_kwargs: object
+        ) -> dict[str, Path]:
+            return {name: Path(f"/target/{name}") for name in names}
+
+        def fake_copy(_source: Path, destination: Path) -> None:
+            destination.touch()
+
         with (
             tempfile.TemporaryDirectory() as temporary_directory,
             patch.object(portable_build, "_recorded_command") as recorded_command,
             patch.object(
                 portable_build,
                 "cargo_executables",
-                side_effect=lambda _arguments, names, **_kwargs: {
-                    name: Path(f"/target/{name}") for name in names
-                },
+                side_effect=fake_cargo,
             ),
             patch.object(
                 shutil,
                 "copy2",
-                side_effect=lambda _source, destination: Path(destination).touch(),
+                side_effect=fake_copy,
             ),
         ):
             temporary = Path(temporary_directory)
             evidence_directory = temporary / "evidence"
-            executables = _build_alpine_executables(
+            executables = build_alpine_executables(
                 AARCH64_TARGET,
                 ("cross",),
                 evidence_directory,
@@ -190,7 +198,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             (source / "new").write_text("new", encoding="utf-8")
             (destination / "old").write_text("old", encoding="utf-8")
 
-            _replace_directory(source, destination)
+            replace_directory(source, destination)
 
             self.assertEqual(
                 sorted(path.name for path in destination.iterdir()),
@@ -229,7 +237,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             patch.object(portable_build, "_record_toolchain"),
             patch.object(
                 portable_build,
-                "_build_alpine_executables",
+                "build_alpine_executables",
                 return_value=executables,
             ) as build_executables,
             patch.object(
@@ -267,7 +275,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             patch.object(portable_build, "_record_toolchain"),
             patch.object(
                 portable_build,
-                "_build_alpine_executables",
+                "build_alpine_executables",
                 return_value=executables,
             ) as build_executables,
             patch.object(
@@ -319,7 +327,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
                 return_value="arm64",
             ),
         ):
-            selected = _select_aarch64_backend(
+            selected = select_aarch64_backend(
                 "auto",
                 Path(temporary_directory),
                 runner=runner,
@@ -338,7 +346,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
                 return_value="amd64",
             ),
         ):
-            selected = _select_aarch64_backend(
+            selected = select_aarch64_backend(
                 "auto",
                 Path(temporary_directory),
                 runner=runner,
@@ -353,7 +361,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temporary_directory,
             patch.object(
                 portable_build,
-                "_build_aarch64_in_native_container",
+                "build_aarch64_in_native_container",
             ) as native_build,
             patch.object(
                 portable_build,
@@ -387,13 +395,13 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             patch.object(portable_build, "_record_toolchain"),
             patch.object(
                 portable_build,
-                "_build_alpine_executables",
+                "build_alpine_executables",
                 return_value=executables,
             ) as build_executables,
             patch.object(portable_build, "_stage_alpine_executables"),
         ):
             temporary = Path(temporary_directory)
-            portable_build._build_aarch64_in_native_container(
+            portable_build.build_aarch64_in_native_container(
                 temporary / "evidence",
                 temporary / "alpine",
                 runner=runner,
@@ -424,7 +432,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(RuntimeError, "AArch64 Docker server"),
         ):
-            _select_aarch64_backend(
+            select_aarch64_backend(
                 "native-container",
                 Path(temporary_directory),
                 runner=runner,

@@ -197,7 +197,7 @@ def build_x86_64(
     )
 
 
-def _build_alpine_executables(
+def build_alpine_executables(
     target: str | None,
     cargo_command: Sequence[str],
     evidence_dir: Path,
@@ -381,7 +381,7 @@ def _build_alpine_executables_with_cache(
             json.dumps(refresh, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        executables = _build_alpine_executables(
+        executables = build_alpine_executables(
             target,
             cargo_command,
             evidence_dir,
@@ -440,7 +440,7 @@ def build_aarch64(
     selected_backend = (
         "native-container"
         if inside_native_container and backend == "native-container"
-        else _select_aarch64_backend(
+        else select_aarch64_backend(
             backend,
             evidence_dir,
             runner=runner,
@@ -449,7 +449,7 @@ def build_aarch64(
     )
     if selected_backend == "native-container":
         if inside_native_container:
-            _build_aarch64_in_native_container(
+            build_aarch64_in_native_container(
                 evidence_dir,
                 output,
                 runner=runner,
@@ -474,7 +474,7 @@ def build_aarch64(
     )
 
 
-def _select_aarch64_backend(
+def select_aarch64_backend(
     requested: Aarch64Backend,
     evidence_dir: Path,
     *,
@@ -615,11 +615,11 @@ def _run_native_container(
             raise RuntimeError(
                 f"native {architecture} container did not export Alpine artifacts and evidence"
             )
-        _replace_directory(exported_artifacts, output)
+        replace_directory(exported_artifacts, output)
         shutil.copytree(exported_evidence, evidence_dir, dirs_exist_ok=True)
 
 
-def _build_aarch64_in_native_container(
+def build_aarch64_in_native_container(
     evidence_dir: Path,
     output: Path,
     *,
@@ -667,7 +667,7 @@ def _build_aarch64_in_native_container(
     )
 
 
-def _replace_directory(source: Path, destination: Path) -> None:
+def replace_directory(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     token = f"{os.getpid()}-{uuid.uuid4().hex}"
     staging = destination.parent / f".{destination.name}.staging-{token}"

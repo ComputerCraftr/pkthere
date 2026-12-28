@@ -87,7 +87,7 @@ def run_restricted_windows(
     kernel32 = _windows_library("kernel32")
     advapi32 = _windows_library("advapi32")
     _configure_signatures(kernel32, advapi32)
-    token = _restricted_token(kernel32, advapi32)
+    token = create_restricted_token(kernel32, advapi32)
     argv = tuple(command)
     started = time.monotonic()
     process = ProcessInformation()
@@ -254,7 +254,7 @@ def _configure_signatures(kernel32: Any, advapi32: Any) -> None:
     advapi32.CreateProcessWithTokenW.restype = wintypes.BOOL
 
 
-def _restricted_token(kernel32: Any, advapi32: Any) -> wintypes.HANDLE:
+def create_restricted_token(kernel32: Any, advapi32: Any) -> wintypes.HANDLE:
     current = wintypes.HANDLE()
     access = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY
     if not advapi32.OpenProcessToken(
@@ -337,7 +337,7 @@ def _inheritable_standard_handles(
 
 
 def _environment_block(environment: Mapping[str, str]) -> ctypes.Array[ctypes.c_wchar]:
-    entries = []
+    entries: list[str] = []
     for key, value in environment.items():
         if "\0" in key or "\0" in value:
             raise ValueError("Windows environment contains a NUL byte")

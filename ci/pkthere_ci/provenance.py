@@ -95,7 +95,7 @@ def candidate_file_paths(
         timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
         capture_output=True,
     )
-    files = []
+    files: list[str] = []
     for relative in result.stdout.split("\0"):
         if not relative:
             continue

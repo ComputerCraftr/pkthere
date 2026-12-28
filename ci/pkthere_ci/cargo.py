@@ -7,6 +7,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 from .command_runner import CommandRunner
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
@@ -83,7 +84,7 @@ def cargo_executables(
         executable = message.get("executable")
         if not isinstance(target, dict) or not isinstance(executable, str):
             continue
-        name = target.get("name")
+        name = cast(Mapping[str, object], target).get("name")
         if isinstance(name, str) and name in target_names:
             executable_path = Path(executable)
             if container_target_dir is not None:
@@ -147,7 +148,8 @@ def cargo_messages(
             raise TypeError(
                 f"line {line_number} was a JSON value that was not an object"
             )
-        messages.append({str(key): item for key, item in value.items()})
+        # JSON object keys are strings by construction.
+        messages.append(cast(dict[str, object], value))
     return messages
 
 
@@ -156,6 +158,6 @@ def rendered_diagnostics(messages: Iterable[dict[str, object]]) -> Iterable[str]
         compiler_message = message.get("message")
         if not isinstance(compiler_message, dict):
             continue
-        rendered = compiler_message.get("rendered")
+        rendered = cast(Mapping[str, object], compiler_message).get("rendered")
         if isinstance(rendered, str):
             yield rendered

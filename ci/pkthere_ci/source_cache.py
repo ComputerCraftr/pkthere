@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 from .provenance import (
     WORKSPACE_SOURCE_EXCLUDED_PARTS,
@@ -18,6 +19,17 @@ from .provenance import (
 )
 
 SOURCE_CACHE_STATE_NAME = ".pkthere-workspace-inputs-v1.json"
+
+
+def _string_map(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("expected a cache metadata object")
+    result: dict[str, str] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise ValueError("cache metadata requires string keys and values")
+        result[key] = item
+    return result
 
 
 def prepare_source_aware_target_cache(
@@ -33,19 +45,15 @@ def prepare_source_aware_target_cache(
     cold_cache = True
     if state_path.is_file():
         try:
-            previous = json.loads(state_path.read_text(encoding="utf-8"))
-            encoded_inputs = previous.get("inputs")
-            encoded_completed = previous.get("completed_at_ns")
-            encoded_identity = previous.get("cache_identity")
-            if isinstance(encoded_inputs, dict) and isinstance(encoded_completed, int):
-                previous_inputs = {
-                    str(path): str(digest) for path, digest in encoded_inputs.items()
-                }
-                previous_completed_at_ns = encoded_completed
-                if isinstance(encoded_identity, dict):
-                    previous_cache_identity = {
-                        str(key): str(value) for key, value in encoded_identity.items()
-                    }
+            previous: object = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                raise ValueError("expected a cache state object")
+            state = cast(dict[str, object], previous)
+            completed = state.get("completed_at_ns")
+            if type(completed) is int:
+                previous_inputs = _string_map(state.get("inputs"))
+                previous_cache_identity = _string_map(state.get("cache_identity", {}))
+                previous_completed_at_ns = completed
                 cold_cache = False
         except (OSError, ValueError, TypeError):
             previous_inputs = {}

@@ -8,7 +8,7 @@ from typing import Any
 
 from ci.pkthere_ci.windows_restricted import (
     SECURITY_IDENTIFICATION,
-    _restricted_token,
+    create_restricted_token,
 )
 
 
@@ -80,7 +80,7 @@ class WindowsRestrictedTokenTests(unittest.TestCase):
         kernel32 = _Kernel32()
         advapi32 = _Advapi32()
 
-        restricted = _restricted_token(kernel32, advapi32)
+        restricted = create_restricted_token(kernel32, advapi32)
 
         self.assertEqual(restricted.value, 22)
         self.assertEqual(advapi32.duplicate_level, SECURITY_IDENTIFICATION)
