@@ -7,82 +7,6 @@ use crate::authority::control_observation_emergency_failure_code;
 #[cfg(not(test))]
 use crate::authority::latch_emergency_failure_code;
 use crate::flow_state::observations::ControlObservationBindingEvidenceV1;
-#[cfg(all(test, not(loom), not(miri)))]
-mod allocation_tests {
-    use super::{ObservedObservationCoreV1, PollingObservationCoreV1, ReceivedObservationCoreV1};
-    use crate::allocation_test_support::count_allocations;
-    use crate::flow_state::observation_core::test_support::{
-        NativeObservationAtomicV1, native_observation_core_v1,
-    };
-
-    #[test]
-    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-pollingobservationcore-drop|drop"]
-    fn polling_core_armed_drop_allocates_nothing_and_retains_its_lane() {
-        let core = native_observation_core_v1();
-        let owner: PollingObservationCoreV1<'_, NativeObservationAtomicV1, 1> =
-            core.begin().expect("polling core owner");
-        let ((), allocations) = count_allocations(|| drop(owner));
-        assert_eq!(allocations, 0);
-        assert!(core.is_active(), "armed Drop must retain the polling lane");
-    }
-
-    #[test]
-    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-receivedobservationcore-drop|drop"]
-    fn received_core_armed_drop_allocates_nothing_and_retains_its_lane() {
-        let core = native_observation_core_v1();
-        let owner: ReceivedObservationCoreV1<'_, NativeObservationAtomicV1, 1> = core
-            .begin()
-            .expect("polling core owner")
-            .receive_succeeded(7);
-        let ((), allocations) = count_allocations(|| drop(owner));
-        assert_eq!(allocations, 0);
-        assert!(core.is_active(), "armed Drop must retain the received lane");
-    }
-
-    #[test]
-    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-observedobservationcore-drop|drop"]
-    fn observed_core_armed_drop_allocates_nothing_and_retains_its_lane() {
-        let core = native_observation_core_v1();
-        let owner: ObservedObservationCoreV1<'_, NativeObservationAtomicV1, 1> = core
-            .begin()
-            .expect("polling core owner")
-            .receive_succeeded(7)
-            .publish_words(&[11])
-            .expect("observed core owner");
-        let ((), allocations) = count_allocations(|| drop(owner));
-        assert_eq!(allocations, 0);
-        assert!(core.is_active(), "armed Drop must retain the observed lane");
-    }
-}
-#[cfg(test)]
-mod test_support {
-    use super::{ControlObservationConstructionV1, ControlObservationV1};
-    use crate::authority::AtomicProtocolId::ControlObservation as ControlObservationProtocol;
-    use crate::authority::AuthorityAtomic;
-    use crate::authority::tags::ControlObservation;
-
-    pub(in crate::net::flow_state) type NativeObservationAtomicV1 =
-        AuthorityAtomic<ControlObservation, std::sync::atomic::AtomicU64>;
-
-    pub(in crate::net::flow_state) fn native_observation_core_v1()
-    -> ControlObservationV1<NativeObservationAtomicV1, 1> {
-        ControlObservationV1::new(ControlObservationConstructionV1 {
-            next_generation: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
-            state: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
-            observed_tick: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
-            binding: [NativeObservationAtomicV1::new_u64(
-                0,
-                ControlObservationProtocol,
-            )],
-            maximum_generation: u64::MAX >> 2,
-            generation_shift: 2,
-            phase_mask: 0b11,
-            polling_state_tag: 1,
-            observed_state_tag: 2,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::net::flow_state) enum ObservationLifecycleError {
     Occupied,
@@ -474,4 +398,80 @@ fn encode_state(
         .checked_shl(generation_shift)
         .and_then(|value| value.checked_add(phase))
         .ok_or(ObservationLifecycleError::StateOverflow)
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+mod allocation_tests {
+    use super::{ObservedObservationCoreV1, PollingObservationCoreV1, ReceivedObservationCoreV1};
+    use crate::allocation_test_support::count_allocations;
+    use crate::flow_state::observation_core::test_support::{
+        NativeObservationAtomicV1, native_observation_core_v1,
+    };
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-pollingobservationcore-drop|drop"]
+    fn polling_core_armed_drop_allocates_nothing_and_retains_its_lane() {
+        let core = native_observation_core_v1();
+        let owner: PollingObservationCoreV1<'_, NativeObservationAtomicV1, 1> =
+            core.begin().expect("polling core owner");
+        let ((), allocations) = count_allocations(|| drop(owner));
+        assert_eq!(allocations, 0);
+        assert!(core.is_active(), "armed Drop must retain the polling lane");
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-receivedobservationcore-drop|drop"]
+    fn received_core_armed_drop_allocates_nothing_and_retains_its_lane() {
+        let core = native_observation_core_v1();
+        let owner: ReceivedObservationCoreV1<'_, NativeObservationAtomicV1, 1> = core
+            .begin()
+            .expect("polling core owner")
+            .receive_succeeded(7);
+        let ((), allocations) = count_allocations(|| drop(owner));
+        assert_eq!(allocations, 0);
+        assert!(core.is_active(), "armed Drop must retain the received lane");
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observation-core-observedobservationcore-drop|drop"]
+    fn observed_core_armed_drop_allocates_nothing_and_retains_its_lane() {
+        let core = native_observation_core_v1();
+        let owner: ObservedObservationCoreV1<'_, NativeObservationAtomicV1, 1> = core
+            .begin()
+            .expect("polling core owner")
+            .receive_succeeded(7)
+            .publish_words(&[11])
+            .expect("observed core owner");
+        let ((), allocations) = count_allocations(|| drop(owner));
+        assert_eq!(allocations, 0);
+        assert!(core.is_active(), "armed Drop must retain the observed lane");
+    }
+}
+#[cfg(test)]
+mod test_support {
+    use super::{ControlObservationConstructionV1, ControlObservationV1};
+    use crate::authority::AtomicProtocolId::ControlObservation as ControlObservationProtocol;
+    use crate::authority::AuthorityAtomic;
+    use crate::authority::tags::ControlObservation;
+
+    pub(in crate::net::flow_state) type NativeObservationAtomicV1 =
+        AuthorityAtomic<ControlObservation, std::sync::atomic::AtomicU64>;
+
+    pub(in crate::net::flow_state) fn native_observation_core_v1()
+    -> ControlObservationV1<NativeObservationAtomicV1, 1> {
+        ControlObservationV1::new(ControlObservationConstructionV1 {
+            next_generation: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
+            state: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
+            observed_tick: NativeObservationAtomicV1::new_u64(0, ControlObservationProtocol),
+            binding: [NativeObservationAtomicV1::new_u64(
+                0,
+                ControlObservationProtocol,
+            )],
+            maximum_generation: u64::MAX >> 2,
+            generation_shift: 2,
+            phase_mask: 0b11,
+            polling_state_tag: 1,
+            observed_state_tag: 2,
+        })
+    }
 }

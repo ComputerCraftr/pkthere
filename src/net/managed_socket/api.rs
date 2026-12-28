@@ -743,12 +743,10 @@ impl ManagedSocket {
         let identity = SocketAuthorityIdentity::for_role(role, socket_slot, generation);
         let result = match self.inner.authority_identity.set(identity) {
             Ok(()) => Ok(()),
-            Err(rejected) => self.inner.authority_identity.get().map_or_else(
-                || {
-                    Err(ManagedSocketError::DescriptorOwnershipLost {
-                        stage: "socket authority identity publication",
-                    })
-                },
+            Err(rejected) => self.inner.authority_identity.get().map_or(
+                Err(ManagedSocketError::DescriptorOwnershipLost {
+                    stage: "socket authority identity publication",
+                }),
                 |observed| {
                     if *observed == rejected {
                         Ok(())

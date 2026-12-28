@@ -591,6 +591,29 @@ pub fn analyze_struct(
     authority_findings
 }
 
+#[derive(Default)]
+struct MutableAuthoritySurface {
+    mutable_authority: bool,
+    ref_cell: bool,
+}
+impl<'ast> Visit<'ast> for MutableAuthoritySurface {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        for segment in &path.segments {
+            let name = segment.ident.to_string();
+            if name == "RefCell" {
+                self.ref_cell = true;
+            }
+            if interior_mutability_name(&name)
+                || name.starts_with("Atomic")
+                || name.ends_with("Mutex")
+            {
+                self.mutable_authority = true;
+            }
+        }
+        syn::visit::visit_path(self, path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AuditAuthorityKind, analyze_struct, analyze_test_only_mutator};
@@ -642,27 +665,5 @@ mod tests {
                 .any(|finding| finding.detail.contains("consuming typestate")),
             "RefCell authority escaped after its owner was renamed"
         );
-    }
-}
-#[derive(Default)]
-struct MutableAuthoritySurface {
-    mutable_authority: bool,
-    ref_cell: bool,
-}
-impl<'ast> Visit<'ast> for MutableAuthoritySurface {
-    fn visit_path(&mut self, path: &'ast syn::Path) {
-        for segment in &path.segments {
-            let name = segment.ident.to_string();
-            if name == "RefCell" {
-                self.ref_cell = true;
-            }
-            if interior_mutability_name(&name)
-                || name.starts_with("Atomic")
-                || name.ends_with("Mutex")
-            {
-                self.mutable_authority = true;
-            }
-        }
-        syn::visit::visit_path(self, path);
     }
 }

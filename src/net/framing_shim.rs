@@ -658,8 +658,8 @@ pub(crate) fn decode_icmp_ingress_frame_v1(
     if shim & SHIM_IS_DATA != 0 {
         return Ok(DecodedIngressFrameV1::UserPayload(payload));
     }
-    parse_icmp_control(shim, payload)?.map_or_else(
-        || Err(IcmpMalformedReason::SessionControlReplyIdLength),
+    parse_icmp_control(shim, payload)?.map_or(
+        Err(IcmpMalformedReason::SessionControlReplyIdLength),
         |control| Ok(DecodedIngressFrameV1::Control(control)),
     )
 }
