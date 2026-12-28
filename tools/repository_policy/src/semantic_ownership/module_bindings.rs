@@ -121,6 +121,25 @@ impl ModuleBindings {
         local_module: &str,
         path: &syn::Path,
     ) -> Option<BTreeSet<String>> {
+        self.resolve_path_with(source, local_module, path, false)
+    }
+
+    pub(super) fn resolve_terminal_path(
+        &self,
+        source: &str,
+        local_module: &str,
+        path: &syn::Path,
+    ) -> Option<BTreeSet<String>> {
+        self.resolve_path_with(source, local_module, path, true)
+    }
+
+    fn resolve_path_with(
+        &self,
+        source: &str,
+        local_module: &str,
+        path: &syn::Path,
+        terminals_only: bool,
+    ) -> Option<BTreeSet<String>> {
         if path
             .segments
             .iter()
@@ -148,7 +167,11 @@ impl ModuleBindings {
             if expanded.ambiguous {
                 return None;
             }
-            symbols.extend(expanded.symbols);
+            symbols.extend(if terminals_only {
+                expanded.terminals
+            } else {
+                expanded.symbols
+            });
         }
         Some(symbols)
     }
@@ -346,6 +369,22 @@ mod tests {
         let resolve = |source, module, spelling: &str| {
             bindings.resolve_scoped_path(source, module, &syn::parse_str(spelling).unwrap())
         };
+        let local_terminal = |spelling: &str| {
+            bindings.resolve_terminal_path(
+                "src/lib.rs",
+                "deep::consumer",
+                &syn::parse_str(spelling).unwrap(),
+            )
+        };
+        assert_eq!(
+            local_terminal("Contract"),
+            Some(BTreeSet::from([
+                "target71::declaration::Protocol".to_owned()
+            ]))
+        );
+        assert!(local_terminal("Collision").is_none());
+        assert!(local_terminal("First").is_none());
+        assert!(local_terminal("Contract<u64>").is_none());
         assert_eq!(
             resolve("src/lib.rs", "target71::deep::consumer", "Contract"),
             Some(BTreeSet::from([

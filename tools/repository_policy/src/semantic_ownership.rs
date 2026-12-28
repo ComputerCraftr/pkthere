@@ -365,6 +365,20 @@ impl CanonicalTypeBindings {
             .ok_or("type path is unresolved or ambiguous in the canonical module graph")
     }
 
+    /// Resolve import/re-export chains to their canonical endpoints. This is
+    /// a name binding, not proof that a type or implementation exists.
+    pub fn resolve_terminal_symbols(
+        &self,
+        source: &str,
+        local_module: &str,
+        path: &syn::Path,
+    ) -> Result<BTreeSet<String>, &'static str> {
+        self.bindings
+            .resolve_terminal_path(source, local_module, path)
+            .filter(|symbols| !symbols.is_empty())
+            .ok_or("type path has unresolved or competing canonical endpoints")
+    }
+
     fn resolved_symbols(&self, symbols: &BTreeSet<String>) -> BTreeSet<ResolvedTypeIdentity> {
         symbols
             .iter()
