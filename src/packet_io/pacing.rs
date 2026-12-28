@@ -155,6 +155,10 @@ impl IcmpRealtimeTimingProfileV1 {
         // or startup clock-sampling measurement, determines whether this
         // entry-to-send bound was met.
         let submission_jitter = SYNC_SUBMISSION_WINDOW_V1;
+        let bounded_packet_stage = match submission_jitter.checked_div(2) {
+            Some(half) => half,
+            None => Duration::ZERO,
+        };
         Self {
             execution_domain,
             execution_identity: IcmpExecutionIdentityV1 {
@@ -187,22 +191,12 @@ impl IcmpRealtimeTimingProfileV1 {
             },
             // A conservative scheduling allowance for the entire post-wait
             // receive/classification transaction, not a measured WCET claim.
-            bounded_packet_stage: Duration::from_nanos(
-                SYNC_SUBMISSION_WINDOW_V1
-                    .as_secs()
-                    .saturating_mul(500_000_000)
-                    + (SYNC_SUBMISSION_WINDOW_V1.subsec_nanos() as u64 / 2),
-            ),
+            bounded_packet_stage,
             stage_bounds: [
                 Duration::from_nanos(2_000),
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(2_000),
-                Duration::from_nanos(
-                    SYNC_SUBMISSION_WINDOW_V1
-                        .as_secs()
-                        .saturating_mul(500_000_000)
-                        + (SYNC_SUBMISSION_WINDOW_V1.subsec_nanos() as u64 / 2),
-                ),
+                bounded_packet_stage,
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(3_000),
                 Duration::from_nanos(3_000),

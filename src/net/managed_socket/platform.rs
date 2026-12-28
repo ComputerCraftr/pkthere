@@ -674,7 +674,6 @@ fn poll_wake_once(
 /// Disconnect-before-reconnect is a pkthere portability invariant.
 #[cfg(unix)]
 pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
-    let operation = audited_operation(SocketDisconnect);
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -703,14 +702,16 @@ pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
             .map_err(|_| io::ErrorKind::InvalidInput)?,
         sa_data: [0; 14],
     };
+    let address_size = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr>())
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    let operation = audited_operation(SocketDisconnect);
     // SAFETY: `address` is a fully initialized AF_UNSPEC sockaddr and both
     // pointer and length remain valid for the duration of connect.
     let result = unsafe {
         libc::connect(
             socket.as_raw_fd(),
             &address as *const libc::sockaddr,
-            libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr>())
-                .map_err(|_| io::ErrorKind::InvalidInput)?,
+            address_size,
         )
     };
     operation.terminal_release();
