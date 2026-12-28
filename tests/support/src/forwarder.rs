@@ -248,20 +248,33 @@ pub fn launch_forwarder(config: ForwarderConfig<'_>) -> ForwarderSession {
 }
 
 pub fn try_launch_forwarder(config: ForwarderConfig<'_>) -> io::Result<ForwarderSession> {
-    try_launch_forwarder_with_extra_args(config, &[])
+    try_launch_forwarder_with_extra_args(config, &[], WorkerReadinessWait::WhenRequested)
+}
+
+/// Keep early packet admission observable even when readiness diagnostics are enabled.
+pub fn launch_forwarder_without_worker_wait(config: ForwarderConfig<'_>) -> ForwarderSession {
+    try_launch_forwarder_with_extra_args(config, &[], WorkerReadinessWait::Never)
+        .unwrap_or_else(|error| panic!("could not launch forwarder:\n{error}"))
 }
 
 pub fn launch_forwarder_with_extra_args(
     config: ForwarderConfig<'_>,
     extra_args: &[String],
 ) -> ForwarderSession {
-    try_launch_forwarder_with_extra_args(config, extra_args)
+    try_launch_forwarder_with_extra_args(config, extra_args, WorkerReadinessWait::WhenRequested)
         .unwrap_or_else(|error| panic!("could not launch forwarder:\n{error}"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerReadinessWait {
+    WhenRequested,
+    Never,
 }
 
 fn try_launch_forwarder_with_extra_args(
     config: ForwarderConfig<'_>,
     extra_args: &[String],
+    readiness: WorkerReadinessWait,
 ) -> io::Result<ForwarderSession> {
     let binary = find_app_bin().expect("could not find app binary");
     let mut command = Command::new(&binary);
@@ -378,7 +391,7 @@ fn try_launch_forwarder_with_extra_args(
         }
     };
 
-    if config.debug_logs.contains(&"handles") {
+    if readiness == WorkerReadinessWait::WhenRequested && config.debug_logs.contains(&"handles") {
         wait_for_worker_pair_ready(&mut child, &mut stderr_cursor).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::TimedOut,

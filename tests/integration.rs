@@ -6,8 +6,8 @@ use pkthere_test_support::fixtures::{
     udp_loopback_arg,
 };
 use pkthere_test_support::forwarder::{
-    ForwarderConfig, ForwarderSession, launch_forwarder, snapshot_forwarder_output,
-    snapshot_forwarder_output_tail,
+    ForwarderConfig, ForwarderSession, launch_forwarder, launch_forwarder_without_worker_wait,
+    snapshot_forwarder_output, snapshot_forwarder_output_tail,
 };
 use pkthere_test_support::matrix::{
     FORCED_UNCONNECTED_DEBUG_SCENARIOS, MatrixCase, PRODUCTION_CONNECTION_SCENARIOS,
@@ -303,7 +303,7 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
         return;
     };
 
-    let mut session = launch_forwarder(ForwarderConfig {
+    let mut session = launch_forwarder_without_worker_wait(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
         debug_upstream_unconnected: case.upstream_connection.debug_force_unconnected(),
         debug_icmp_kernel_echo_self_handshake: uses_kernel_echo_debug(case),
@@ -320,7 +320,7 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &[],
+        debug_logs: &["handles"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: None,
     });
@@ -761,7 +761,7 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         UnconnectedWrongPeerRole::UpstreamSide => udp_listen_arg(localhost_addr(case.family, 0)),
     };
 
-    let mut session = launch_forwarder(ForwarderConfig {
+    let mut session = launch_forwarder_without_worker_wait(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
         debug_upstream_unconnected: case.upstream_connection.debug_force_unconnected(),
         debug_icmp_kernel_echo_self_handshake: uses_kernel_echo_debug(case),
@@ -778,7 +778,7 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &["drops"],
+        debug_logs: &["drops", "handles"],
         diagnostic_label: None,
         icmp_handshake_timeout_secs: None,
     });
@@ -882,6 +882,24 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         "{case_desc}: second legitimate payload did not round-trip"
     );
 
+    let live_stats = expect_session_stats_matching(
+        &mut session,
+        STATS_WAIT_MS,
+        &format!("{case_desc}: no locked worker snapshot after the second echo"),
+        |stats| {
+            stats["c2u_pkts"].as_u64().is_some_and(|count| count >= 2)
+                && stats["u2c_pkts"].as_u64().is_some_and(|count| count >= 2)
+                && worker_flow::find_locked_worker_flow(stats).is_some()
+        },
+    );
+    let worker = worker_flow::locked_worker_flow(&live_stats);
+    assert_socket_matrix_state(
+        worker,
+        case,
+        pkthere_socket_policy::TimeoutAction::Exit,
+        &case_desc,
+    );
+
     let stats = session
         .wait_for_completion(Instant::now() + MAX_WAIT_SECS)
         .expect("forwarder exit after locked-flow test")
@@ -899,14 +917,6 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
     assert!(
         stats["u2c_pkts"].as_u64().expect("missing u2c_pkts") >= 2,
         "{case_desc}: retry-capable client did not receive both legitimate replies"
-    );
-
-    let worker = worker_flow::locked_worker_flow(&stats);
-    assert_socket_matrix_state(
-        worker,
-        case,
-        pkthere_socket_policy::TimeoutAction::Exit,
-        &case_desc,
     );
 }
 
