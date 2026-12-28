@@ -303,36 +303,42 @@ def quality_commands(
                     "**/*.{yml,yaml}",
                 ),
             ),
-            CommandSpec(
-                "Check shell scripts",
+            *(
                 (
-                    "docker",
-                    "run",
-                    "--rm",
-                    "-v",
-                    f"{root}:/work",
-                    "-w",
-                    "/work",
-                    tools.shellcheck_image,
-                    "-x",
-                    *inventory.shell,
-                ),
-            ),
-            CommandSpec(
-                "Check shell formatting",
-                (
-                    "docker",
-                    "run",
-                    "--rm",
-                    "-v",
-                    f"{root}:/work",
-                    "-w",
-                    "/work",
-                    tools.shfmt_image,
-                    "-d",
-                    "-ci",
-                    *inventory.shell,
-                ),
+                    CommandSpec(
+                        "Check shell scripts",
+                        (
+                            "docker",
+                            "run",
+                            "--rm",
+                            "-v",
+                            f"{root}:/work",
+                            "-w",
+                            "/work",
+                            tools.shellcheck_image,
+                            "-x",
+                            *inventory.shell,
+                        ),
+                    ),
+                    CommandSpec(
+                        "Check shell formatting",
+                        (
+                            "docker",
+                            "run",
+                            "--rm",
+                            "-v",
+                            f"{root}:/work",
+                            "-w",
+                            "/work",
+                            tools.shfmt_image,
+                            "-d",
+                            "-ci",
+                            *inventory.shell,
+                        ),
+                    ),
+                )
+                if inventory.shell
+                else ()
             ),
             CommandSpec(
                 "Enforce complete repository policy",

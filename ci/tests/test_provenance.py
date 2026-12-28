@@ -259,6 +259,7 @@ def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
         patch("ci.pkthere_ci.__main__.sys.platform", "freebsd14"),
         patch("ci.pkthere_ci.__main__.os.geteuid", return_value=0, create=True),
         patch("ci.pkthere_ci.__main__.os.chown", create=True) as chown,
+        patch("pwd.getpwnam", return_value=object()),
         patch("ci.pkthere_ci.__main__.prepare_hosted_metadata") as fetch,
     ):
         prepare_vm_checkout(root)
@@ -284,3 +285,32 @@ def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
         with pytest.raises(RuntimeError, match="unexpected VM Git checkout"):
             prepare_vm_checkout(root)
         chown.assert_not_called()
+
+
+def test_vm_checkout_creates_missing_unprivileged_account(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    (root / ".git/modules/verified_tooling").mkdir(parents=True)
+    (root / "verified_tooling").mkdir()
+    (root / "verified_tooling/.git").write_text(
+        "gitdir: ../.git/modules/verified_tooling\n", encoding="utf-8"
+    )
+    with (
+        patch("ci.pkthere_ci.__main__.sys.platform", "freebsd14"),
+        patch("ci.pkthere_ci.__main__.os.geteuid", return_value=0, create=True),
+        patch("ci.pkthere_ci.__main__.os.chown", create=True),
+        patch("pwd.getpwnam", side_effect=[KeyError("missing"), object()]) as lookup,
+        patch("ci.pkthere_ci.__main__.CommandRunner.run") as run,
+        patch("ci.pkthere_ci.__main__.prepare_hosted_metadata"),
+    ):
+        prepare_vm_checkout(root)
+    assert lookup.call_count == 2
+    assert run.call_args.args[0] == (
+        "pw",
+        "useradd",
+        "pkthere-ci",
+        "-m",
+        "-s",
+        "/bin/sh",
+    )
+    assert run.call_args.kwargs["cwd"] == root
+    assert run.call_args.kwargs["timeout_seconds"] > 0

@@ -462,7 +462,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     );
     assert_eq!(
         save.get("if").and_then(Value::as_str),
-        Some("always() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'")
+        Some("success() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'")
     );
     for cache_step in [restore, save] {
         let cache = cache_step
@@ -471,15 +471,17 @@ fn assert_freebsd_workflow(workflow: &Value) {
             .expect("FreeBSD Cargo cache configuration");
         assert_eq!(
             cache.get(Value::from("path")).and_then(Value::as_str),
-            Some(".freebsd-cache/${{ matrix.release }}")
+            Some(".freebsd-cache/${{ matrix.release }}/cargo-home/registry/cache/*/*.crate")
         );
         let key = cache
             .get(Value::from("key"))
             .and_then(Value::as_str)
             .expect("FreeBSD Cargo cache key");
-        assert!(key.contains("freebsd-${{ matrix.release }}-rust-v1-"));
-        assert!(key.contains("hashFiles('Cargo.lock')"));
-        assert!(key.contains("github.sha"));
+        assert_eq!(
+            key,
+            "freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}"
+        );
+        assert!(!cache.contains_key(Value::from("restore-keys")));
     }
 
     let lifecycle = named_step(
@@ -511,7 +513,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
         configuration
             .get(Value::from("cache-after-prepare"))
             .and_then(Value::as_bool),
-        Some(true)
+        Some(false)
     );
     assert_eq!(
         configuration
@@ -523,10 +525,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .get(Value::from("prepare"))
         .and_then(Value::as_str)
         .expect("FreeBSD package preparation");
-    assert_eq!(
-        prepare,
-        "/bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1"
-    );
+    assert_eq!(prepare, "pkg install -y git python314 rust");
     let command = configuration
         .get(Value::from("run"))
         .and_then(Value::as_str)

@@ -423,12 +423,9 @@ jobs:
         id: freebsd-cargo-cache
         uses: actions/cache/restore@v6
         with:
-          path: .freebsd-cache/${{ matrix.release }}
+          path: .freebsd-cache/${{ matrix.release }}/cargo-home/registry/cache/*/*.crate
           key: >-
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-
-            freebsd-${{ matrix.release }}-rust-v1-
+            freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}
 
       - name: Run canonical FreeBSD platform lifecycle
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1.6.1
@@ -436,21 +433,21 @@ jobs:
           release: ${{ matrix.release }}
           sync: rsync
           copyback: true
-          cache-after-prepare: true
+          cache-after-prepare: false
           envs: CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR PYTHONDONTWRITEBYTECODE
-          prepare: /bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1
+          prepare: pkg install -y git python314 rust
           run: >-
             python3.14 -B -m ci.pkthere_ci platform-ci-vm
             --log freebsd-${{ matrix.release }}.log
             --result freebsd-${{ matrix.release }}.result.json
 
       - name: Save FreeBSD Cargo cache
-        if: always() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
+        if: success() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: .freebsd-cache/${{ matrix.release }}
+          path: .freebsd-cache/${{ matrix.release }}/cargo-home/registry/cache/*/*.crate
           key: >-
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+            freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}
 
       - name: Upload FreeBSD socket reality evidence
         if: always()

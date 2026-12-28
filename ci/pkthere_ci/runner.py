@@ -213,7 +213,7 @@ class TestRunner(RealityRunnerMixin):
             python=self._candidate_files("Python", ("*.py", "*.pyi")),
             toml=self._candidate_files("TOML", ("*.toml",)),
             shell=self._candidate_files(
-                "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh")
+                "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh"), True
             ),
             benchmarks=cargo_benchmark_targets(metadata.stdout),
         )

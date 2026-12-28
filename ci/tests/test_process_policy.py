@@ -1517,6 +1517,23 @@ def test_ci_tool_versions_have_one_toml_authority() -> None:
         assert any(value in argument for argument in planned)
 
 
+def test_shell_quality_runs_only_when_candidate_contains_shell_sources() -> None:
+    empty = QualityInventory(python=("sample.py",), toml=("Cargo.toml",), shell=())
+    present = QualityInventory(
+        python=("sample.py",), toml=("Cargo.toml",), shell=("renamed.sh",)
+    )
+    assert not any(
+        "shell" in item.label.lower() for item in quality_commands(ROOT, empty)
+    )
+    shell = tuple(
+        item
+        for item in quality_commands(ROOT, present)
+        if "shell" in item.label.lower()
+    )
+    assert len(shell) == 2
+    assert all("renamed.sh" in item.arguments for item in shell)
+
+
 def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:
     inventory = QualityInventory(python=("sample.py",), toml=(), shell=())
     commands = (*quality_bootstrap_commands(ROOT), *quality_commands(ROOT, inventory))
@@ -1945,6 +1962,61 @@ def test_unprivileged_behavior_uses_private_artifacts_when_cargo_outputs_change(
     ) as execute:
         runner.unprivileged_reality(test_app_bin=app, executable=reality)
     execute.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        (NativePlatform.LINUX, (("sudo", "setcap", "cap_net_raw+ep"), ("getcap",))),
+        (NativePlatform.MACOS, (("sudo", "chown", "root"), ("sudo", "chmod", "u+s"))),
+        (
+            NativePlatform.FREEBSD,
+            (("sudo", "chown", "root:wheel"), ("sudo", "chmod", "u+s")),
+        ),
+    ],
+)
+def test_raw_capability_grant_uses_bounded_direct_commands(
+    tmp_path: Path, platform: NativePlatform, expected: tuple[tuple[str, ...], ...]
+) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"candidate")
+    source.chmod(0o755)
+    destination = tmp_path / "privileged"
+    runner = TestRunner(tmp_path / "grant.log", platform=platform)
+    with (
+        patch("ci.pkthere_ci.runner_support.os.geteuid", return_value=501, create=True),
+        patch.object(runner, "_run") as invoke,
+    ):
+        runner._grant_raw_capability(source, destination)
+    assert destination.read_bytes() == source.read_bytes()
+    assert [call.args[1] for call in invoke.call_args_list] == [
+        (*prefix, str(destination)) for prefix in expected
+    ]
+    assert all(call.kwargs["timeout_seconds"] > 0 for call in invoke.call_args_list)
+    assert source.stat().st_mode & 0o6000 == 0
+
+
+def test_raw_capability_refuses_alias_and_unexecutable_source(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"candidate")
+    runner = TestRunner(tmp_path / "grant.log", platform=NativePlatform.LINUX)
+    with pytest.raises(RuntimeError, match="cannot mutate"):
+        runner._grant_raw_capability(source, source)
+    with pytest.raises(RuntimeError, match="not executable"):
+        runner._grant_raw_capability(source, tmp_path / "privileged")
+
+
+def test_privileged_cleanup_verifies_removal(tmp_path: Path) -> None:
+    target = tmp_path / "privileged"
+    target.touch()
+    runner = TestRunner(tmp_path / "grant.log", platform=NativePlatform.LINUX)
+    with (
+        patch("ci.pkthere_ci.runner_support.os.geteuid", return_value=501, create=True),
+        patch.object(runner, "_run") as invoke,
+        pytest.raises(RuntimeError, match="remains after removal"),
+    ):
+        runner._destroy_privileged_copy(target)
+    assert invoke.call_args.args[1] == ("sudo", "rm", "-f", "--", str(target))
 
 
 def test_freebsd_unprivileged_reality_grants_only_group_read_and_traversal(

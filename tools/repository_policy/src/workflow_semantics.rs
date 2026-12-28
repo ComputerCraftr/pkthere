@@ -385,7 +385,7 @@ pub fn unauthorized_workflow_process_count(workflow: &Value) -> usize {
                 .and_then(Value::as_str)
                 .is_some_and(|prepare| {
                     step.get("uses").and_then(Value::as_str) != Some(FREEBSD_VM_ACTION)
-                        || prepare != "/bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1"
+                        || prepare != "pkg install -y git python314 rust"
                 });
             unauthorized_runs + usize::from(unauthorized_prepare)
         })

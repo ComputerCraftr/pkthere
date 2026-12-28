@@ -18,6 +18,7 @@ from ci.pkthere_ci.command_runner import (
 )
 from ci.pkthere_ci.macos_profile import SUPPORTED_TARGETS
 from ci.pkthere_ci.platform_result import verify_platform_ci_result
+from ci.pkthere_ci.timing import DOCKER_CONTROL_TIMEOUT_SECONDS
 from verified_tooling.git_support.commit_policy import violations
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,6 +125,16 @@ def prepare_vm_checkout(root: Path) -> None:
             entry.is_file() and entry.stat().st_nlink != 1
         ):
             raise RuntimeError("unexpected VM Git checkout path")
+    account_database = importlib.import_module("pwd")
+    try:
+        account_database.getpwnam("pkthere-ci")
+    except KeyError:
+        CommandRunner().run(
+            ("pw", "useradd", "pkthere-ci", "-m", "-s", "/bin/sh"),
+            cwd=root,
+            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+        )
+        account_database.getpwnam("pkthere-ci")
     for entry in entries:
         os.chown(entry, os.geteuid(), -1, follow_symlinks=False)
     # Cargo resolves a relative home against each command's working directory.
