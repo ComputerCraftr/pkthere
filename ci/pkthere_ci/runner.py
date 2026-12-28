@@ -54,6 +54,7 @@ from ci.pkthere_ci.macos_profile import (
 from ci.pkthere_ci.miri_manifest import (
     MiriBoundarySelection,
     exact_miri_batch_tests,
+    miri_batches,
     miri_boundary_tests,
 )
 from ci.pkthere_ci.platform_result import write_platform_ci_result
@@ -1461,12 +1462,7 @@ class TestRunner(RealityRunnerMixin):
     def miri_boundaries(self) -> None:
         miri_toolchain = load_ci_tool_versions(ROOT).miri_toolchain
         setup_commands = miri_setup_commands(ROOT)
-        selections_by_target: dict[
-            tuple[str, str, str | None], list[MiriBoundarySelection]
-        ] = {}
-        for selection in miri_boundary_tests():
-            target = (selection.package, selection.target_flag, selection.target_name)
-            selections_by_target.setdefault(target, []).append(selection)
+        batches = miri_batches(miri_boundary_tests())
         invocations = tuple(
             command.arguments
             for command in setup_commands
@@ -1478,14 +1474,12 @@ class TestRunner(RealityRunnerMixin):
                     tuple(selection.test_name for selection in selections)
                 ),
             )
-            for selections in selections_by_target.values()
+            for selections in batches
         )
         candidate_claimed = self._begin_behavioral_phase("miri", invocations)
         succeeded = False
         try:
-            self._miri_boundaries_bound(
-                miri_toolchain, setup_commands, selections_by_target
-            )
+            self._miri_boundaries_bound(miri_toolchain, setup_commands, batches)
             succeeded = True
         finally:
             self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
@@ -1494,19 +1488,15 @@ class TestRunner(RealityRunnerMixin):
         self,
         miri_toolchain: str,
         setup_commands: tuple[CommandSpec, ...],
-        selections_by_target: Mapping[
-            tuple[str, str, str | None], list[MiriBoundarySelection]
-        ],
+        batches: tuple[tuple[MiriBoundarySelection, ...], ...],
     ) -> None:
         self._run_commands(setup_commands)
-        for selections in selections_by_target.values():
+        for index, selections in enumerate(batches, start=1):
             representative = selections[0]
             expected = tuple(selection.test_name for selection in selections)
             selected = exact_miri_batch_tests(expected)
-            # One target is one Miri process. Arbitrary subdivisions repeatedly
-            # paid harness startup without adding an evidence/isolation domain.
             label = (
-                "Miri exact boundary target: "
+                f"Miri boundary batch {index}/{len(batches)}: "
                 f"{representative.package} "
                 f"{' '.join(representative.target_arguments())}"
             )

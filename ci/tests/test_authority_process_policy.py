@@ -18,7 +18,7 @@ from ci.pkthere_ci.ci_commands import AUTHORITY_PROFILE_NAME
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 from ci.pkthere_ci.evidence.registry import negative_authority_smoke_tests
 from ci.pkthere_ci.evidence.types import EvidenceContract
-from ci.pkthere_ci.miri_manifest import MiriBoundarySelection
+from ci.pkthere_ci.miri_manifest import MiriBoundarySelection, miri_batches
 from ci.pkthere_ci.platform_selection import NativePlatform
 from ci.pkthere_ci.runner import TestRunner
 from ci.pkthere_ci.selection_arguments import CargoTestSelection, TestScheduler
@@ -40,7 +40,7 @@ def successful_rust_test_output(test_names: tuple[str, ...]) -> str:
 
 
 @pytest.mark.parametrize("omit_completion", [False, True])
-def test_miri_runs_each_complete_target_once_with_exact_completion(
+def test_miri_runs_each_boundary_once_with_exact_completion(
     tmp_path: Path,
     omit_completion: bool,
     noncandidate_runner_environment: None,
@@ -50,10 +50,10 @@ def test_miri_runs_each_complete_target_once_with_exact_completion(
             f"renamed-boundary-{index}",
             "synthetic-package",
             "--test",
-            "first" if index < 9 else "second",
+            "first" if index < 33 else "second",
             f"deep::renamed::case_{index}",
         )
-        for index in range(11)
+        for index in range(35)
     )
     observed: list[tuple[str, ...]] = []
 
@@ -80,8 +80,8 @@ def test_miri_runs_each_complete_target_once_with_exact_completion(
             record_receipt.assert_not_called()
         else:
             runner.miri_boundaries()
-            assert len(observed) == 2
-            assert sorted(map(len, observed)) == [2, 9]
+            assert len(observed) == 4
+            assert sorted(map(len, observed)) == [1, 2, 16, 16]
             assert sorted(test for target in observed for test in target) == sorted(
                 selection.test_name for selection in selections
             )
@@ -100,6 +100,15 @@ def test_miri_runs_each_complete_target_once_with_exact_completion(
                 batch, owner_selected = selected_by_owner[selection.label]
                 assert owner_selected == (selection.test_name,)
                 assert selection.test_name in batch
+
+
+def test_miri_duplicate_across_batches_is_rejected_before_execution() -> None:
+    cases = tuple(
+        MiriBoundarySelection(str(i), "unit", "--bin", "program", f"nested::item{i}")
+        for i in range(32)
+    )
+    with pytest.raises(RuntimeError, match="more than once"):
+        miri_batches((*cases, replace(cases[0], label="alternate")))
 
 
 def test_candidate_miri_failure_cannot_commit_phase_success(tmp_path: Path) -> None:
