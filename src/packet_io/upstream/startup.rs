@@ -83,7 +83,7 @@ pub(crate) fn assemble_upstream_startup_resources_v1(
 
 #[doc = "pkthere-semantic-classification|consuming-transaction"]
 #[must_use = "upstream startup assembly must publish or explicitly retire every physical owner"]
-struct UpstreamStartupAssemblyCoreV1 {
+pub(super) struct UpstreamStartupAssemblyCoreV1 {
     handles: Option<ManuallyDrop<WorkerSocketBundleV1>>,
     receiver: Option<ManuallyDrop<PacketReceiver>>,
     worker_id: usize,
@@ -95,7 +95,7 @@ struct UpstreamStartupAssemblyCoreV1 {
 }
 
 impl UpstreamStartupAssemblyCoreV1 {
-    fn new(assembly: UpstreamStartupAssemblyV1) -> Self {
+    pub(super) fn new(assembly: UpstreamStartupAssemblyV1) -> Self {
         let UpstreamStartupAssemblyV1 {
             handles,
             receiver,

@@ -3,6 +3,7 @@ use crate::app_runtime::ReceiveWorkspaceDimensionV1;
 use crate::control_plane::pending_control_wake_v1;
 use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 use crate::net::packet_transaction::PacketReceiver;
+use crate::net::packet_transaction::client_loop::startup::ClientStartupAssemblyCoreV1;
 use crate::net::packet_transaction::client_loop::startup::ClientStartupResourcesV1;
 use crate::net::packet_transaction::client_loop::startup::assemble_client_startup_resources_v1;
 use crate::net::packet_transaction::client_loop::startup::retained_startup_owner_for_allocation_test;
@@ -23,7 +24,7 @@ fn armed_client_startup_drop_is_fixed_and_retains_the_exact_publication_owner() 
 }
 
 #[test]
-#[doc = "pkthere-allocation-evidence|client-startup-assembly-core-v1|drop"]
+#[doc = "pkthere-allocation-supplement|client-startup-rejection-finality-v1"]
 #[doc = "pkthere-evidence|client-startup-send-capability-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::client_loop::startup_allocation_tests::client_send_capability_rejection_explicitly_retires_every_startup_owner_without_allocation"]
 fn client_send_capability_rejection_explicitly_retires_every_startup_owner_without_allocation() {
     let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -61,4 +62,37 @@ fn client_send_capability_rejection_explicitly_retires_every_startup_owner_witho
     assert_eq!(allocations, 0);
     assert_eq!(client_owner.strong_owner_count_for_test(), 2);
     assert_eq!(upstream_owner.strong_owner_count_for_test(), 2);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|client-startup-assembly-core-v1|drop"]
+fn armed_client_startup_assembly_retains_actual_resources_without_heap_work() {
+    let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("bind client startup peer")
+        .local_addr()
+        .expect("client startup peer address");
+    let mut manager = unused_manager_with_worker_io_lanes(peer, 1);
+    let handles = manager.capture_startup_handles().expect("capture handles");
+    let receiver = PacketReceiver::new(
+        manager.claim_receiver(Listener, 0).expect("claim receiver"),
+        ReceiveWorkspaceDimensionV1::for_test(RECEIVE_BUFFER_POOL_SIZE_V1),
+    )
+    .expect("activate receiver");
+    let (wake, _consumer) = pending_control_wake_v1();
+    let client = IcmpSequenceArenaOwnerV1::new();
+    let upstream = IcmpSequenceArenaOwnerV1::new();
+    let owner: ClientStartupAssemblyCoreV1 = ClientStartupAssemblyCoreV1::new(
+        handles,
+        receiver,
+        0,
+        wake,
+        client.worker_capability(),
+        upstream.worker_capability(),
+    );
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert_eq!(client.strong_owner_count_for_test(), 2);
+    assert_eq!(upstream.strong_owner_count_for_test(), 2);
 }

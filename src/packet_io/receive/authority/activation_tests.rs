@@ -594,6 +594,7 @@ fn captured_activation_preserves_old_completion_across_same_id_successor_install
     received_activation_composition(Scenario::CapturedReset);
 }
 #[test]
+#[doc = "pkthere-allocation-supplement|activation-rejected-foreign-key-v1"]
 fn same_session_id_with_wrong_full_key_is_rejected_before_binding() {
     received_activation_composition(Scenario::WrongFullKey);
 }

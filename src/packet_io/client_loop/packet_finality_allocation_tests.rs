@@ -338,6 +338,7 @@ fn complete_worker_shutdown_preserves_exact_retired_packet_dispositions() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|expired-activation-receive-finality-v1"]
 fn expired_activation_terminal_preserves_original_receive_trace_and_reclaims_without_allocation() {
     assert_eq!(
         actual_worker_shutdown(false, RetainedShutdownCase::ExpiredActivation),

@@ -131,7 +131,7 @@ pub(crate) fn assemble_client_startup_resources_v1(
 
 #[doc = "pkthere-semantic-classification|consuming-transaction"]
 #[must_use = "client startup assembly must publish or explicitly retire every physical owner"]
-struct ClientStartupAssemblyCoreV1 {
+pub(super) struct ClientStartupAssemblyCoreV1 {
     handles: Option<ManuallyDrop<WorkerSocketBundleV1>>,
     receiver: Option<ManuallyDrop<PacketReceiver>>,
     worker_id: usize,
@@ -142,7 +142,7 @@ struct ClientStartupAssemblyCoreV1 {
 }
 
 impl ClientStartupAssemblyCoreV1 {
-    fn new(
+    pub(super) fn new(
         handles: WorkerSocketBundleV1,
         receiver: PacketReceiver,
         worker_id: usize,

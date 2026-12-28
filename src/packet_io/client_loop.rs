@@ -177,6 +177,8 @@ use scheduling_clock::ClientReadinessDeadlineV1;
 pub(super) use scheduling_clock::ClientSchedulingClockV1;
 pub(crate) use startup::{ClientStartupResourcesV1, assemble_client_startup_resources_v1};
 use worker_transitions::ClientFlowAdmissionV1;
+#[cfg(all(test, not(loom), not(miri)))]
+pub(super) use worker_transitions::StaleAssociationWorkerPublicationFailureV1;
 
 #[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
 #[must_use]

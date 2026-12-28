@@ -244,7 +244,8 @@ fn abandoned_stable_forward_permit_allocates_nothing_and_retains_its_exact_read_
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-context-bound-stable-send-execution-drop|drop"]
 fn abandoned_bound_stable_send_allocates_nothing_and_retains_every_authority() {
     let retained = std::sync::Arc::new(());
-    let bound = BoundStableSendExecutionV1::retained_only_for_allocation_test(&retained);
+    let bound: BoundStableSendExecutionV1<_, _, _, _> =
+        BoundStableSendExecutionV1::retained_only_for_allocation_test(&retained);
     assert_eq!(std::sync::Arc::strong_count(&retained), 5);
 
     let ((), allocations) = count_allocations(|| drop(bound));

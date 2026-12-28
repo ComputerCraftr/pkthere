@@ -274,7 +274,7 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
     let mut recorder = stats
         .try_recorder(usize::MAX)
         .expect("disabled receive recorder");
-    let transaction = lease.bind_syscall(
+    let transaction: BoundReceiveSyscallV1<'_, '_, '_> = lease.bind_syscall(
         readiness
             .revalidate()
             .expect("revalidate exact receive owner"),

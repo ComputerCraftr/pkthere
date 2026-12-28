@@ -125,6 +125,7 @@ pub(super) fn slot_abandonment_evidence_for_test() -> [u64; 3] {
 }
 
 impl Drop for DueIcmpSlotV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-due-icmp-slot|drop"]
     fn drop(&mut self) {
         if self.schedule.is_some() {
             // An abandoned due slot is a process-fatal ownership break. Drop
@@ -141,6 +142,7 @@ impl Drop for DueIcmpSlotV1<'_> {
 }
 
 impl Drop for IcmpRealtimeScheduleV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-icmp-realtime-schedule|drop"]
     fn drop(&mut self) {
         if self.claimed {
             #[cfg(not(test))]

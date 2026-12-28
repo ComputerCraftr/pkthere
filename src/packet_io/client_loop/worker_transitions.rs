@@ -346,6 +346,7 @@ impl StaleAssociationWorkerPublicationFailureV1 {
 }
 
 impl Drop for StaleAssociationWorkerPublicationFailureV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stale-association-publication-failure|drop"]
     fn drop(&mut self) {
         if self.rejected.is_some() || self.payload.is_some() {
             #[cfg(not(test))]
@@ -407,10 +408,40 @@ impl StaleAssociationWorkerPollFailureV1 {
 }
 
 impl Drop for StaleAssociationWorkerPollFailureV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-stale-association-poll-failure|drop"]
     fn drop(&mut self) {
         if self.payload.is_some() {
             publish_worker_packet_transition_abandonment_v1();
         }
+    }
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+mod failure_allocation_tests {
+    use super::StaleAssociationWorkerPollFailureV1;
+    use crate::allocation_test_support::{count_allocations, count_deallocations};
+    use crate::cli::SupportedProtocol;
+    use crate::net::payload::{BufferedPayload, PayloadEvent};
+    use crate::runtime_support::RuntimeFailure;
+    use std::mem::ManuallyDrop;
+    use std::time::Instant;
+
+    fn packet() -> BufferedPayload {
+        let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"retained");
+        BufferedPayload::from_event_at(&event, None, Instant::now())
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-stale-association-poll-failure|drop"]
+    fn abandoned_poll_failure_retains_packet_without_heap_work() {
+        let owner: StaleAssociationWorkerPollFailureV1 = StaleAssociationWorkerPollFailureV1 {
+            payload: ManuallyDrop::new(Some(packet())),
+            failure: Some(RuntimeFailure::fatal_static("test causal failure")),
+        };
+        let (((), allocations), deallocations) =
+            count_deallocations(|| count_allocations(|| drop(owner)));
+        assert_eq!(allocations, 0);
+        assert_eq!(deallocations, 0);
     }
 }
 

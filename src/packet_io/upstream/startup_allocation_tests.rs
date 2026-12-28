@@ -350,11 +350,13 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|upstream-expired-packet-finality-v1"]
 fn complete_upstream_expiry_returns_its_own_packet_stats_and_receive_buffer_without_allocation() {
     complete_upstream_packet_finality(PacketFinalityScenario::ExpiredIteration);
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|upstream-shutdown-packet-finality-v1"]
 fn complete_upstream_shutdown_consumes_its_own_pending_packet_without_allocation() {
     complete_upstream_packet_finality(PacketFinalityScenario::Shutdown);
 }
@@ -446,6 +448,59 @@ fn closed_stale_consumer_terminalizes_the_exact_packet_stats_and_lane_failure() 
 }
 
 #[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-stale-association-publication-failure|drop"]
+fn abandoned_closed_stale_publication_retains_actual_packet_and_lane_without_heap_work() {
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut manager = unused_manager_with_worker_io_lanes(peer, 3);
+    let handles = manager.capture_startup_handles().unwrap();
+    let mut receiver = PacketReceiver::new(
+        manager.claim_receiver(Upstream, 0).unwrap(),
+        ReceiveWorkspaceDimensionV1::for_test(RECEIVE_BUFFER_POOL_SIZE_V1),
+    )
+    .unwrap();
+    let mut stats = Stats::with_worker_shards(1);
+    let mut recorder = stats.recorder(0);
+    let payload = receiver.retained_payload_for_shutdown_test(&mut recorder);
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let read = flow.try_topology_read(FlowReaderLane::new(0)).unwrap();
+    let snapshot = flow
+        .admission_snapshot_with_read(&read)
+        .unwrap()
+        .for_packet(None);
+    read.release();
+    let send = WorkerSendCapabilityV1::new(false, 0, &handles).unwrap();
+    let (wake, _consumer) = pending_control_wake_v1();
+    let mut lanes = stale_association_transition_lanes_v1(1, &wake).unwrap();
+    let ready = lanes.take_worker(0).unwrap();
+    lanes
+        .take_control_plane()
+        .unwrap()
+        .terminal_release()
+        .unwrap();
+    let transition = StaleAssociationWorkerTransitionV1::new(ready);
+    let request = StaleAssociationTransitionRequestV1::new(
+        0,
+        false,
+        flow.flow_epoch(),
+        send.publication_identity().evidence,
+        snapshot,
+        &payload,
+    );
+    let Failed(owner) = transition.begin(request, payload) else {
+        panic!("closed lane must produce its actual failure owner");
+    };
+    let owner: crate::net::packet_transaction::client_loop::StaleAssociationWorkerPublicationFailureV1 = owner;
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    receiver.assert_one_buffer_retained_for_test();
+}
+
+#[test]
 #[doc = "pkthere-evidence|upstream-role-failure-weakened-terminal|WORKER-PACKET-FINALITY-001|negative-control|native|net::packet_transaction::upstream::startup_allocation_tests::weakened_upstream_role_terminal_maps_actual_initialization_failure_to_success"]
 fn weakened_upstream_role_terminal_maps_actual_initialization_failure_to_success() {
     complete_upstream_packet_finality(PacketFinalityScenario::InitializationFailureWeakened);
@@ -476,6 +531,7 @@ fn upstream_terminal_core_preserves_failure_and_normal_stop_as_distinct_outcomes
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|upstream-armed-owner-abandonment-v1"]
 fn complete_upstream_abandonment_retains_pending_packet_and_resources_without_cleanup() {
     complete_upstream_packet_finality(PacketFinalityScenario::Abandon);
 }
@@ -544,7 +600,7 @@ fn armed_upstream_startup_drop_is_fixed_and_retains_the_exact_publication_owner(
 }
 
 #[test]
-#[doc = "pkthere-allocation-evidence|upstream-startup-assembly-core-v1|drop"]
+#[doc = "pkthere-allocation-supplement|upstream-startup-rejection-finality-v1"]
 #[doc = "pkthere-evidence|upstream-startup-auxiliary-lane-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::upstream::startup_allocation_tests::auxiliary_lane_overflow_explicitly_retires_every_startup_owner_without_allocation"]
 fn auxiliary_lane_overflow_explicitly_retires_every_startup_owner_without_allocation() {
     let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
@@ -583,4 +639,38 @@ fn auxiliary_lane_overflow_explicitly_retires_every_startup_owner_without_alloca
     assert_eq!(allocations, 0);
     assert_eq!(client_owner.strong_owner_count_for_test(), 2);
     assert_eq!(upstream_owner.strong_owner_count_for_test(), 2);
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|upstream-startup-assembly-core-v1|drop"]
+fn armed_upstream_startup_assembly_retains_actual_resources_without_heap_work() {
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .expect("bind upstream startup peer")
+        .local_addr()
+        .expect("upstream startup peer address");
+    let mut manager = unused_manager_with_worker_io_lanes(peer, 1);
+    let handles = manager.capture_startup_handles().expect("capture handles");
+    let receiver = PacketReceiver::new(
+        manager.claim_receiver(Upstream, 0).expect("claim receiver"),
+        ReceiveWorkspaceDimensionV1::for_test(RECEIVE_BUFFER_POOL_SIZE_V1),
+    )
+    .expect("activate receiver");
+    let (control_wake, _consumer) = pending_control_wake_v1();
+    let client = IcmpSequenceArenaOwnerV1::new();
+    let upstream = IcmpSequenceArenaOwnerV1::new();
+    let owner: super::startup::UpstreamStartupAssemblyCoreV1 =
+        super::startup::UpstreamStartupAssemblyCoreV1::new(super::UpstreamStartupAssemblyV1 {
+            handles,
+            receiver,
+            worker_id: 0,
+            worker_pairs: 1,
+            control_wake,
+            sequences: [client.worker_capability(), upstream.worker_capability()],
+        });
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    assert_eq!(client.strong_owner_count_for_test(), 2);
+    assert_eq!(upstream.strong_owner_count_for_test(), 2);
 }

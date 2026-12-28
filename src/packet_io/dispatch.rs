@@ -321,9 +321,10 @@ mod retry_control_send_allocation_tests {
     #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-dispatch-retry-boundpreparedcontrolpayloadsend-drop|drop"]
     fn armed_bound_control_send_allocates_nothing_and_retains_exact_authorities() {
         let probe = Arc::new(());
-        let owner = BoundPreparedControlPayloadSendV1::retained_only_for_allocation_test(
-            Arc::clone(&probe),
-        );
+        let owner: BoundPreparedControlPayloadSendV1<'_, '_, '_> =
+            BoundPreparedControlPayloadSendV1::retained_only_for_allocation_test(Arc::clone(
+                &probe,
+            ));
         let ((), allocations) = count_allocations(|| drop(owner));
         assert_eq!(allocations, 0);
         assert_eq!(Arc::strong_count(&probe), 2);

@@ -424,6 +424,7 @@ fn claimed_slot_abandonment_does_not_run_normal_schedule_finality() {
 
 #[test]
 #[doc = "pkthere-evidence|icmp-slot-abandonment-fixed-evidence|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|native|net::packet_transaction::pacing::tests::slot_typestate_abandonment_retains_authority_without_allocating"]
+#[doc = "pkthere-allocation-evidence|allocation-drop-due-icmp-slot|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-pacing-slot-authorization-enteredicmpslot-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-pacing-slot-authorization-authorizedicmpslot-drop|drop"]
 fn slot_typestate_abandonment_retains_authority_without_allocating() {
@@ -431,7 +432,7 @@ fn slot_typestate_abandonment_retains_authority_without_allocating() {
 
     let (now, due_schedule) = schedule(10, 0, 1, 0);
     let mut due_return = None;
-    let due = due_schedule
+    let due: super::DueIcmpSlotV1<'_> = due_schedule
         .claim_due_owned(now + Duration::from_millis(100), &mut due_return)
         .expect("due claim");
     let ((), due_allocations) = count_allocations(|| drop(due));
@@ -479,6 +480,18 @@ fn slot_typestate_abandonment_retains_authority_without_allocating() {
         [1, 1, 1],
         "each armed typestate must publish exactly one fixed abandonment identity"
     );
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-icmp-realtime-schedule|drop"]
+fn claimed_schedule_armed_drop_is_allocation_free() {
+    let (_, mut schedule) = schedule(10, 0, 1, 0);
+    // Exercise the fatal claimed-state destructor directly. The due-slot test
+    // separately verifies that a real claim retains its exact schedule.
+    schedule.claimed = true;
+    let schedule: IcmpRealtimeScheduleV1 = schedule;
+    let ((), allocations) = count_allocations(|| drop(schedule));
+    assert_eq!(allocations, 0);
 }
 
 #[test]
