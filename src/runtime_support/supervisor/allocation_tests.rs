@@ -51,7 +51,7 @@ fn inject_parent_panic_after_os_spawn(supervisor: &mut ThreadSupervisorV1) {
 #[doc = "pkthere-allocation-evidence|allocation-drop-reserved-startup-publisher|drop"]
 fn reserved_startup_publisher_abandonment_retains_exact_transfer_without_allocation() {
     let transfer = std::sync::Arc::new(super::StartupTaskTransferV1::new());
-    let publisher =
+    let publisher: super::ReservedStartupTaskPublisherV1 =
         super::StartupTaskTransferV1::reserve_publisher(std::sync::Arc::clone(&transfer))
             .unwrap_or_else(|_| panic!("reserve exact startup transfer"));
     let ((), allocations) = count_allocations(|| drop(publisher));
@@ -69,7 +69,7 @@ fn reserved_startup_publisher_abandonment_retains_exact_transfer_without_allocat
 #[doc = "pkthere-allocation-evidence|allocation-drop-started-startup-publisher|drop"]
 fn started_startup_publisher_abandonment_aborts_exact_transfer_without_allocation() {
     let transfer = std::sync::Arc::new(super::StartupTaskTransferV1::new());
-    let publisher =
+    let publisher: super::StartedStartupTaskPublisherV1 =
         super::StartupTaskTransferV1::reserve_publisher(std::sync::Arc::clone(&transfer))
             .unwrap_or_else(|_| panic!("reserve exact startup transfer"))
             .bind_started(std::thread::current());

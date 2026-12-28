@@ -4,6 +4,7 @@ use super::{
 use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::atomic_core::SystemMonotonicClockV1;
 use crate::net::session::PacketSendFinalityV1;
+use crate::stats::BoundStatsPacketExclusionV1;
 use crate::stats::Stats;
 use crate::stats::StatsAggregatorBootstrap;
 use crate::stats::StatsBootstrapV1;
@@ -37,7 +38,7 @@ fn bound_packet_exclusion_armed_drop_retains_frontier_without_heap_work() {
     let received = recorder
         .receive_succeeded(reservation, received_at)
         .expect("publish exact receive frontier");
-    let owner = received.bind_exclusion(&mut recorder);
+    let owner: BoundStatsPacketExclusionV1<'_> = received.bind_exclusion(&mut recorder);
     let (((), allocations), deallocations) =
         count_deallocations(|| count_allocations(|| drop(owner)));
     assert_eq!(allocations, 0);
