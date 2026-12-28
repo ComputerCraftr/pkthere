@@ -39,6 +39,9 @@ pub(crate) fn drop_privileges(cfg: &RuntimeConfig) -> io::Result<PrivilegeTransi
 }
 
 fn drop_root_to_identity(uid: Uid, gid: Gid) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    replace_darwin_groups(gid)?;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     clear_supplementary_groups()?;
     #[cfg(target_os = "linux")]
     linux::prepare_irreversible_drop()?;
@@ -63,6 +66,19 @@ fn resolve_target_group(cfg: &RuntimeConfig, default: Gid) -> io::Result<Gid> {
         .ok_or_else(|| io::Error::other(format!("group {group_name} not found")))
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn replace_darwin_groups(gid: Gid) -> io::Result<()> {
+    // XNU always retains an effective group slot. An empty setgroups
+    // request would populate it with zero, so install the target directly.
+    let target = gid.as_raw();
+    // SAFETY: target is the one initialized group read synchronously at bootstrap.
+    if unsafe { libc::setgroups(1, &target) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn clear_supplementary_groups() -> io::Result<()> {
     // SAFETY: a zero group count requires no backing array; this call occurs
     // before UID/GID transition while the process still owns that privilege.
@@ -147,7 +163,14 @@ fn verify_target_identity(uid: Uid, gid: Gid) -> io::Result<()> {
         usize::try_from(group_count) == Ok(groups.len())
             && freebsd_groups_cleared(release, gid, &groups)
     };
-    #[cfg(not(target_os = "freebsd"))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let groups_cleared = {
+        let mut sole = 0;
+        // SAFETY: the kernel can write at most one gid_t to this live slot.
+        let read = unsafe { libc::getgroups(1, &mut sole) };
+        darwin_groups_cleared(group_count, read, sole, gid)
+    };
+    #[cfg(not(any(target_os = "freebsd", target_os = "macos", target_os = "ios")))]
     let groups_cleared = group_count == 0;
     if !groups_cleared {
         return Err(io::Error::other(
@@ -222,6 +245,11 @@ fn verify_root_cannot_be_regained() -> io::Result<()> {
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn darwin_groups_cleared(count: i32, read: i32, sole: libc::gid_t, effective: Gid) -> bool {
+    count == 1 && read == 1 && sole == effective.as_raw()
+}
+
 // FreeBSD getgroups(2) included the effective GID in slot zero before
 // 15.0. Only that exact slot is permitted on the legacy ABI.
 #[cfg(any(target_os = "freebsd", test))]
@@ -238,7 +266,22 @@ fn freebsd_groups_cleared(release: &str, effective: Gid, groups: &[Gid]) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::{Gid, freebsd_groups_cleared};
+    use super::{Gid, darwin_groups_cleared, freebsd_groups_cleared};
+
+    #[test]
+    fn darwin_group_verification_requires_only_the_exact_effective_identity() {
+        let target = Gid::from_raw(1001);
+        assert!(darwin_groups_cleared(1, 1, 1001, target));
+        for (count, read, gid) in [
+            (1, 1, 0),
+            (1, 1, 1002),
+            (2, 1, 1001),
+            (1, -1, 1001),
+            (0, 0, 0),
+        ] {
+            assert!(!darwin_groups_cleared(count, read, gid, target));
+        }
+    }
 
     #[test]
     fn freebsd_group_verification_excludes_every_supplementary_identity() {
