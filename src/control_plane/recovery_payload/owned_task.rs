@@ -261,7 +261,7 @@ mod tests {
             .try_push(recovery)
             .unwrap_or_else(|_| panic!("publish actual recovery"));
         let peer = SocketAddr::from(([127, 0, 0, 1], 41282));
-        let handles = forwarding_handles(
+        let mut handles = forwarding_handles(
             SupportedProtocol::ICMP,
             SocketAddr::from(([127, 0, 0, 1], 41281)),
             peer,
@@ -312,10 +312,14 @@ mod tests {
             prepared_upstream_permit(&state, FlowReaderLane::new(0), &handles, &mut sequence)
                 .expect("bind exact active sequence and flow");
         if matches!(measurement, RetryMeasurementV1::AbandonFailed) {
-            assert_eq!(
-                arena.retire_outbound_sessions(&[SessionId::new(41).unwrap()]),
-                1
+            // Simulate a mismatched publication after the exact stable permit
+            // was captured. The production backend must reject the foreign
+            // physical socket identity before attempting a syscall.
+            assert_ne!(
+                handles.route.upstream.evidence_key,
+                handles.route.listener.evidence_key
             );
+            handles.route.upstream.evidence_key = handles.route.listener.evidence_key;
         }
         let task = worker
             .try_bind_task()
