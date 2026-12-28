@@ -391,7 +391,18 @@ fn cargo_workspace(root: &Path) -> Result<Vec<WorkspacePackage>, Vec<InventoryVi
         let Some(package_root) = Path::new(manifest).parent() else {
             continue;
         };
-        let package_root = package_root.to_path_buf();
+        // Cargo can report ordinary drive paths while the candidate root uses
+        // Windows' canonical verbatim form. Compare the same filesystem identity.
+        let package_root = match package_root.canonicalize() {
+            Ok(root) => root,
+            Err(error) => {
+                violations.push(violation(
+                    Path::new(manifest),
+                    format!("cannot resolve Cargo package root: {error}"),
+                ));
+                continue;
+            }
+        };
         let package_name = package["name"].as_str().unwrap_or("<unnamed>");
         let resolved_dependencies = resolved_dependencies(&metadata, id);
         let source_domain = match package["metadata"]["repository-policy"]["source-domain"].as_str()
@@ -419,7 +430,17 @@ fn cargo_workspace(root: &Path) -> Result<Vec<WorkspacePackage>, Vec<InventoryVi
             .into_iter()
             .flatten()
             .filter_map(|target| {
-                let source = PathBuf::from(target["src_path"].as_str()?);
+                let raw_source = PathBuf::from(target["src_path"].as_str()?);
+                let source = match raw_source.canonicalize() {
+                    Ok(source) => source,
+                    Err(error) => {
+                        violations.push(violation(
+                            &raw_source,
+                            format!("cannot resolve Cargo target source: {error}"),
+                        ));
+                        return None;
+                    }
+                };
                 Some(CargoTargetIdentity {
                     package: package_name.to_string(),
                     name: target["name"].as_str()?.to_string(),
@@ -713,6 +734,21 @@ source-domain = "test-support"
             .flat_map(|package| &package.targets)
             .find(|target| target.package == "renamed-host-v81")
             .unwrap();
+        assert_eq!(
+            target.source,
+            root.join("src/lib.rs").canonicalize().unwrap()
+        );
+        assert_eq!(
+            packages
+                .iter()
+                .find(|package| package
+                    .targets
+                    .iter()
+                    .any(|owner| owner.package == "renamed-host-v81"))
+                .unwrap()
+                .root,
+            root.canonicalize().unwrap()
+        );
         let dependencies = &target.resolved_dependencies;
         assert_eq!(dependencies.len(), 1);
         let dependency = dependencies.first().unwrap();
