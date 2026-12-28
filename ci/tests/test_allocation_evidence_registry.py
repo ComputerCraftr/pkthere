@@ -555,7 +555,12 @@ def test_behavioral_phase_reuses_only_its_recaptured_candidate_plan(
         _platform: NativePlatform, _scheduler: TestScheduler
     ) -> tuple[tuple[CargoTestSelection, ...], tuple[CargoTestSelection, ...]]:
         query()
-        return (), ()
+        selection = _allocation_selection(
+            f"owner-{_scheduler.value}",
+            f"scope::{_scheduler.value}",
+            scheduler=_scheduler,
+        )
+        return (selection,), ()
 
     def begin(_phase: str, _commands: tuple[tuple[str, ...], ...]) -> bool:
         query()

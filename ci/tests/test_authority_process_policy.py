@@ -151,6 +151,87 @@ def test_test_completion_cannot_override_nonzero_process_status(
     direct_receipt.assert_not_called()
 
 
+@pytest.mark.parametrize("defect", ["empty", "duplicate-id", "duplicate-selector"])
+def test_authority_executable_selection_rejects_empty_or_duplicate_owners_before_build(
+    tmp_path: Path, defect: str
+) -> None:
+    first = CargoTestSelection(
+        evidence_id="renamed-owner",
+        package="renamed-package",
+        target_flag="--bin",
+        target_name="renamed-target",
+        test_name="deep::first",
+        staged_executable="renamed-test",
+        required_platforms=frozenset({"linux"}),
+        ignored=False,
+        evidence_class="production-core",
+        ci_phase="authority",
+    )
+    second = replace(first, evidence_id="second-owner", test_name="deep::second")
+    selections = {
+        "empty": (),
+        "duplicate-id": (first, replace(second, evidence_id=first.evidence_id)),
+        "duplicate-selector": (first, replace(second, test_name=first.test_name)),
+    }[defect]
+    runner = TestRunner(tmp_path / "owner.log", platform=NativePlatform.LINUX)
+    with (
+        patch("ci.pkthere_ci.runner.cargo_executables") as build,
+        pytest.raises(RuntimeError, match="zero|duplicate"),
+    ):
+        runner._authority_evidence_executables(selections, {}, "renamed authority")
+    build.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["empty-native", "empty-loom", "duplicate-across-schedulers", "wrong-scheduler"],
+)
+def test_authority_phase_rejects_missing_or_conflicting_owner_groups_before_build(
+    tmp_path: Path, defect: str
+) -> None:
+    native = CargoTestSelection(
+        evidence_id="native-owner",
+        package="pkthere",
+        target_flag="--bin",
+        target_name="pkthere",
+        test_name="scope::native",
+        staged_executable="test-app",
+        required_platforms=frozenset({"linux"}),
+        ignored=False,
+        evidence_class="production-core",
+        ci_phase="authority",
+    )
+    loom = replace(
+        native,
+        evidence_id="loom-owner",
+        test_name="scope::loom",
+        scheduler=TestScheduler.LOOM,
+    )
+    if defect == "duplicate-across-schedulers":
+        loom = replace(loom, evidence_id=native.evidence_id)
+    elif defect == "wrong-scheduler":
+        loom = replace(loom, scheduler=TestScheduler.NATIVE)
+
+    def select(
+        _platform: NativePlatform, scheduler: TestScheduler
+    ) -> tuple[tuple[CargoTestSelection, ...], tuple[CargoTestSelection, ...]]:
+        if (scheduler is TestScheduler.NATIVE and defect == "empty-native") or (
+            scheduler is TestScheduler.LOOM and defect == "empty-loom"
+        ):
+            return (), ()
+        return ((native,) if scheduler is TestScheduler.NATIVE else (loom,)), ()
+
+    runner = TestRunner(tmp_path / "authority.log", platform=NativePlatform.LINUX)
+    with (
+        patch("ci.pkthere_ci.runner.candidate_plan_phase", return_value=nullcontext()),
+        patch("ci.pkthere_ci.runner.authority_tests_for_platform", side_effect=select),
+        patch.object(runner, "_begin_behavioral_phase") as begin,
+        pytest.raises(RuntimeError, match="zero, duplicate, or misclassified"),
+    ):
+        runner.authority_audit()
+    begin.assert_not_called()
+
+
 def test_candidate_miri_failure_cannot_commit_phase_success(tmp_path: Path) -> None:
     selection = MiriBoundarySelection(
         "renamed-boundary", "synthetic-package", "--test", "owner", "deep::case"

@@ -1535,6 +1535,26 @@ class TestRunner(RealityRunnerMixin):
         with candidate_plan_phase(ROOT):
             native = authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
             loom = authority_tests_for_platform(self.platform, TestScheduler.LOOM)
+            native_owners = (*native[0], *native[1])
+            loom_owners = (*loom[0], *loom[1])
+            all_owners = (*native_owners, *loom_owners)
+            identities = {owner.evidence_id for owner in all_owners}
+            if (
+                not native_owners
+                or not loom_owners
+                or any(not identity for identity in identities)
+                or len(identities) != len(all_owners)
+                or any(
+                    owner.scheduler is not TestScheduler.NATIVE
+                    for owner in native_owners
+                )
+                or any(
+                    owner.scheduler is not TestScheduler.LOOM for owner in loom_owners
+                )
+            ):
+                raise RuntimeError(
+                    "authority selected zero, duplicate, or misclassified evidence owners"
+                )
             invocations = [
                 ("cargo", *authority_build_arguments(tests=False)),
                 *self._selection_build_invocations((*native[0], *native[1])),
@@ -1745,6 +1765,26 @@ class TestRunner(RealityRunnerMixin):
         environment: Mapping[str, str],
         label: str,
     ) -> tuple[dict[str, Path], dict[str, CommandResult]]:
+        if not selections:
+            raise RuntimeError(f"{label} selected zero evidence owners")
+        identities = {selection.evidence_id for selection in selections}
+        selectors = {
+            (
+                selection.package,
+                selection.target_flag,
+                selection.target_name,
+                selection.test_name,
+            )
+            for selection in selections
+        }
+        if (
+            any(not identity for identity in identities)
+            or len(identities) != len(selections)
+            or len(selectors) != len(selections)
+        ):
+            raise RuntimeError(
+                f"{label} selected duplicate or empty evidence identities"
+            )
         owners: dict[tuple[str, str, str | None], list[CargoTestSelection]] = {}
         for selection in selections:
             owner = (selection.package, selection.target_flag, selection.target_name)
