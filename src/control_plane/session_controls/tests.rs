@@ -386,13 +386,15 @@ fn handshake_start_installs_physical_sequence_before_send_publication() {
     let retained = sender.retained_send.take().expect("exact published task");
     let publication: BoundTxControlSendTaskPublicationV1<'_, '_> =
         control.lanes[0].bind_send_task_publication(&flow, retained);
-    let ((), allocations) = count_allocations(|| {
-        drop(publication);
-    });
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| {
+            count_allocations(|| drop(publication))
+        });
     assert_eq!(
         allocations, 0,
         "armed publication abandonment must not allocate"
     );
+    assert_eq!(deallocations, 0, "armed publication freed its send owner");
 }
 
 #[test]
@@ -889,16 +891,18 @@ fn armed_pending_reserve_ack_drop_retains_owners_without_allocation() {
     else {
         panic!("published pending ACK changed request kind");
     };
-    let BoundTxHandshakeAckPublicationProgressV1::Pending(pending) = progress else {
-        panic!("writer passed an admitted reader");
+    let pending: BoundPendingTxHandshakeAckPublicationV1<'_> = match progress {
+        BoundTxHandshakeAckPublicationProgressV1::Pending(pending) => pending,
+        _ => panic!("writer passed an admitted reader"),
     };
-    let pending: BoundPendingTxHandshakeAckPublicationV1<'_> = pending;
 
-    let ((), allocations) = count_allocations(|| drop(pending));
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(pending)));
     assert_eq!(
         allocations, 0,
         "armed abandonment may latch fixed evidence but must not clean up or allocate"
     );
+    assert_eq!(deallocations, 0, "armed abandonment freed retained owners");
     release_tx.send(()).expect("release stale reader");
     reader.join().expect("stale reader exits");
 }

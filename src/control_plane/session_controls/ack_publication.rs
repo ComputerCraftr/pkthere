@@ -665,7 +665,7 @@ impl<'lane> BoundPendingTxHandshakeAckPublicationV1<'lane> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, loom, not(miri)))]
 pub(super) fn terminal_release_pending_for_allocation_test(
     mut pending: BoundPendingTxHandshakeAckPublicationV1<'_>,
 ) -> Result<(), RuntimeFailure> {

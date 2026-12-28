@@ -5,13 +5,13 @@ use crate::control_plane::ControlPlaneTxIdentityAuthorityV1;
 use crate::control_plane::pending_control_wake_v1;
 use crate::control_plane::session_controls::PendingTxHandshakeAckPublicationV1;
 use crate::control_plane::session_controls::TxPoolControlRequestV1;
+use crate::control_plane::session_controls::ack_publication::BoundPendingTxHandshakeAckPublicationV1;
 use crate::control_plane::session_controls::ack_publication::BoundReadyTxHandshakeAckExecutionV1;
 use crate::control_plane::session_controls::ack_publication::BoundTxHandshakeAckPublicationProgressV1;
 use crate::control_plane::session_controls::ack_publication::BoundTxPoolHandshakeDispatchV1;
 use crate::control_plane::session_controls::ack_publication::FailedTxHandshakeAckPublicationV1;
 use crate::control_plane::session_controls::ack_publication::ReadyTxHandshakeAckPublicationV1;
 use crate::control_plane::session_controls::ack_publication::ready_ack_abandonment_fixture;
-use crate::control_plane::session_controls::ack_publication::terminal_release_pending_for_allocation_test;
 use crate::control_plane::session_controls::ack_publication_loom_support::ack_sequence_owners;
 use crate::flow_state::FlowReaderLane;
 use crate::flow_state::FlowRuntimeStateV1;
@@ -24,7 +24,6 @@ use crate::worker_support::ScriptedControlAttemptV1::Sent;
 use crate::worker_support::ScriptedControlSendHarnessV1;
 use crate::worker_support::admission_test_support::test_config;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn primary_ack_observation(flow: &Arc<FlowRuntimeStateV1>) -> OwnedTxHandshakeObservationV1 {
@@ -273,46 +272,41 @@ fn pending_reserve_ack_cancellation_is_allocation_free_and_releases_exact_writer
     let mut identity = ControlPlaneTxIdentityAuthorityV1::for_test();
     let cfg = test_config(Default);
     let reader_flow = Arc::clone(&flow);
-    let reader_ready = Arc::new(AtomicBool::new(false));
-    let release_reader = Arc::new(AtomicBool::new(false));
-    std::thread::scope(|scope| {
-        let reader_ready_for_thread = Arc::clone(&reader_ready);
-        let release_reader_for_thread = Arc::clone(&release_reader);
-        let reader_thread = scope.spawn(move || {
-            let reader = reader_flow
-                .try_topology_read(FlowReaderLane::new(0))
-                .expect("hold reader ahead of reserve ACK writer");
-            reader_ready_for_thread.store(true, Ordering::Release);
-            while !release_reader_for_thread.load(Ordering::Acquire) {
-                std::thread::yield_now();
-            }
-            reader.release();
-        });
-        while !reader_ready.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        let owned = control
-            .bind_next()
-            .execute()
-            .expect("dequeue cancellable reserve ACK")
-            .expect("cancellable reserve ACK request exists");
-        let BoundTxPoolHandshakeDispatchV1::Handshake(
-            BoundTxHandshakeAckPublicationProgressV1::Pending(pending),
-        ) = owned
-            .bind_execution(&flows, &mut sequences, &mut identity, &cfg)
-            .dispatch_handshake()
-        else {
-            panic!("held reader did not retain the reserve ACK writer")
-        };
-
-        let (result, allocations) =
-            count_allocations(|| terminal_release_pending_for_allocation_test(pending));
-
-        assert_eq!(allocations, 0);
-        result.expect("cancel exact pending reserve ACK writer");
-        release_reader.store(true, Ordering::Release);
-        reader_thread.join().expect("reader thread terminal");
+    let (reader_ready_tx, reader_ready_rx) = std::sync::mpsc::sync_channel(0);
+    let (release_reader_tx, release_reader_rx) = std::sync::mpsc::sync_channel(0);
+    let reader_thread = std::thread::spawn(move || {
+        let reader = reader_flow
+            .try_topology_read(FlowReaderLane::new(0))
+            .expect("hold reader ahead of reserve ACK writer");
+        reader_ready_tx.send(()).expect("publish reader admission");
+        release_reader_rx.recv().expect("release exact reader");
+        reader.release();
     });
+    reader_ready_rx.recv().expect("observe reader admission");
+    let owned = control
+        .bind_next()
+        .execute()
+        .expect("dequeue cancellable reserve ACK")
+        .expect("cancellable reserve ACK request exists");
+    let BoundTxPoolHandshakeDispatchV1::Handshake(
+        BoundTxHandshakeAckPublicationProgressV1::Pending(pending),
+    ) = owned
+        .bind_execution(&flows, &mut sequences, &mut identity, &cfg)
+        .dispatch_handshake()
+    else {
+        panic!("held reader did not retain the reserve ACK writer")
+    };
+    let pending: BoundPendingTxHandshakeAckPublicationV1<'_> = pending;
+    let (retained, retain_allocations) = count_allocations(|| pending.retain());
+    retained.expect("return the exact pending ACK to its lane");
+    assert_eq!(retain_allocations, 0);
+    let (result, allocations) = count_allocations(|| {
+        control.finish_control_sends_for_shutdown(&flows, &mut sequences, &mut identity, &cfg)
+    });
+    assert_eq!(allocations, 0);
+    assert!(result.expect("cancel exact pending reserve ACK writer"));
+    release_reader_tx.send(()).expect("release exact reader");
+    reader_thread.join().expect("reader thread terminal");
     flow.try_reserve_client_flow_owned()
         .expect("successor writer after exact cancellation")
         .cancel_unpublished()
@@ -433,9 +427,11 @@ fn armed_pre_lane_ack_drop_retains_exact_owner_without_allocation() {
         );
     let strong_before_drop = Arc::strong_count(&flow);
 
-    let ((), allocations) = count_allocations(|| drop(pending));
+    let (((), allocations), deallocations) =
+        crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(pending)));
 
     assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
     assert_eq!(Arc::strong_count(&flow), strong_before_drop);
 }
 
