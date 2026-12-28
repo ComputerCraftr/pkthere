@@ -43,12 +43,16 @@ class AllocationEvidenceRecord:
             )
             or not isinstance(platforms, list)
             or not platforms
-            or not all(isinstance(platform, str) and platform for platform in platforms)
-            or len(set(platforms)) != len(platforms)
+            or not all(
+                isinstance(platform, str) and platform
+                for platform in cast(list[object], platforms)
+            )
+            or len(set(cast(list[str], platforms)))
+            != len(cast(list[object], platforms))
         ):
             raise RuntimeError(f"{source}: malformed allocation evidence record")
         values = cast(dict[str, str], {field: raw[field] for field in strings})
-        record = cls(**values, required_platforms=frozenset(platforms))
+        record = cls(**values, required_platforms=frozenset(cast(list[str], platforms)))
         if (
             record.execution_domain != "authority-model"
             or record.ci_phase != "allocation"
@@ -102,7 +106,7 @@ def allocation_evidence_outcomes(
     source_to_bound: Mapping[str, str],
 ) -> tuple[AllocationEvidenceOutcome, ...]:
     """Terminalize only owners in the generated execution domain."""
-    outcomes = []
+    outcomes: list[AllocationEvidenceOutcome] = []
     for record in records:
         if not record.supported_on(platform):
             continue
@@ -134,22 +138,22 @@ def load_allocation_evidence_records(
     if not isinstance(raw_records, list) or not raw_records:
         raise RuntimeError(f"{registry}: allocation evidence registry is empty")
     records = tuple(
-        AllocationEvidenceRecord.from_catalog(row, registry)
-        for row in raw_records
+        AllocationEvidenceRecord.from_catalog(cast(dict[str, object], row), registry)
+        for row in cast(list[object], raw_records)
         if isinstance(row, dict)
     )
-    if len(records) != len(raw_records):
+    if len(records) != len(cast(list[object], raw_records)):
         raise TypeError(f"{registry}: malformed allocation evidence record")
     domain_rows = plan.get("execution_domain_owners")
     if not isinstance(domain_rows, list):
         raise TypeError(f"{registry}: execution-domain owners are malformed")
     platforms = {
         platform
-        for row in domain_rows
+        for row in cast(list[object], domain_rows)
         if isinstance(row, dict)
-        and row.get("execution_domain") == "authority-model"
-        and row.get("ci_phase") == "allocation"
-        for platform in _required_platforms(row, registry)
+        and cast(dict[str, object], row).get("execution_domain") == "authority-model"
+        and cast(dict[str, object], row).get("ci_phase") == "allocation"
+        for platform in _required_platforms(cast(dict[str, object], row), registry)
     }
     if not platforms:
         raise RuntimeError(f"{registry}: allocation execution domain is empty")
@@ -176,10 +180,10 @@ def load_allocation_evidence_records(
 def _required_platforms(row: Mapping[str, object], source: Path) -> tuple[str, ...]:
     values = row.get("required_platforms")
     if not isinstance(values, list) or not all(
-        isinstance(value, str) and value for value in values
+        isinstance(value, str) and value for value in cast(list[object], values)
     ):
         raise TypeError(f"{source}: malformed execution-domain platforms")
-    return tuple(values)
+    return tuple(cast(list[str], values))
 
 
 def _require_unique(values: Iterable[str], label: str) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.candidate_plan import (
     candidate_plan_path,
@@ -54,7 +55,7 @@ def _candidate(path: Path) -> dict[str, object]:
     raw: object = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("portable candidate evidence is not an object")
-    candidate = {str(key): value for key, value in raw.items()}
+    candidate = {str(key): value for key, value in cast(dict[str, object], raw).items()}
     for field in (
         "candidate_tree",
         "cargo_lock_blob",
@@ -72,12 +73,17 @@ def _dependency_inventory(
     candidate: Mapping[str, object], cargo_metadata: str, cargo_tree: str
 ) -> dict[str, object]:
     raw: object = json.loads(cargo_metadata)
-    if not isinstance(raw, dict) or not isinstance(raw.get("packages"), list):
+    if not isinstance(raw, dict):
+        raise TypeError("locked Cargo metadata is malformed")
+    payload = cast(dict[str, object], raw)
+    entries = payload.get("packages")
+    if not isinstance(entries, list):
         raise TypeError("locked Cargo metadata is malformed")
     packages: list[dict[str, str]] = []
-    for package in raw["packages"]:
-        if not isinstance(package, dict):
+    for entry in cast(list[object], entries):
+        if not isinstance(entry, dict):
             raise TypeError("locked Cargo metadata package is malformed")
+        package = cast(dict[str, object], entry)
         name, version, source = (
             package.get("name"),
             package.get("version"),
