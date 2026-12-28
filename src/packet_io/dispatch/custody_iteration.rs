@@ -1206,6 +1206,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
+    #[doc = "pkthere-allocation-supplement|retained-control-cancel-execute-v1"]
     fn retained_control_cancellation_and_execution_preserve_complete_custody() {
         for scenario in [Scenario::ControlCancel, Scenario::ControlExecute] {
             assert!(retained_iteration_composition(scenario));

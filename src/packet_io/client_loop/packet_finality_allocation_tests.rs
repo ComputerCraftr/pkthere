@@ -327,6 +327,7 @@ pub(crate) fn corrupted_publication_retention_process_failure()
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|retired-packet-dispositions-v1"]
 fn complete_worker_shutdown_preserves_exact_retired_packet_dispositions() {
     for (case, expected) in [
         (
