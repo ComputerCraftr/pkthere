@@ -12,7 +12,7 @@ use crate::types::ServingSendErrorDispositionV1::{
 };
 use crate::types::ServingSendErrorEvidenceIdV1::{
     AppleDestinationRequired, FreebsdDestinationRequired, LinuxDestinationRequired,
-    WindowsDestinationRequired,
+    WindowsDatagramNotConnected, WindowsDestinationRequired,
 };
 use crate::types::ServingSendErrorStageV1::ConnectedSend;
 use crate::types::{
@@ -307,7 +307,7 @@ impl ResolvedSocketPolicy {
 
     /// Resolves a serving send failure against the realized socket identity.
     /// A tracked connected UDP socket may move to its already-reviewed
-    /// disconnected `send_to` path only for the exact destination-required
+    /// disconnected `send_to` path only for an exact missing-destination
     /// code measured for that platform. Adjacent codes and socket identities
     /// fail closed and therefore cannot trigger an implicit fallback.
     pub fn resolve_serving_send_error_v1(
@@ -330,6 +330,8 @@ impl ResolvedSocketPolicy {
             }
             (SocketPlatform::Freebsd, Some(39)) => Some(FreebsdDestinationRequired),
             (SocketPlatform::Windows, Some(10_039)) => Some(WindowsDestinationRequired),
+            // Winsock send() reports WSAENOTCONN for a UDP socket with no peer.
+            (SocketPlatform::Windows, Some(10_057)) => Some(WindowsDatagramNotConnected),
             _ => None,
         });
         let evidence = exact.flatten();

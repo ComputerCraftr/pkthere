@@ -12,7 +12,7 @@ use crate::v1::ServingSendErrorDispositionV1::{
 };
 use crate::v1::ServingSendErrorEvidenceIdV1::{
     AppleDestinationRequired, FreebsdDestinationRequired, LinuxDestinationRequired,
-    WindowsDestinationRequired,
+    WindowsDatagramNotConnected, WindowsDestinationRequired,
 };
 use crate::v1::ServingSendErrorStageV1::{ConnectedSend, UnconnectedSendTo};
 use crate::v1::{
@@ -176,6 +176,7 @@ fn destination_required_requires_exact_realized_socket_evidence() {
         (SocketPlatform::Ios, 39, AppleDestinationRequired),
         (SocketPlatform::Freebsd, 39, FreebsdDestinationRequired),
         (SocketPlatform::Windows, 10_039, WindowsDestinationRequired),
+        (SocketPlatform::Windows, 10_057, WindowsDatagramNotConnected),
     ] {
         policy.disconnect.fingerprint.platform = platform;
         let exact = policy.resolve_serving_send_error_v1(
@@ -200,6 +201,22 @@ fn destination_required_requires_exact_realized_socket_evidence() {
         assert_eq!(adjacent.disposition, FatalSendUnverified);
         assert_eq!(adjacent.evidence, None);
     }
+    let not_connected = std::io::Error::from_raw_os_error(10_057);
+    policy.disconnect.fingerprint.platform = SocketPlatform::Linux;
+    assert_eq!(
+        policy
+            .resolve_serving_send_error_v1(ConnectedSend, &not_connected)
+            .disposition,
+        FatalSendUnverified
+    );
+    policy.disconnect.fingerprint.platform = SocketPlatform::Windows;
+    policy.disconnect.fingerprint.role = SocketRole::Listener;
+    assert_eq!(
+        policy
+            .resolve_serving_send_error_v1(ConnectedSend, &not_connected)
+            .disposition,
+        FatalSendUnverified
+    );
 }
 
 #[test]

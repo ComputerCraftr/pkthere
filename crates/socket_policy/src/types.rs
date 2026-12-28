@@ -400,6 +400,7 @@ pub enum ServingSendErrorEvidenceIdV1 {
     AppleDestinationRequired,
     FreebsdDestinationRequired,
     WindowsDestinationRequired,
+    WindowsDatagramNotConnected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
