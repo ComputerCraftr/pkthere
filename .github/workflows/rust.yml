@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: ["main"]
 
+# Supersede stale validation pushes while retaining independent main and PR runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/codex/validate-v1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/codex/validate-v1' }}
+
 env:
   CARGO_TERM_COLOR: always
   PYTHONDONTWRITEBYTECODE: "1"
