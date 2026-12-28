@@ -713,7 +713,14 @@ mod tests {
                 .success()
         );
         let index = crate::load(&root).expect("actual candidate/Cargo index");
-        let (rows, _) = crate::semantic_ownership::discover_classified_rows(&index);
+        let (rows, discovery_errors) = crate::semantic_ownership::discover_classified_rows(&index);
+        assert!(
+            discovery_errors
+                .iter()
+                .any(|error| error.contains("EnvelopeV87")
+                    && error.contains("no reviewed semantic classification")),
+            "transitive evidence must remain visible without silently approving its consuming API: {discovery_errors:?}"
+        );
         let classifications = ClassificationIndex::new(&index, &rows);
         assert!(
             classifications

@@ -837,7 +837,7 @@ fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnership
             .collect::<BTreeSet<_>>();
         let promoted = discovered
             .iter()
-            .filter(|(_, record)| record.reasons.is_empty())
+            .filter(|(_, record)| !record.reasons.contains("transitive-authority-dependency"))
             .filter(|(_, record)| {
                 record
                     .dependencies
@@ -917,7 +917,13 @@ fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnership
                     "{}::{}::{}: {reason}",
                     record.source, record.module, record.name
                 ));
-                continue;
+                if record.reasons.contains("transitive-authority-dependency") {
+                    // Keep unreviewed wrappers visible to downstream evidence
+                    // flow analysis while retaining the blocking review error.
+                    "registered-authority-owner".to_owned()
+                } else {
+                    continue;
+                }
             }
         };
         let transitive_dependencies = record
