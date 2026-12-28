@@ -512,9 +512,11 @@ enum ThreadBodyTerminalV1 {
     },
 }
 
-fn returned_worker_terminal_v1(returned: ReturnedWorkerTaskV1) -> ThreadBodyTerminalV1 {
+fn returned_worker_terminal_v1(mut returned: ReturnedWorkerTaskV1) -> ThreadBodyTerminalV1 {
     ThreadBodyTerminalV1::ForwarderReturned {
-        result: returned.stats.into_result(),
+        result: returned
+            .stats
+            .into_supervised_result(&mut returned.resources),
         resources: returned.resources,
     }
 }
@@ -1444,7 +1446,7 @@ impl BoundForwarderTaskV1 {
                 };
             }
         };
-        let returned = task.execute();
+        let mut returned = task.execute();
         let deferred_observability = deferred_observability.finish();
         #[cfg(any(test, feature = "authority-audit"))]
         authority::record_worker_phase(authority::WorkerAuditPhase::WorkerEvidenceSealing);
@@ -1464,7 +1466,10 @@ impl BoundForwarderTaskV1 {
         match diagnostic_result {
             Ok(()) => returned_worker_terminal_v1(returned),
             Err(diagnostic_error) => ThreadBodyTerminalV1::ForwarderReturned {
-                result: returned.stats.into_result().and(Err(diagnostic_error)),
+                result: returned
+                    .stats
+                    .into_supervised_result(&mut returned.resources)
+                    .and(Err(diagnostic_error)),
                 resources: returned.resources,
             },
         }

@@ -431,7 +431,8 @@ pub(in crate::net::packet_transaction) fn run(
                 .bind_failure(ClientPacketRunFailureV1(RuntimeFailure::fatal_static(
                     "client worker initialization failed",
                 )))
-                .terminalize();
+                .terminalize()
+                .retain_failed_startup(readiness);
         }
     };
     let stop = context.exit_code_set;

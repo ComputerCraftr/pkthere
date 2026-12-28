@@ -102,11 +102,12 @@ impl ThreadTerminalEvidenceV1<'_> {
     pub(super) fn complete_for_supervisor(
         mut self,
     ) -> crate::app_runtime::ReturnedWorkerResourcesV1 {
-        let returned = std::mem::replace(
+        let mut returned = std::mem::replace(
             &mut self.returned_resources,
             crate::app_runtime::ReturnedWorkerResourcesV1::none(),
         );
         self.complete();
+        returned.resolve_failed_startup();
         returned
     }
 }
