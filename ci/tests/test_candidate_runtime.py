@@ -8,8 +8,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from argparse import Namespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -21,8 +22,71 @@ from ci.pkthere_ci.candidate_runtime import (
     verify_git_tree_archive,
     verify_runtime_candidate,
 )
-from ci.pkthere_ci.command_runner import CommandRunner
+from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 from ci.pkthere_ci.evidence.types import sha256_file
+from docker.alpine import portable_build
+
+
+@pytest.mark.parametrize("checkout_changed", ["never", "before", "after"])
+def test_hosted_portable_build_executes_isolated_and_recaptures_before_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_changed: str
+) -> None:
+    checkout = tmp_path / "checkout"
+    isolated = tmp_path / "isolated"
+    checkout.mkdir()
+    isolated.mkdir()
+    plan = checkout / ".artifacts/release-audit/sha1-tree/candidate-plan.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text('{"candidate_tree":"tree"}', encoding="utf-8")
+    canonical = checkout / ".artifacts/alpine"
+    monkeypatch.setattr(portable_build, "ROOT", checkout)
+    monkeypatch.setattr(portable_build, "DEFAULT_STAGE", canonical)
+    monkeypatch.setattr(portable_build, "candidate_plan_path", lambda _root: plan)
+    monkeypatch.setattr(
+        portable_build, "load_catalog", lambda _path: {"candidate_tree": "tree"}
+    )
+    verified = Mock(return_value={"candidate_tree": "tree"})
+    monkeypatch.setattr(portable_build, "verify_runtime_candidate", verified)
+    runner = Mock(spec=CommandRunner)
+    invocations: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    def run(command: tuple[str, ...], **kwargs: object) -> CommandResult:
+        invocations.append((command, kwargs))
+        if command[0] == "cargo":
+            if (checkout_changed, len(invocations)) in {("before", 3), ("after", 4)}:
+                raise RuntimeError("candidate checkout changed")
+            return CommandResult(command, 0, f"{isolated}\n", "", 0.0)
+        stage = isolated / ".artifacts/alpine"
+        stage.mkdir(parents=True)
+        (stage / "candidate-plan.json").write_bytes(plan.read_bytes())
+        (stage / "executable").write_text("candidate", encoding="utf-8")
+        return CommandResult(command, 0, "", "", 0.0)
+
+    runner.run.side_effect = run
+    args = Namespace(architecture="x86_64", backend="host", require_clean_source=True)
+    if checkout_changed != "never":
+        with pytest.raises(RuntimeError, match="checkout changed"):
+            portable_build._execute_from_candidate(
+                args, runner, checkout / "evidence", None
+            )
+        assert canonical.exists() == (checkout_changed == "after")
+    else:
+        portable_build._execute_from_candidate(
+            args, runner, checkout / "evidence", None
+        )
+        assert (canonical / "executable").read_text() == "candidate"
+        verified.assert_called_once()
+    assert len(invocations) == (3 if checkout_changed == "before" else 4)
+    child, options = invocations[1]
+    assert options["cwd"] == isolated
+    child_environment = options["env"]
+    assert isinstance(child_environment, dict)
+    assert child_environment["PKTHERE_CANDIDATE_PLAN"] == str(plan)
+    assert child[-3:] == (
+        "--evidence-dir",
+        str(checkout / "evidence"),
+        "--require-clean-source",
+    )
 
 
 def _archive(directory: Path, destination: Path) -> None:

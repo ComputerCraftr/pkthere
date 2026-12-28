@@ -21,7 +21,9 @@ from ci.pkthere_ci.build_environment import (
     sanitize_environment,
 )
 from ci.pkthere_ci.candidate_plan import (
+    candidate_execution_is_claimed,
     candidate_plan_path,
+    load_catalog,
     portable_build_catalog,
     require_isolated_candidate_root,
 )
@@ -812,12 +814,97 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _execute_from_candidate(
+    args: argparse.Namespace,
+    runner: CommandRunner,
+    evidence_dir: Path,
+    archive: Path | None,
+) -> None:
+    """Build from the captured tree, then publish only after checkout recapture."""
+    plan_path = candidate_plan_path(ROOT).resolve()
+    plan = load_catalog(plan_path)
+    tree = plan.get("candidate_tree")
+    if not isinstance(tree, str) or not tree:
+        raise RuntimeError("candidate plan has no Git tree")
+    command = (
+        "cargo",
+        "run",
+        "--locked",
+        "--quiet",
+        "-p",
+        "pkthere-repository-policy",
+        "--",
+        "candidate",
+        "execution-root",
+        "--tree",
+        tree,
+        str(ROOT),
+    )
+
+    def execution_root() -> Path:
+        result = runner.run(
+            command,
+            cwd=ROOT,
+            timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
+            capture_output=True,
+        )
+        lines = result.stdout.splitlines()
+        if len(lines) != 1 or not lines[0]:
+            raise RuntimeError("candidate execution root is ambiguous")
+        return Path(lines[0]).resolve()
+
+    isolated = execution_root()
+    environment = dict(os.environ)
+    environment["PKTHERE_CANDIDATE_PLAN"] = str(plan_path)
+    child: tuple[str, ...] = (
+        sys.executable,
+        "-B",
+        "-m",
+        "docker.alpine.portable_build",
+        args.architecture,
+        "--backend",
+        args.backend,
+        "--evidence-dir",
+        str(evidence_dir),
+    )
+    if args.require_clean_source:
+        child += ("--require-clean-source",)
+    runner.run(
+        child,
+        cwd=isolated,
+        env=environment,
+        timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
+    )
+    if execution_root() != isolated:
+        raise RuntimeError("candidate execution root changed before publication")
+    staged = isolated / ".artifacts/alpine"
+    identity = verify_runtime_candidate(
+        staged / PORTABLE_MANIFEST_NAME, staged, staged / "runtime-source"
+    )
+    if (
+        identity.get("candidate_tree") != tree
+        or (staged / "candidate-plan.json").read_bytes() != plan_path.read_bytes()
+    ):
+        raise RuntimeError("portable output is not bound to the captured candidate")
+    _replace_directory(staged, DEFAULT_STAGE.resolve())
+    if archive is not None and archive != DEFAULT_STAGE.resolve():
+        _replace_directory(DEFAULT_STAGE.resolve(), archive)
+    if execution_root() != isolated:
+        raise RuntimeError("candidate execution root changed during publication")
+
+
 def main() -> None:
     args = parse_args()
     runner = CommandRunner()
     evidence_dir = args.evidence_dir.resolve()
     canonical = DEFAULT_STAGE.resolve()
     archive = args.archive_output.resolve() if args.archive_output is not None else None
+    if (
+        not candidate_execution_is_claimed()
+        and os.environ.get(NATIVE_CONTAINER_MARKER) != "1"
+    ):
+        _execute_from_candidate(args, runner, evidence_dir, archive)
+        return
     source_evidence: dict[str, object] = {}
     # Provenance is mandatory for every portable build, not an opt-in CLI
     # promise. Recording an archive while compiling ROOT would otherwise let a
