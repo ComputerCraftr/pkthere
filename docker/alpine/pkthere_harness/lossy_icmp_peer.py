@@ -583,6 +583,8 @@ class AlpineLossyIcmpPeerV1:
             prn=self._observe_packet,
             started_callback=self._ready.set,
         )
+        if self._sniffer is None:
+            raise RuntimeError("lossy peer returned no sniffer")
         self._sniffer.start()
         if not self._ready.wait(LOSSY_PEER_READY_TIMEOUT_SECONDS):
             raise TimeoutError("lossy ICMP peer sniffer did not become ready")

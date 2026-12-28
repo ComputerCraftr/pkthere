@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr
 from dataclasses import replace
 from pathlib import Path
@@ -621,7 +621,7 @@ def development_probe(selection: CargoTestSelection) -> CargoTestSelection:
 @contextmanager
 def selected_development_catalog(
     selection: CargoTestSelection,
-) -> Iterator[None]:
+) -> Generator[None]:
     with (
         patch(
             "docker.alpine.ci.alpine_concurrency_tests_for_platform",

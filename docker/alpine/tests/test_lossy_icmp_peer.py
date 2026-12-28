@@ -257,3 +257,21 @@ def test_certified_ready_gap_withholds_then_recovers_inside_bound() -> None:
     assert isinstance(recovery, float)
     assert observed >= 1.25
     assert recovery <= CERTIFIED_SUCCESSFUL_REPLACEMENT_BOUND_SECONDS
+
+
+def test_missing_sniffer_releases_startup_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scapy = MagicMock()
+    scapy.AsyncSniffer.return_value = None
+    monkeypatch.setitem(sys.modules, "scapy.all", scapy)
+    peer = AlpineLossyIcmpPeerV1.ready_reserve()
+    install = MagicMock()
+    remove = MagicMock()
+    monkeypatch.setattr(AlpineLossyIcmpPeerV1, "_install_drop_rule", install)
+    monkeypatch.setattr(AlpineLossyIcmpPeerV1, "_remove_drop_rule", remove)
+    with pytest.raises(RuntimeError, match="returned no sniffer"), peer:
+        pytest.fail("missing sniffer admitted")
+    install.assert_called_once()
+    remove.assert_called_once()
+    scapy.resolve_iface.return_value.l3socket.return_value.return_value.close.assert_called_once_with()
