@@ -369,7 +369,11 @@ impl FlowTopologyV1 {
     pub(super) fn try_read_diagnostics(
         &self,
     ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
-        self.try_read_lane_internal(FlowReaderLane::new(self.reader_lane_count() - 1), None)
+        let lane = self
+            .reader_lane_count()
+            .checked_sub(1)
+            .ok_or(FlowTopologyError::ReaderCountExhausted)?;
+        self.try_read_lane_internal(FlowReaderLane::new(lane), None)
     }
 
     #[track_caller]

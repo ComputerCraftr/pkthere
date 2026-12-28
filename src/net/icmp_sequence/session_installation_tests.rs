@@ -441,7 +441,7 @@ fn graceful_shutdown_preserves_ready_diagnostics_but_denies_forwarding() {
     }
     let shutdown = ShutdownControllerV1::new(1).unwrap();
     register_shutdown_controller(&shutdown).unwrap();
-    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let flow = FlowRuntimeStateV1::with_ready_session_target(4);
     let mut core = ready_core(&flow);
     let receipt = actual_pending_ready(&flow, &mut core);
     core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow())

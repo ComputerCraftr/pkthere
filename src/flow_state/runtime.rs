@@ -699,8 +699,12 @@ impl FlowRuntimeStateV1 {
     pub(crate) fn try_watchdog_topology_read(
         &self,
     ) -> Result<super::FlowTopologyReadPermitV1<'_>, super::FlowTopologyError> {
-        self.topology
-            .try_read_lane(FlowReaderLane::new(self.topology.reader_lane_count() - 2))
+        let lane = self
+            .topology
+            .reader_lane_count()
+            .checked_sub(2)
+            .ok_or(FlowTopologyError::ReaderCountExhausted)?;
+        self.topology.try_read_lane(FlowReaderLane::new(lane))
     }
 
     pub(super) fn invalidate_flow_authority_under(
