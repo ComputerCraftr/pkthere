@@ -86,7 +86,7 @@ fn armed_bound_recovery_completion_drop_is_allocation_free_and_retains_exact_req
 }
 
 #[test]
-#[doc = "pkthere-miri|Recovery payload ManuallyDrop terminals transfer each retained request exactly once|pkthere|--bin|pkthere|control_plane::recovery_payload::allocation_tests::recovery_publication_terminals_transfer_each_retained_request_once"]
+#[doc = "pkthere-miri|Recovery payload ManuallyDrop terminals transfer each retained request exactly once"]
 fn recovery_publication_terminals_transfer_each_retained_request_once() {
     let (wake, wake_consumer) = pending_control_wake_v1();
     let mut bootstrap = super::recovery_payload_lanes_v1(1, &wake).expect("recovery lanes");

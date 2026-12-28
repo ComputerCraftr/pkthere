@@ -108,7 +108,7 @@ fn deferred_terminal_rejects_control_for_a_different_armed_sequence() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|armed-data-normal-terminal-v1"]
-#[doc = "pkthere-miri|Armed outbound data normal terminal releases the exact completion binding and protocol owners once|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::session_binding::session_binding_tests::armed_data_normal_terminal_is_allocation_free_and_releases_exact_owners"]
+#[doc = "pkthere-miri|Armed outbound data normal terminal releases the exact completion binding and protocol owners once"]
 fn armed_data_normal_terminal_is_allocation_free_and_releases_exact_owners() {
     let arena = installed_arena();
     let window = &arena.tx.transmit_windows[0];

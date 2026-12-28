@@ -329,7 +329,7 @@ fn weakened_split_poll_wait_cleanup_cannot_consume_the_bound_owner() {
 
 #[cfg(all(test, miri))]
 #[test]
-#[doc = "pkthere-miri|Audited poll-wait ManuallyDrop operation custody transfers exactly once|pkthere|--bin|pkthere|authority::scopes::audited_poll_wait_normal_terminal_releases_exact_operation_once"]
+#[doc = "pkthere-miri|Audited poll-wait ManuallyDrop operation custody transfers exactly once"]
 fn audited_poll_wait_normal_terminal_releases_exact_operation_once() {
     assert!(super::runtime_wait::initialize_current_thread());
     reset_scope_abandonments_for_test();

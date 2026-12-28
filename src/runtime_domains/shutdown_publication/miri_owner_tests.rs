@@ -146,7 +146,7 @@ fn owners() -> (MiriShutdownV1, MiriWorkerOutcomeV1) {
 }
 
 #[test]
-#[doc = "pkthere-miri|Bound worker termination retains its exact body evidence on abandonment|pkthere|--bin|pkthere|runtime_domains::shutdown_publication::miri_owner_tests::bound_publication_abandonment_retains_exact_evidence"]
+#[doc = "pkthere-miri|Bound worker termination retains its exact body evidence on abandonment"]
 fn bound_publication_abandonment_retains_exact_evidence() {
     let (shutdown, outcome) = owners();
     ABANDONED_CLEANUP_RELEASES.store(0, Ordering::Relaxed);
@@ -166,7 +166,7 @@ fn bound_publication_abandonment_retains_exact_evidence() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Worker termination normal completion releases its exact cleanup before terminal publication|pkthere|--bin|pkthere|runtime_domains::shutdown_publication::miri_owner_tests::normal_completion_releases_exact_cleanup_before_terminal_publication"]
+#[doc = "pkthere-miri|Worker termination normal completion releases its exact cleanup before terminal publication"]
 fn normal_completion_releases_exact_cleanup_before_terminal_publication() {
     let (shutdown, outcome) = owners();
     assert!(shutdown.request_graceful());

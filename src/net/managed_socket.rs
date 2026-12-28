@@ -243,7 +243,7 @@ mod descriptor_miri_tests {
     use super::{DrainedResourceCellV1, UnpublishedDescriptorAccessV1};
 
     #[test]
-    #[doc = "pkthere-miri|Drained descriptor UnsafeCell ownership and teardown|pkthere|--bin|pkthere|net::managed_socket::descriptor_miri_tests::drained_resource_cell_borrows_then_transfers_exactly_once"]
+    #[doc = "pkthere-miri|Drained descriptor UnsafeCell ownership and teardown"]
     fn drained_resource_cell_borrows_then_transfers_exactly_once() {
         let cell = DrainedResourceCellV1::new(Box::new(41_u64));
         let access = UnpublishedDescriptorAccessV1(());

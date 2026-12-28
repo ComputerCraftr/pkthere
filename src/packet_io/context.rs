@@ -33,7 +33,7 @@ mod miri_owner_tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     #[test]
-    #[doc = "pkthere-miri|Stable forward permit normal terminal releases its exact topology read owner once|pkthere|--bin|pkthere|net::packet_transaction::context::miri_owner_tests::normal_stable_forward_permit_terminal_releases_exact_read_owner_once"]
+    #[doc = "pkthere-miri|Stable forward permit normal terminal releases its exact topology read owner once"]
     fn normal_stable_forward_permit_terminal_releases_exact_read_owner_once() {
         let topology = FlowTopologyV1::with_reader_lanes(1);
         let lane = FlowReaderLane::new(0);

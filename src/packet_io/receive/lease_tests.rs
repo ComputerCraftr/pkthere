@@ -91,7 +91,7 @@ fn armed_receive_buffer_lease_drop_is_fixed_and_retains_its_physical_owner() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|explicit-receive-lease-return-v1"]
-#[doc = "pkthere-miri|Receive lease and bound syscall ManuallyDrop custody releases exact buffer readiness and stats owners only through normal terminals|pkthere|--bin|pkthere|net::packet_transaction::receive::lease_tests::explicit_receive_lease_return_restores_pool_without_allocation"]
+#[doc = "pkthere-miri|Receive lease and bound syscall ManuallyDrop custody releases exact buffer readiness and stats owners only through normal terminals"]
 fn explicit_receive_lease_return_restores_pool_without_allocation() {
     let owner = ReceiveBufferOwnerV1::create();
     let mut pool = ReceiveBufferPoolV1::new(1).expect("fixed receive pool");

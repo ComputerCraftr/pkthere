@@ -188,7 +188,7 @@ fn terminal_send_armed_drop_is_allocation_free_and_retains_payload() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Handshake ManuallyDrop typestates transfer exact payload custody|pkthere|--bin|pkthere|net::flow_state::send_transaction_core::handshake_core::allocation_tests::handshake_typestates_extract_each_retained_owner_exactly_once"]
+#[doc = "pkthere-miri|Handshake ManuallyDrop typestates transfer exact payload custody"]
 fn handshake_typestates_extract_each_retained_owner_exactly_once() {
     reset_handshake_resolution_abandonments_v1();
     let retry_probe = Arc::new(());

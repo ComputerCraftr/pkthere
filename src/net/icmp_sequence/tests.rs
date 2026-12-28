@@ -602,7 +602,7 @@ fn abandoned_receive_candidate_allocates_nothing_and_retains_replay_slot() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|receive-candidate-registration-normal-terminals-v1"]
-#[doc = "pkthere-miri|Receive replay candidate normal commit and rollback consume the exact drained permit without post-disarm failure|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::tests::receive_candidate_normal_terminals_are_zero_allocation_and_exact"]
+#[doc = "pkthere-miri|Receive replay candidate normal commit and rollback consume the exact drained permit without post-disarm failure"]
 fn receive_candidate_normal_terminals_are_zero_allocation_and_exact() {
     #[cfg(miri)]
     let state = IcmpSequenceArenaOwnerV1::new_bounded_for_miri();
@@ -645,7 +645,7 @@ fn sequence_authorities_are_prewarmed_before_grouped_reset() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Sequence generation exhaustion boundary|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::tests::client_lock_sequence_reset_preflights_both_directions_before_mutation"]
+#[doc = "pkthere-miri|Sequence generation exhaustion boundary"]
 fn client_lock_sequence_reset_preflights_both_directions_before_mutation() {
     assert!(super::preflight_sequence_generations([1, 2]).is_ok());
     assert!(
@@ -824,7 +824,7 @@ fn transmit_rollover_activates_the_paired_receive_replay_owner() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Receive sequence wrap boundary|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::tests::receive_sequence_space_never_wraps_within_one_session"]
+#[doc = "pkthere-miri|Receive sequence wrap boundary"]
 fn receive_sequence_space_never_wraps_within_one_session() {
     #[cfg(miri)]
     let state = IcmpSequenceArenaOwnerV1::new_receive_boundary_for_miri();
@@ -871,7 +871,7 @@ fn receive_sequence_space_never_wraps_within_one_session() {
 
 #[test]
 #[doc = "pkthere-evidence|icmp-sequence-physical-owner-finality|PHYSICAL-OWNER-FINALITY-001|production-core|native"]
-#[doc = "pkthere-miri|ICMP physical arena explicit-return finality|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::tests::physical_sequence_arenas_retire_only_after_every_worker_owner_returns"]
+#[doc = "pkthere-miri|ICMP physical arena explicit-return finality"]
 fn physical_sequence_arenas_retire_only_after_every_worker_owner_returns() {
     #[cfg(miri)]
     let owner = IcmpSequenceArenaOwnerV1::new_bounded_for_miri();

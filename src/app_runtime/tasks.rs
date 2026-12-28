@@ -99,7 +99,7 @@ mod runtime_retention_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|The actual worker runtime retention owner releases its flow and stop owners only through the consuming normal terminal|pkthere|--bin|pkthere|app_runtime::tasks::runtime_retention_tests::normal_worker_runtime_terminal_releases_exact_physical_owner"]
+    #[doc = "pkthere-miri|The actual worker runtime retention owner releases its flow and stop owners only through the consuming normal terminal"]
     fn normal_worker_runtime_terminal_releases_exact_physical_owner() {
         let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
         let observer = WorkerFlowCapabilityV1::mint(&flow);
@@ -471,7 +471,7 @@ mod return_tests {
     use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 
     #[test]
-    #[doc = "pkthere-miri|The exact bootstrap sequence anchor crosses normal worker join intact and is retired only by the supervisor|pkthere|--bin|pkthere|app_runtime::tasks::return_tests::normal_join_returns_anchor_before_supervisor_retirement"]
+    #[doc = "pkthere-miri|The exact bootstrap sequence anchor crosses normal worker join intact and is retired only by the supervisor"]
     fn normal_join_returns_anchor_before_supervisor_retirement() {
         #[cfg(not(miri))]
         let arena = IcmpSequenceArenaOwnerV1::new();

@@ -271,7 +271,7 @@ mod staged_capability_miri_tests {
     use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 
     #[test]
-    #[doc = "pkthere-miri|Staged handshake capability replacement and normal retirement release every exact Arc owner once|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::session_ownership::staged_capability_miri_tests::staged_handshake_capability_set_replaces_and_retires_exact_owners"]
+    #[doc = "pkthere-miri|Staged handshake capability replacement and normal retirement release every exact Arc owner once"]
     fn staged_handshake_capability_set_replaces_and_retires_exact_owners() {
         let arena = IcmpSequenceArenaOwnerV1::new_bounded_for_miri();
         let (tx, rx) = arena.directional_owners_for_test();

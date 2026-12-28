@@ -72,7 +72,7 @@ fn rollback_advances_epoch_and_invalidates_old_reader() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Flow topology normal publication releases its coordinator and writer reservation exactly once|pkthere|--bin|pkthere|net::flow_state::topology::tests::committed_session_requires_matching_receipt"]
+#[doc = "pkthere-miri|Flow topology normal publication releases its coordinator and writer reservation exactly once"]
 fn committed_session_requires_matching_receipt() {
     let coordinator = FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES);
     let writer = coordinator

@@ -278,7 +278,7 @@ mod association_state_tests {
     use std::net::SocketAddr;
 
     #[test]
-    #[doc = "pkthere-miri|Managed-socket association UnsafeCell claim|pkthere|--bin|pkthere|net::managed_socket::association_state::association_state_tests::production_association_claim_exclusively_reads_writes_and_releases"]
+    #[doc = "pkthere-miri|Managed-socket association UnsafeCell claim"]
     fn production_association_claim_exclusively_reads_writes_and_releases() {
         let local = SocketAddr::from(([127, 0, 0, 1], 1000));
         let peer = SocketAddr::from(([127, 0, 0, 1], 2000));

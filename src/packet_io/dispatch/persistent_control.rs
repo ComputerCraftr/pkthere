@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Actual persistent control-send custody retains its queued protocol task and every companion lane through consuming cancellation|pkthere|--bin|pkthere|net::packet_transaction::dispatch::persistent_control::tests::actual_control_prepared_owner_cancels_and_terminalizes_every_companion_once"]
+    #[doc = "pkthere-miri|Actual persistent control-send custody retains its queued protocol task and every companion lane through consuming cancellation"]
     fn actual_control_prepared_owner_cancels_and_terminalizes_every_companion_once() {
         use super::super::prepared_custody::PersistentSyncSendV1;
         use super::super::sync_custody::prepared_owner_test_support::MiriCustodyGraphV1;

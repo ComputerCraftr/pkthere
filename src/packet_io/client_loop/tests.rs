@@ -123,7 +123,7 @@ fn armed_tx_rollover_transition_drop_is_fixed_and_retains_the_exact_lane() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Client-flow orderly shutdown terminally releases the exact worker lane|pkthere|--bin|pkthere|net::packet_transaction::client_loop::tests::client_flow_orderly_shutdown_releases_the_exact_worker_lane"]
+#[doc = "pkthere-miri|Client-flow orderly shutdown terminally releases the exact worker lane"]
 fn client_flow_orderly_shutdown_releases_the_exact_worker_lane() {
     let Ok(lane) = client_flow_worker_lane_for_normal_terminal_test() else {
         panic!("construct exact client-flow terminal test lane");
@@ -137,7 +137,7 @@ fn client_flow_orderly_shutdown_releases_the_exact_worker_lane() {
 
 #[test]
 #[doc = "pkthere-evidence|sync-slot-unsubmitted-packet-finality|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
-#[doc = "pkthere-miri|Synchronized slot and packet custody terminalize together exactly once|pkthere|--bin|pkthere|net::packet_transaction::client_loop::tests::unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry"]
+#[doc = "pkthere-miri|Synchronized slot and packet custody terminalize together exactly once"]
 fn unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry() {
     let mut bootstrap = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1))
         .expect("construct sync-payload ownership");

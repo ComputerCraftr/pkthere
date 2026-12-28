@@ -46,7 +46,7 @@ fn bound_completion_reuses_preallocated_anchor_without_allocation_or_refcount_ch
 
 #[cfg(not(loom))]
 #[test]
-#[doc = "pkthere-miri|Bound frontier completion and concurrent final endpoint retirement|pkthere|--bin|pkthere|atomic_core::ordered_receive_frontier::tests::bound_completion_survives_concurrent_last_endpoint_retirement"]
+#[doc = "pkthere-miri|Bound frontier completion and concurrent final endpoint retirement"]
 fn bound_completion_survives_concurrent_last_endpoint_retirement() {
     exercise_bound_completion_retirement();
 }
@@ -297,7 +297,7 @@ where
 }
 
 #[test]
-#[doc = "pkthere-miri|Ordered receive frontier initializes reads completes reuses and releases every exact slot and Arc anchor once|pkthere|--bin|pkthere|atomic_core::ordered_receive_frontier::tests::reservation_receive_completion_and_reuse_are_generation_bound"]
+#[doc = "pkthere-miri|Ordered receive frontier initializes reads completes reuses and releases every exact slot and Arc anchor once"]
 fn reservation_receive_completion_and_reuse_are_generation_bound() {
     let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(3)
         .expect("frontier")
@@ -581,7 +581,7 @@ fn final_complete_sample_is_delivered_before_exhaustion_becomes_terminal() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Ordered frontier pointer-free anchor teardown|pkthere|--bin|pkthere|atomic_core::ordered_receive_frontier::tests::control_owner_can_retire_before_pointer_free_token_terminalization"]
+#[doc = "pkthere-miri|Ordered frontier pointer-free anchor teardown"]
 fn control_owner_can_retire_before_pointer_free_token_terminalization() {
     let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
         .expect("frontier")

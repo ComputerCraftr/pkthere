@@ -783,7 +783,7 @@ mod activation_abandonment_tests;
 #[cfg(all(test, miri))]
 mod publication_owner_miri_tests {
     #[test]
-    #[doc = "pkthere-miri|Control-plane publication workspace ManuallyDrop custody returns or retires exactly once|pkthere|--bin|pkthere|control_plane::publication::publication_owner_miri_tests::drained_workspace_reclaims_or_retires_its_exact_vec_owner_once"]
+    #[doc = "pkthere-miri|Control-plane publication workspace ManuallyDrop custody returns or retires exactly once"]
     fn drained_workspace_reclaims_or_retires_its_exact_vec_owner_once() {
         let reclaimed = super::DrainedWorkerPublicationWorkspaceV1 {
             publications: Some(std::mem::ManuallyDrop::new(Vec::with_capacity(4))),

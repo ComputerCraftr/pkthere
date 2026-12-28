@@ -383,7 +383,7 @@ fn activation_unwind_retains_resources_and_publishes_fixed_failure() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Runtime readiness activation retains resources on unwind and its consuming normal terminal releases the exact worker resource once|pkthere|--bin|pkthere|runtime_support::readiness::tests::normal_ready_worker_extraction_releases_resources_exactly_once"]
+#[doc = "pkthere-miri|Runtime readiness activation retains resources on unwind and its consuming normal terminal releases the exact worker resource once"]
 fn normal_ready_worker_extraction_releases_resources_exactly_once() {
     let mut startup = constructed();
     let shutdown = ShutdownControllerV1::new(1).expect("shutdown");

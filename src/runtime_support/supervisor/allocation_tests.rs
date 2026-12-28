@@ -108,7 +108,7 @@ fn supervisor_abandonment_retains_shutdown_and_wake_without_allocation() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-miri|Joined supervisor consumes its initialized launch anchors in place and retires both shutdown and wake owners exactly once|pkthere|--bin|pkthere|runtime_support::supervisor::allocation_tests::supervisor_normal_terminal_releases_shutdown_and_wake_owners"]
+#[doc = "pkthere-miri|Joined supervisor consumes its initialized launch anchors in place and retires both shutdown and wake owners exactly once"]
 fn supervisor_normal_terminal_releases_shutdown_and_wake_owners() {
     let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
     let supervisor = ThreadSupervisorV1::planned_for_test(std::sync::Arc::clone(&shutdown), wake);
@@ -807,7 +807,7 @@ fn injected_os_spawn_rejection_cancels_populated_stats_ownership() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-miri|The actual startup transfer moves its initialized task exactly once and normal never-started cancellation releases it|pkthere|--bin|pkthere|runtime_support::supervisor::allocation_tests::startup_transfer_moves_and_cancels_the_exact_task_once"]
+#[doc = "pkthere-miri|The actual startup transfer moves its initialized task exactly once and normal never-started cancellation releases it"]
 fn startup_transfer_moves_and_cancels_the_exact_task_once() {
     let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let transfer = std::sync::Arc::new(super::StartupTaskTransferV1::new());
@@ -1197,7 +1197,7 @@ fn bound_thread_execution_abandonment_is_fixed_and_retains_the_exact_task() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-miri|Bound supervised execution ManuallyDrop custody retains the task on abandonment and releases its exact task once through the normal terminal|pkthere|--bin|pkthere|runtime_support::supervisor::allocation_tests::bound_thread_execution_normal_terminal_releases_the_exact_task_once"]
+#[doc = "pkthere-miri|Bound supervised execution ManuallyDrop custody retains the task on abandonment and releases its exact task once through the normal terminal"]
 fn bound_thread_execution_normal_terminal_releases_the_exact_task_once() {
     let shutdown = ShutdownControllerV1::new(2).expect("shutdown");
     shutdown.request_graceful();

@@ -258,7 +258,7 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     #[test]
-    #[doc = "pkthere-miri|Packed flow-snapshot UnsafeCell publication|pkthere|--bin|pkthere|net::flow_state::snapshot_publication::tests::production_packed_snapshot_reuses_only_the_inactive_slot"]
+    #[doc = "pkthere-miri|Packed flow-snapshot UnsafeCell publication"]
     fn production_packed_snapshot_reuses_only_the_inactive_slot() {
         let core = PackedSnapshotPublicationCoreV1 {
             identity: AuthorityAtomic::<FlowWrite, AtomicU64>::new_u64(

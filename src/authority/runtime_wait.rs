@@ -873,7 +873,7 @@ fn weakened_wait_slot_releases_graph_before_completing_exact_evidence() {
 
 #[cfg(all(test, miri))]
 #[test]
-#[doc = "pkthere-miri|Runtime wait ManuallyDrop graph custody transfers exactly once|pkthere|--bin|pkthere|authority::runtime_wait::wait_slot_mutation_normal_terminal_releases_exact_graph_owner_once"]
+#[doc = "pkthere-miri|Runtime wait ManuallyDrop graph custody transfers exactly once"]
 fn wait_slot_mutation_normal_terminal_releases_exact_graph_owner_once() {
     assert!(initialize_current_thread());
     let slot = current_wait_slot().expect("registered runtime wait slot");

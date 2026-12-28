@@ -311,7 +311,7 @@ fn paired_activation_reset_never_coholds_directional_pool_authorities() {
 
 #[cfg(miri)]
 #[test]
-#[doc = "pkthere-miri|Depleted rollover token teardown|pkthere|--bin|pkthere|net::flow_state::tests::session_pool_rollover_tests::depleted_rollover_token_drop_preserves_the_active_session_owner"]
+#[doc = "pkthere-miri|Depleted rollover token teardown"]
 fn depleted_rollover_token_drop_preserves_the_active_session_owner() {
     let state = FlowRuntimeStateV1::for_single_owner_test();
     let active = SessionId::new(17).expect("active session");
@@ -329,7 +329,7 @@ fn depleted_rollover_token_drop_preserves_the_active_session_owner() {
 
 #[cfg(miri)]
 #[test]
-#[doc = "pkthere-miri|Depleted rollover normal terminal consumes its exact claim flow writer sequence owner and control proxy without leaks|pkthere|--bin|pkthere|net::flow_state::tests::session_pool_rollover_tests::depleted_rollover_normal_terminal_releases_every_exact_owner"]
+#[doc = "pkthere-miri|Depleted rollover normal terminal consumes its exact claim flow writer sequence owner and control proxy without leaks"]
 fn depleted_rollover_normal_terminal_releases_every_exact_owner() {
     let state = FlowRuntimeStateV1::for_single_owner_test();
     let active = SessionId::new(17).expect("active session");

@@ -58,7 +58,7 @@ fn armed_epoch_authority_drop_is_allocation_free_and_retains_every_exact_owner()
 }
 
 #[test]
-#[doc = "pkthere-miri|Epoch gate and lane ManuallyDrop owners release exactly once on explicit terminal paths|pkthere|--bin|pkthere|atomic_core::allocation_tests::epoch_gate_and_lane_terminal_paths_release_each_exact_owner_once"]
+#[doc = "pkthere-miri|Epoch gate and lane ManuallyDrop owners release exactly once on explicit terminal paths"]
 fn epoch_gate_and_lane_terminal_paths_release_each_exact_owner_once() {
     let cancelled_gate = Arc::new(AtomicU64::new(0));
     close_epoch_gate(Arc::clone(&cancelled_gate))
@@ -158,7 +158,7 @@ fn armed_sink_transaction_drop_is_allocation_free_and_retains_physical_sinks() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Deferred sink ManuallyDrop custody releases each physical sink exactly once on explicit active and degraded terminal paths|pkthere|--bin|pkthere|atomic_core::allocation_tests::deferred_sink_terminal_paths_release_each_exact_owner_once"]
+#[doc = "pkthere-miri|Deferred sink ManuallyDrop custody releases each physical sink exactly once on explicit active and degraded terminal paths"]
 fn deferred_sink_terminal_paths_release_each_exact_owner_once() {
     let drops = Arc::new(AtomicUsize::new(0));
 
@@ -219,7 +219,7 @@ fn armed_diagnostic_detail_states_retain_storage_without_deallocation() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Diagnostic detail consuming typestates release the exact block only through explicit free retirement|pkthere|--bin|pkthere|atomic_core::allocation_tests::diagnostic_detail_normal_terminal_releases_one_exact_block"]
+#[doc = "pkthere-miri|Diagnostic detail consuming typestates release the exact block only through explicit free retirement"]
 fn diagnostic_detail_normal_terminal_releases_one_exact_block() {
     FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
     let free = FreeDiagnosticDetailV1::new()

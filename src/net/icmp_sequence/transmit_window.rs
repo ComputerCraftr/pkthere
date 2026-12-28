@@ -189,7 +189,7 @@ mod tests {
     #[test]
     #[doc = "pkthere-evidence|sequence-observation-binding-finality|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|sequence-observation-binding-finality"]
-    #[doc = "pkthere-miri|Sequence observation terminals release their exact binding before physical window reuse|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::transmit_window::tests::normal_sequence_observations_release_binding_before_window_reuse"]
+    #[doc = "pkthere-miri|Sequence observation terminals release their exact binding before physical window reuse"]
     fn normal_sequence_observations_release_binding_before_window_reuse() {
         let key = SessionKey::fresh_initial().expect("sequence observation identity");
         let session = key.session_id();

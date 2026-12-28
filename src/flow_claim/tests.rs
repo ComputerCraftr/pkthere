@@ -295,7 +295,7 @@ fn publication_permit_and_published_evidence_drop_without_cleanup() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Flow-claim ManuallyDrop publication custody transfers and releases exactly once|pkthere|--bin|pkthere|flow_claim::tests::flow_claim_publication_custody_transfers_and_releases_exactly_once"]
+#[doc = "pkthere-miri|Flow-claim ManuallyDrop publication custody transfers and releases exactly once"]
 fn flow_claim_publication_custody_transfers_and_releases_exactly_once() {
     let mut claims = FlowClaimTableV1::new();
     let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(SocketAddr::new(

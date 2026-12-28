@@ -48,7 +48,7 @@ mod invalidated_control_miri_tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    #[doc = "pkthere-miri|Invalidated control-send ownership transfers exactly once through rearm and retirement|pkthere|--bin|pkthere|net::flow_state::session_lifecycles::invalidated_control_miri_tests::invalidated_control_terminals_transfer_the_exact_owner_once"]
+    #[doc = "pkthere-miri|Invalidated control-send ownership transfers exactly once through rearm and retirement"]
     fn invalidated_control_terminals_transfer_the_exact_owner_once() {
         let now = Instant::now();
         let mut pool = SessionPoolTxLifecycleV1::new(1);

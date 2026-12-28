@@ -74,7 +74,7 @@ mod tx_control_miri_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Ready-session insertion transfers the compact session owner exactly once on success and rejection|pkthere|--bin|pkthere|net::flow_state::session_authority::tx_control::tx_control_miri_tests::ready_session_insertion_transfers_each_owner_exactly_once"]
+    #[doc = "pkthere-miri|Ready-session insertion transfers the compact session owner exactly once on success and rejection"]
     fn ready_session_insertion_transfers_each_owner_exactly_once() {
         let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(2, 1);
         for ordinal in [1, 2] {

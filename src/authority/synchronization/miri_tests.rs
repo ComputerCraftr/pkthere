@@ -6,7 +6,7 @@ use crate::authority::AuthorityInstance;
 use crate::authority::tags::{Maintenance, SessionPoolTxV1};
 
 #[test]
-#[doc = "pkthere-miri|Authority mutex ManuallyDrop guard custody transfers exactly once|pkthere|--bin|pkthere|authority::synchronization::miri_tests::authority_mutex_guard_terminal_releases_physical_owner_once"]
+#[doc = "pkthere-miri|Authority mutex ManuallyDrop guard custody transfers exactly once"]
 fn authority_mutex_guard_terminal_releases_physical_owner_once() {
     let mutex =
         AuthorityMutex::<Maintenance, u64>::new(5, AuthorityInstance::singleton(MaintenanceId));
@@ -19,7 +19,7 @@ fn authority_mutex_guard_terminal_releases_physical_owner_once() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Control-plane CAS UnsafeCell ownership|pkthere|--bin|pkthere|authority::synchronization::miri_tests::control_plane_cell_exclusively_mutates_and_releases"]
+#[doc = "pkthere-miri|Control-plane CAS UnsafeCell ownership"]
 fn control_plane_cell_exclusively_mutates_and_releases() {
     let cell = ControlPlaneCellV1::<SessionPoolTxV1, u64>::new(
         7,
@@ -44,7 +44,7 @@ fn control_plane_cell_exclusively_mutates_and_releases() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Control-plane CAS unwind poison successor exclusion|pkthere|--bin|pkthere|authority::synchronization::miri_tests::control_plane_cell_unwind_poison_excludes_successor"]
+#[doc = "pkthere-miri|Control-plane CAS unwind poison successor exclusion"]
 fn control_plane_cell_unwind_poison_excludes_successor() {
     let cell = std::sync::Arc::new(ControlPlaneCellV1::<SessionPoolTxV1, u64>::new(
         7,

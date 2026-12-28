@@ -5,7 +5,7 @@ use crate::net::packet_transaction::receive_return::{
 };
 
 #[test]
-#[doc = "pkthere-miri|Receive-buffer physical-owner return without self-reference|pkthere|--bin|pkthere|net::packet_transaction::receive::return_tests::physical_owner_returns_without_owning_its_transport"]
+#[doc = "pkthere-miri|Receive-buffer physical-owner return without self-reference"]
 fn physical_owner_returns_without_owning_its_transport() {
     let mut owner = ReceiveBufferOwnerV1::create();
     owner.begin_receive().expect("begin receive");

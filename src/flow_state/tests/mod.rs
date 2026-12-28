@@ -667,7 +667,7 @@ fn reset_during_payload_send_preserves_the_lease_until_completion() {
 
 #[test]
 #[doc = "pkthere-evidence|flow-reservation-consuming|RESERVATION-TYPESTATE-001|production-core|native"]
-#[doc = "pkthere-miri|Client flow reservation normal terminal releases its exact state topology and FIFO owners once|pkthere|--bin|pkthere|net::flow_state::tests::client_flow_reservation_finish_is_consuming"]
+#[doc = "pkthere-miri|Client flow reservation normal terminal releases its exact state topology and FIFO owners once"]
 fn client_flow_reservation_finish_is_consuming() {
     let state = FlowRuntimeStateV1::for_single_owner_test();
     state

@@ -512,7 +512,7 @@ fn production_ipv6_parser_accepts_one_supported_extension_with_exact_identity_an
 }
 
 #[test]
-#[doc = "pkthere-miri|Production IPv6 extension parser boundaries|pkthere-wire|--lib|-|packet_headers::kernels::kernels_tests::production_ipv6_parser_rejects_extension_chains_fragments_and_truncations"]
+#[doc = "pkthere-miri|Production IPv6 extension parser boundaries"]
 fn production_ipv6_parser_rejects_extension_chains_fragments_and_truncations() {
     let kernel = production_ip_parser(IpVersion::V6);
     for extension in [0, 43, 60] {

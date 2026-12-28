@@ -601,7 +601,7 @@ mod owner_miri_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Actual persistent data-send custody preserves packet, physical buffer, stats frontier, sequence reservation and all companion lanes through consuming cancellation|pkthere|--bin|pkthere|net::packet_transaction::dispatch::persistent_sync::owner_miri_tests::actual_data_prepared_owner_cancels_and_terminalizes_every_companion_once"]
+    #[doc = "pkthere-miri|Actual persistent data-send custody preserves packet, physical buffer, stats frontier, sequence reservation and all companion lanes through consuming cancellation"]
     fn actual_data_prepared_owner_cancels_and_terminalizes_every_companion_once() {
         let client = SocketAddr::from(([127, 0, 0, 1], 41901));
         let key = ClientFlowKey::Icmp(LogicalEndpoint::from_socket_addr(client));

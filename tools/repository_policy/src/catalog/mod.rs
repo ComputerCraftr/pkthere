@@ -528,6 +528,21 @@ fn authority_marker_fields<'a>(
     Ok(fields)
 }
 
+fn miri_marker_label<'a>(
+    marker: &'a str,
+    selector: Option<&str>,
+    is_test: bool,
+) -> Result<&'a str, &'static str> {
+    let fields = marker.split('|').collect::<Vec<_>>();
+    if fields.len() != 2 || fields[0] != "pkthere-miri" || fields[1].is_empty() {
+        return Err("malformed Miri evidence marker");
+    }
+    if !is_test || selector.is_none_or(str::is_empty) {
+        return Err("Miri evidence has no exact test identity");
+    }
+    Ok(fields[1])
+}
+
 struct MarkerCollector<'a> {
     source: &'a RustSource,
     functions: Vec<FunctionRecord>,
@@ -696,46 +711,36 @@ impl<'a> MarkerCollector<'a> {
     }
 
     fn miri_row(&mut self, marker: &str, function: &FunctionRecord) {
-        let fields = marker.split('|').collect::<Vec<_>>();
-        if fields.len() != 6 || fields.iter().any(|field| field.is_empty()) {
-            self.errors.push(format!(
-                "{}::{}: malformed Miri evidence marker",
-                self.source.relative().display(),
-                function.name
-            ));
-            return;
-        }
         let owners = self.source.owners().iter().collect::<Vec<_>>();
-        if owners.len() != 1 {
+        let [owner] = owners.as_slice() else {
             self.errors.push(format!(
                 "{}::{}: Miri evidence has no unique Cargo owner",
                 self.source.relative().display(),
                 function.name
             ));
             return;
-        }
-        let owner = owners[0];
+        };
+        let selector = target_test_identity(self.source, owner, &local_identity(function));
+        let label =
+            match miri_marker_label(marker, selector.as_deref(), has_test_attribute(function)) {
+                Ok(label) => label,
+                Err(error) => {
+                    self.errors.push(format!(
+                        "{}::{}: {error}",
+                        self.source.relative().display(),
+                        function.name
+                    ));
+                    return;
+                }
+            };
+        let Some(test_name) = selector else { return };
         let (target_flag, target_name) = target_selection(owner);
-        if fields[2] != owner.package
-            || fields[3] != target_flag
-            || fields[4] != target_name
-            || target_test_identity(self.source, owner, &local_identity(function)).as_deref()
-                != Some(fields[5])
-            || !has_test_attribute(function)
-        {
-            self.errors.push(format!(
-                "{}::{}: Miri marker selector/owner mismatch",
-                self.source.relative().display(),
-                function.name
-            ));
-            return;
-        }
         self.miri.push(MiriEvidenceRecord {
-            label: fields[1].to_owned(),
-            package: fields[2].to_owned(),
-            target_flag: fields[3].to_owned(),
-            target_name: fields[4].to_owned(),
-            test_name: fields[5].to_owned(),
+            label: label.to_owned(),
+            package: owner.package.clone(),
+            target_flag: target_flag.to_owned(),
+            target_name: target_name.to_owned(),
+            test_name,
             source: self.source.relative().to_string_lossy().into_owned(),
         });
     }
@@ -1211,5 +1216,24 @@ mod authority_marker_tests {
         assert!(authority_marker_fields(marker, Some("nested::renamed::proof")).is_err());
         assert!(authority_marker_fields(marker, Some("other::renamed::proof")).is_err());
         assert!(authority_marker_fields(marker, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod miri_marker_tests {
+    use super::miri_marker_label;
+
+    #[test]
+    fn attached_miri_label_requires_exact_test_and_rejects_legacy_mirrors() {
+        let marker = "pkthere-miri|A meaningful ownership invariant";
+        assert_eq!(
+            miri_marker_label(marker, Some("renamed::deep::proof"), true),
+            Ok("A meaningful ownership invariant")
+        );
+        assert!(miri_marker_label(marker, None, true).is_err());
+        assert!(miri_marker_label(marker, Some(""), true).is_err());
+        assert!(miri_marker_label(marker, Some("renamed::deep::proof"), false).is_err());
+        assert!(miri_marker_label("pkthere-miri|", Some("proof"), true).is_err());
+        assert!(miri_marker_label("pkthere-miri|A meaningful ownership invariant|fixture|--lib|-|renamed::deep::proof", Some("renamed::deep::proof"), true).is_err());
     }
 }

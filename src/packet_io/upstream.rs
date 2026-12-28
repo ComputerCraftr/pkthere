@@ -137,7 +137,7 @@ mod support_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Upstream stale-association publication ManuallyDrop custody releases its exact retained owner once|pkthere|--bin|pkthere|net::packet_transaction::upstream::support_allocation_tests::normal_stale_association_publication_releases_exact_owner_once"]
+    #[doc = "pkthere-miri|Upstream stale-association publication ManuallyDrop custody releases its exact retained owner once"]
     fn normal_stale_association_publication_releases_exact_owner_once() {
         let probe = Arc::new(());
         let owner = retained_stale_publication_for_allocation_test(Arc::clone(&probe));

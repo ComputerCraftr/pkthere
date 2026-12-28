@@ -668,7 +668,7 @@ mod reservation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Outbound request and detached control normal terminals transfer every retained owner exactly once|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::reservation::reservation_tests::outbound_and_detached_normal_terminals_transfer_each_owner_once"]
+    #[doc = "pkthere-miri|Outbound request and detached control normal terminals transfer every retained owner exactly once"]
     fn outbound_and_detached_normal_terminals_transfer_each_owner_once() {
         #[cfg(miri)]
         let state = IcmpSequenceArenaOwnerV1::new_bounded_for_miri();

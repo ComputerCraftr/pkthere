@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-miri|Reserve candidate ManuallyDrop custody installs restarts retires and returns its exact permit and control owner once|pkthere|--bin|pkthere|net::flow_state::session_authority::state_miri_tests::reserve_candidate_normal_terminals_transfer_exact_pool_permit_and_control_once"]
+#[doc = "pkthere-miri|Reserve candidate ManuallyDrop custody installs restarts retires and returns its exact permit and control owner once"]
 fn reserve_candidate_normal_terminals_transfer_exact_pool_permit_and_control_once() {
     let mut owner = SessionPoolTxLifecycleV1::new(2);
     let initial_control_count = owner.pool.control_send_pool.len();

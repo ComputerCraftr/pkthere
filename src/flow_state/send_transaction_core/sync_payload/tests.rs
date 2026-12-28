@@ -576,7 +576,7 @@ fn sync_payload_remains_worker_local_through_send_and_completion() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Worker sync payload ManuallyDrop permit restores exact borrowed task once|pkthere|--bin|pkthere|net::flow_state::send_transaction_core::sync_payload::tests::sync_payload_permit_normal_terminal_restores_exact_owner_once"]
+#[doc = "pkthere-miri|Worker sync payload ManuallyDrop permit restores exact borrowed task once"]
 fn sync_payload_permit_normal_terminal_restores_exact_owner_once() {
     let mut bootstrap =
         sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");

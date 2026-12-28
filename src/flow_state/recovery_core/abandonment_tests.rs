@@ -96,7 +96,7 @@ fn normal_recovery_terminal_explicitly_releases_the_physical_payload() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Recovery reset ManuallyDrop custody transfers exactly once|pkthere|--bin|pkthere|net::flow_state::recovery_core::abandonment_tests::reset_finality_extracts_each_retained_owner_exactly_once"]
+#[doc = "pkthere-miri|Recovery reset ManuallyDrop custody transfers exactly once"]
 fn reset_finality_extracts_each_retained_owner_exactly_once() {
     let physical = Arc::new(());
     let owner = awaiting_payload(Arc::clone(&physical));

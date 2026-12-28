@@ -862,7 +862,7 @@ mod tests {
 
     #[cfg(miri)]
     #[test]
-    #[doc = "pkthere-miri|Common synchronized custody ManuallyDrop storage preserves and returns its exact packet once through normal terminal|pkthere|--bin|pkthere|net::packet_transaction::dispatch::sync_custody::tests::common_custody_normal_terminal_preserves_and_returns_one_packet"]
+    #[doc = "pkthere-miri|Common synchronized custody ManuallyDrop storage preserves and returns its exact packet once through normal terminal"]
     #[doc = "pkthere-allocation-supplement|common-sync-custody-normal-terminal-v1"]
     fn common_custody_normal_terminal_preserves_and_returns_one_packet() {
         terminal_custody_case(false);

@@ -162,7 +162,7 @@ mod receive_unit_tests {
     use std::net::{Ipv4Addr, UdpSocket};
 
     #[test]
-    #[doc = "pkthere-miri|Initialized receive-buffer raw-slice boundary|pkthere|--bin|pkthere|net::managed_socket::receive::receive_unit_tests::initialized_prefix_exposes_only_initialized_bytes"]
+    #[doc = "pkthere-miri|Initialized receive-buffer raw-slice boundary"]
     fn initialized_prefix_exposes_only_initialized_bytes() {
         let mut buffer = ReceiveBuffer::<4>::new();
         buffer.bytes[0].write(3);

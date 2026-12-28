@@ -60,7 +60,7 @@ mod manager_finality_tests {
 
     #[test]
     #[doc = "pkthere-allocation-supplement|manager-normal-terminal-storage-reclamation-v1"]
-    #[doc = "pkthere-miri|Consuming manager finality releases every bounded publication and retry allocation exactly once|pkthere|--bin|pkthere|control_plane::thread_state::manager_finality_tests::normal_manager_terminal_releases_all_owned_storage"]
+    #[doc = "pkthere-miri|Consuming manager finality releases every bounded publication and retry allocation exactly once"]
     fn normal_manager_terminal_releases_all_owned_storage() {
         for capacity in [1, 4] {
             let (owner, allocations) = count_allocations(|| manager_storage_fixture(capacity));

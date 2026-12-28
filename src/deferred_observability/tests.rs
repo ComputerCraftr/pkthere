@@ -750,7 +750,7 @@ fn active_diagnostic_consumer_abandonment_allocates_nothing_and_retains_sink_and
 
 #[test]
 #[doc = "pkthere-evidence|diagnostic-consumer-normal-terminal-release|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|native"]
-#[doc = "pkthere-miri|Deferred diagnostic consumer ManuallyDrop custody releases every lane correlation and sink exactly once|pkthere|--bin|pkthere|deferred_observability::tests::active_diagnostic_consumer_normal_terminal_releases_exact_owner_graph_once"]
+#[doc = "pkthere-miri|Deferred diagnostic consumer ManuallyDrop custody releases every lane correlation and sink exactly once"]
 fn active_diagnostic_consumer_normal_terminal_releases_exact_owner_graph_once() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("runtime");
     runtime.take_worker(0).expect("worker producer").seal();

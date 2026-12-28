@@ -30,7 +30,7 @@ fn independent_queues_do_not_share_cursor_state() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Deferred SPSC queued-value teardown|pkthere|--bin|pkthere|atomic_core::deferred_spsc_tests::teardown_drops_each_queued_value_exactly_once"]
+#[doc = "pkthere-miri|Deferred SPSC queued-value teardown"]
 fn teardown_drops_each_queued_value_exactly_once() {
     #[must_use]
     struct DropCounter(Arc<AtomicUsize>);
@@ -51,7 +51,7 @@ fn teardown_drops_each_queued_value_exactly_once() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Retained Deferred SPSC core owner releases producer consumer queued storage and core anchors exactly once|pkthere|--bin|pkthere|atomic_core::deferred_spsc_tests::retained_core_owner_prevents_endpoint_drop_from_finalizing_queued_values"]
+#[doc = "pkthere-miri|Retained Deferred SPSC core owner releases producer consumer queued storage and core anchors exactly once"]
 fn retained_core_owner_prevents_endpoint_drop_from_finalizing_queued_values() {
     #[must_use]
     struct DropCounter(Arc<AtomicUsize>);

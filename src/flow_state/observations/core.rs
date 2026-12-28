@@ -365,7 +365,7 @@ mod miri_tests {
     use crate::flow_state::observation_core::test_support::native_observation_core_v1;
 
     #[test]
-    #[doc = "pkthere-miri|Observation ManuallyDrop custody transfers from polling through received and observed exact normal terminals once|pkthere|--bin|pkthere|net::flow_state::observations::core::miri_tests::observation_normal_terminals_transfer_exact_generation_custody_once"]
+    #[doc = "pkthere-miri|Observation ManuallyDrop custody transfers from polling through received and observed exact normal terminals once"]
     fn observation_normal_terminals_transfer_exact_generation_custody_once() {
         let core = native_observation_core_v1();
         let polling = core.begin().expect("first polling owner");

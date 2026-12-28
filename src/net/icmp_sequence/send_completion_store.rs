@@ -378,7 +378,7 @@ mod send_completion_store_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Send-completion deferred-cell ownership and teardown|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::production_deferred_completion_cell_has_unique_observe_complete_and_teardown"]
+    #[doc = "pkthere-miri|Send-completion deferred-cell ownership and teardown"]
     fn production_deferred_completion_cell_has_unique_observe_complete_and_teardown() {
         let session_id = SessionId::for_tests();
         let key = SessionKey::new(1, 0, session_id).expect("session key");
@@ -452,7 +452,7 @@ mod send_completion_store_tests {
 
     #[test]
     #[doc = "pkthere-allocation-supplement|completion-read-generation-normal-terminal-v1"]
-    #[doc = "pkthere-miri|Completion read holds exact history through physical and numerical reuse then releases once|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::completion_read_retains_history_until_exact_generation_release_without_allocation"]
+    #[doc = "pkthere-miri|Completion read holds exact history through physical and numerical reuse then releases once"]
     #[doc = "pkthere-evidence|completion-read-retirement-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     fn completion_read_retains_history_until_exact_generation_release_without_allocation() {
         for succeeded in [false, true] {
@@ -494,7 +494,7 @@ mod send_completion_store_tests {
 
     #[test]
     #[doc = "pkthere-allocation-supplement|completion-read-generation-abandonment-v1"]
-    #[doc = "pkthere-miri|Abandoned completion read excludes successor history reuse without cleanup|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::abandoned_completion_read_retains_generation_instead_of_recycling_history"]
+    #[doc = "pkthere-miri|Abandoned completion read excludes successor history reuse without cleanup"]
     #[doc = "pkthere-evidence|completion-read-abandonment-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     fn abandoned_completion_read_retains_generation_instead_of_recycling_history() {
         let core: ProductionCompletionCore = SendCompletionV1::new(2, 1);

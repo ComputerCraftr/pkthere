@@ -54,7 +54,7 @@ impl Drop for UnstartedSinkV1 {
 }
 
 #[test]
-#[doc = "pkthere-miri|Rejected diagnostic startup consumes the exact sink readiness and populated lane owners without publishing readiness or leaking queued detail storage|pkthere|--bin|pkthere|runtime_domains::logging::tests::unstarted_printer_cancellation_releases_owners_without_readiness"]
+#[doc = "pkthere-miri|Rejected diagnostic startup consumes the exact sink readiness and populated lane owners without publishing readiness or leaking queued detail storage"]
 fn unstarted_printer_cancellation_releases_owners_without_readiness() {
     crate::atomic_core::FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("diagnostic runtime");
@@ -184,7 +184,7 @@ fn bound_printer_and_consumer_abandonment_is_allocation_free() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Bound printer bootstrap ManuallyDrop custody releases exact sink readiness and diagnostic consumer owners only through normal run|pkthere|--bin|pkthere|runtime_domains::logging::tests::bound_printer_normal_run_releases_exact_owner_graph_once"]
+#[doc = "pkthere-miri|Bound printer bootstrap ManuallyDrop custody releases exact sink readiness and diagnostic consumer owners only through normal run"]
 fn bound_printer_normal_run_releases_exact_owner_graph_once() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("diagnostic runtime");
     runtime.take_worker(0).expect("worker producer").seal();

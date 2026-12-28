@@ -54,7 +54,7 @@ fn armed_handshake_request_and_bound_cancellation_drop_are_allocation_free_and_r
 
 #[test]
 #[doc = "pkthere-evidence|bound-handshake-cancellation-terminal|MANAGER-ACK-FINALITY-001|production-core|native"]
-#[doc = "pkthere-miri|Bound handshake cancellation ManuallyDrop custody transfers once into exact rollback authority|pkthere|--bin|pkthere|control_plane::execution::allocation_tests::bound_handshake_cancellation_terminal_consumes_exact_request_once"]
+#[doc = "pkthere-miri|Bound handshake cancellation ManuallyDrop custody transfers once into exact rollback authority"]
 fn bound_handshake_cancellation_terminal_consumes_exact_request_once() {
     let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
     let request = committing_request(&flow, 74);

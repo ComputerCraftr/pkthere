@@ -870,7 +870,7 @@ mod miri_owner_tests {
     use std::sync::Arc;
 
     #[test]
-    #[doc = "pkthere-miri|CLIENT_TO_UPSTREAM dispatch normal terminal releases its exact stats-completed packet owner once|pkthere|--bin|pkthere|net::packet_transaction::dispatch::packet_finality::finality::miri_owner_tests::normal_terminal_releases_exact_packet_owner_once"]
+    #[doc = "pkthere-miri|CLIENT_TO_UPSTREAM dispatch normal terminal releases its exact stats-completed packet owner once"]
     fn normal_terminal_releases_exact_packet_owner_once() {
         let packet = Arc::new(());
         let terminal = C2uDispatchTerminalV1::from_no_send(

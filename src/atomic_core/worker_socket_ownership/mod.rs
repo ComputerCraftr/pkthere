@@ -31,7 +31,7 @@ mod miri_tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
-    #[doc = "pkthere-miri|Worker socket I/O publication claim and physical-owner custody release exactly once|pkthere|--bin|pkthere|atomic_core::worker_socket_ownership::miri_tests::worker_socket_claim_rejects_duplicate_owner_and_releases_exact_resource"]
+    #[doc = "pkthere-miri|Worker socket I/O publication claim and physical-owner custody release exactly once"]
     fn worker_socket_claim_rejects_duplicate_owner_and_releases_exact_resource() {
         let claim = WorkerSocketOwnershipClaimV1::new(AtomicBool::new(false));
         let physical = Arc::new(());

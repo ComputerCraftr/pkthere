@@ -97,7 +97,7 @@ fn armed_bound_reply_payload_completion_drop_is_fixed_and_allocation_free() {
 #[test]
 #[cfg(not(loom))]
 #[doc = "pkthere-allocation-supplement|reply-payload-bound-normal-terminal-v1"]
-#[doc = "pkthere-miri|Reply-payload completion ManuallyDrop custody transfers the exact task and sealed backend result once through its zero-argument terminal|pkthere|--bin|pkthere|net::flow_state::send_transaction_core::handshake_payload::allocation_tests::bound_reply_payload_normal_terminal_is_allocation_free_and_exact"]
+#[doc = "pkthere-miri|Reply-payload completion ManuallyDrop custody transfers the exact task and sealed backend result once through its zero-argument terminal"]
 fn bound_reply_payload_normal_terminal_is_allocation_free_and_exact() {
     let _test_lock = ABANDONMENT_TEST_LOCK_V1
         .lock()

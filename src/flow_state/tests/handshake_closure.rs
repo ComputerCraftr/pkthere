@@ -264,7 +264,7 @@ fn armed_pending_activation_drop_is_fixed_and_retains_the_exact_state_anchor() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Handshake runtime ManuallyDrop custody transfers and releases the state anchor exactly once|pkthere|--bin|pkthere|net::flow_state::tests::handshake_closure::handshake_runtime_custody_transfers_and_releases_the_state_anchor_exactly_once"]
+#[doc = "pkthere-miri|Handshake runtime ManuallyDrop custody transfers and releases the state anchor exactly once"]
 fn handshake_runtime_custody_transfers_and_releases_the_state_anchor_exactly_once() {
     const INSTANCE: u64 = 9_006;
     let state = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
@@ -319,7 +319,7 @@ fn armed_reply_payload_task_drop_is_fixed_and_retains_its_packet_lease() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Handshake receive-time deadline boundary|pkthere|--bin|pkthere|net::flow_state::tests::handshake_closure::initial_ack_uses_packet_observation_time_and_preserves_expired_state"]
+#[doc = "pkthere-miri|Handshake receive-time deadline boundary"]
 fn initial_ack_uses_packet_observation_time_and_preserves_expired_state() {
     let state = FlowRuntimeStateV1::for_single_owner_test();
     let session = SessionId::new(34).expect("test session");

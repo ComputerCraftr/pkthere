@@ -102,7 +102,7 @@ fn directional_session_allocation_reserves_a_distinct_response_identity() {
 }
 
 #[test]
-#[doc = "pkthere-miri|Directional session allocator wrap boundary|pkthere|--bin|pkthere|net::framing_shim::tests::directional_session_allocation_fails_before_response_identity_wraps"]
+#[doc = "pkthere-miri|Directional session allocator wrap boundary"]
 fn directional_session_allocation_fails_before_response_identity_wraps() {
     let allocator = SessionIdentityAllocator {
         last_issued: IdentityGenerationV1::new_u64(u64::MAX - 1),

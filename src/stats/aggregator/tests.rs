@@ -274,7 +274,7 @@ fn complete_stats_serving_owner_abandonment_retains_actual_runtime_storage() {
 }
 
 #[test]
-#[doc = "pkthere-miri|The complete statistics serving owner releases its real aggregator, observation, output, shutdown and evidence owners only through its consuming terminal|pkthere|--bin|pkthere|stats::aggregator::tests::complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage"]
+#[doc = "pkthere-miri|The complete statistics serving owner releases its real aggregator, observation, output, shutdown and evidence owners only through its consuming terminal"]
 fn complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage() {
     let (stats, recorders, shared, bootstrap) = enabled_stats(0);
     let aggregator =
@@ -298,7 +298,7 @@ fn complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage(
 }
 
 #[test]
-#[doc = "pkthere-miri|Stats aggregator ManuallyDrop terminal releases exact shared owner|pkthere|--bin|pkthere|stats::aggregator::tests::aggregator_run_guard_complete_releases_retained_owner_exactly_once"]
+#[doc = "pkthere-miri|Stats aggregator ManuallyDrop terminal releases exact shared owner"]
 fn aggregator_run_guard_complete_releases_retained_owner_exactly_once() {
     #[cfg(miri)]
     let shared = EnabledStats::empty_for_miri_owner_boundary();

@@ -22,7 +22,7 @@ fn armed_bound_control_accounting_drop_is_fixed_and_retains_exact_context_eviden
 }
 
 #[test]
-#[doc = "pkthere-miri|Control-send accounting ManuallyDrop custody releases its exact retained owner once|pkthere|--bin|pkthere|net::flow_state::runtime::handshake_control_send_allocation_tests::normal_bound_control_accounting_terminal_releases_exact_context_once"]
+#[doc = "pkthere-miri|Control-send accounting ManuallyDrop custody releases its exact retained owner once"]
 fn normal_bound_control_accounting_terminal_releases_exact_context_once() {
     let probe = Arc::new(());
     let owner = BoundReplyIdControlSocketAccountingV1::retained_only_for_allocation_test(

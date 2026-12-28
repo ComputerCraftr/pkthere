@@ -171,7 +171,7 @@ mod worker_publication_abandonment_tests {
     }
 
     #[test]
-    #[doc = "pkthere-miri|Worker publication ManuallyDrop custody transfers every physical resource exactly once|pkthere|--bin|pkthere|net::sock_mgr::worker_publication_transaction::worker_publication_abandonment_tests::normal_publication_transfers_and_releases_every_physical_resource_exactly_once"]
+    #[doc = "pkthere-miri|Worker publication ManuallyDrop custody transfers every physical resource exactly once"]
     fn normal_publication_transfers_and_releases_every_physical_resource_exactly_once() {
         let initial_drops = Arc::new(AtomicUsize::new(0));
         let replacement_drops = Arc::new(AtomicUsize::new(0));

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-miri|Watchdog pending-client expiry enters the production lifecycle consumes its exact receive observation activation and payload and permits normal retirement of the bound sequence owners|pkthere|--bin|pkthere|control_plane::publication::watchdog::miri_tests::pending_client_expiry_uses_the_actual_watchdog_lifecycle_and_control_transaction"]
+#[doc = "pkthere-miri|Watchdog pending-client expiry enters the production lifecycle consumes its exact receive observation activation and payload and permits normal retirement of the bound sequence owners"]
 fn pending_client_expiry_uses_the_actual_watchdog_lifecycle_and_control_transaction() {
     let flow = Arc::new(FlowRuntimeStateV1::with_handshake_timeout_for_test(
         Duration::ZERO,

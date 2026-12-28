@@ -238,7 +238,7 @@ mod owner_miri_tests {
     use super::ReresolveFlowVisibility;
 
     #[test]
-    #[doc = "pkthere-miri|Manager-published empty reresolve visibility consumes and releases its exact owner once|pkthere|--bin|pkthere|control_plane::reresolve_publication::owner_miri_tests::reresolve_visibility_consumes_and_releases_exact_owner_once"]
+    #[doc = "pkthere-miri|Manager-published empty reresolve visibility consumes and releases its exact owner once"]
     fn reresolve_visibility_consumes_and_releases_exact_owner_once() {
         let visibility: ReresolveFlowVisibility<'_, '_> =
             ReresolveFlowVisibility::new(Vec::with_capacity(4));
