@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -221,31 +221,36 @@ def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
     )
 
 
+def _failure_leaves(error: BaseException) -> Iterator[BaseException]:
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, BaseExceptionGroup):
+            group = cast(BaseExceptionGroup[BaseException], current)
+            pending.extend(reversed(group.exceptions))
+        else:
+            yield current
+
+
 def exception_details(error: BaseException) -> list[str]:
-    if isinstance(error, BaseExceptionGroup):
-        group = cast(BaseExceptionGroup[BaseException], error)
-        details = [
-            detail
-            for nested in group.exceptions
-            for detail in exception_details(nested)
-        ]
-        return details or [f"{type(group).__name__}: {group}"]
+    return [_failure_detail(leaf) for leaf in _failure_leaves(error)]
+
+
+def _failure_detail(error: BaseException) -> str:
     if isinstance(error, subprocess.CalledProcessError):
         command = _bounded_command(tuple(str(argument) for argument in error.cmd))
-        return [f"CalledProcessError exit={error.returncode} command={command}"]
+        return f"CalledProcessError exit={error.returncode} command={command}"
     if isinstance(error, CommandTimeoutError):
         command = _bounded_command(error.result.argv)
-        return [
-            f"CommandTimeoutError deadline={error.timeout_seconds:.3f}s command={command}"
-        ]
-    return [f"{type(error).__name__}: {error}"]
+        return f"CommandTimeoutError deadline={error.timeout_seconds:.3f}s command={command}"
+    return f"{type(error).__name__}: {error}"
 
 
 def exception_exit_code(error: BaseException) -> int:
-    if isinstance(error, BaseExceptionGroup):
-        group = cast(BaseExceptionGroup[BaseException], error)
-        codes = [exception_exit_code(nested) for nested in group.exceptions]
-        return max(codes, default=1)
+    return max((_failure_code(leaf) for leaf in _failure_leaves(error)), default=1)
+
+
+def _failure_code(error: BaseException) -> int:
     if isinstance(error, subprocess.CalledProcessError):
         return error.returncode if error.returncode > 0 else 1
     if isinstance(error, CommandTimeoutError):

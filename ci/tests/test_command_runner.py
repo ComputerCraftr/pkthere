@@ -422,3 +422,11 @@ def test_colored_clippy_error_precedes_long_diagnostic_tail() -> None:
     stdout, stderr = console_output("Clippy", result)
     assert "error: invalid ownership" in stdout + stderr
     assert result.stderr == raw
+
+
+def test_deep_command_failure_preserves_exit_code_without_recursion() -> None:
+    error: BaseException = subprocess.CalledProcessError(37, ["example"])
+    for _ in range(2000):
+        error = BaseExceptionGroup("parent", [error])
+    assert exception_exit_code(error) == 37
+    assert exception_details(error) == ["CalledProcessError exit=37 command=example"]
