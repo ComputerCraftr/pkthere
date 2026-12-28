@@ -1171,3 +1171,32 @@ fn exact_enum_methods_follow_the_selected_variant_and_first_match_arm() {
     "#;
     assert!(!binds(wildcard, "invoke"));
 }
+
+#[test]
+fn exact_option_presence_only_selects_its_proven_branch() {
+    for body in [
+        "if Some(Active).is_some() { measured(|| Active.execute()); }",
+        "if None.is_none() { measured(|| Active.execute()); }",
+        "if !actual().is_some() { measured(|| Active.execute()); }",
+    ] {
+        assert!(
+            binds(
+                &format!(
+                    "fn actual() -> Option<Active> {{ None }} #[test] fn proof() {{ {body} }}"
+                ),
+                "invoke"
+            ),
+            "{body}"
+        );
+    }
+    for body in [
+        "if None.is_some() { measured(|| Active.execute()); }",
+        "if Some(Active).is_none() { measured(|| Active.execute()); }",
+        "if unknown_option().is_some() { measured(|| Active.execute()); }",
+    ] {
+        assert!(
+            !binds(&format!("#[test] fn proof() {{ {body} }}"), "invoke"),
+            "{body}"
+        );
+    }
+}

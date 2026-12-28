@@ -1138,6 +1138,12 @@ impl<'a, 'index> Execution<'a, 'index> {
             {
                 return self.complete_join(id, closure);
             }
+            Value::Optional(payload) if call.args.is_empty() && call.method == "is_some" => {
+                return Value::Boolean(payload.is_some());
+            }
+            Value::Optional(payload) if call.args.is_empty() && call.method == "is_none" => {
+                return Value::Boolean(payload.is_none());
+            }
             Value::CheckedPayload(payload) | Value::Optional(Some(payload))
                 if call.method == "unwrap" && call.args.is_empty()
                     || call.method == "expect" && call.args.len() == 1 =>
