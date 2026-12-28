@@ -1063,3 +1063,36 @@ fn option_branch_requires_exact_constructor_and_known_variant() {
         assert!(!binds(body, "invoke"), "{body}");
     }
 }
+
+#[test]
+fn nested_deallocation_wrapper_preserves_only_the_exact_asserted_allocation_scope() {
+    let helper = r#"
+        fn observe_frees<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+            let result = operation();
+            (result, 0)
+        }
+    "#;
+    for body in [
+        "let (((), allocations), frees) = observe_frees(|| raw_measure(|| drop(Active))); assert_eq!((allocations, frees), (0, 0));",
+        "let (((), frees), allocations) = raw_measure(|| observe_frees(|| drop(Active))); assert_eq!((allocations, frees), (0, 0));",
+        "let (nested, _) = observe_frees(|| raw_measure(|| drop(Active))); assert_eq!(nested.1, 0);",
+    ] {
+        let source = format!("{helper} #[test] fn proof() {{ {body} }}");
+        assert!(binds(&source, "drop"), "{body}");
+    }
+    for body in [
+        "let ((), frees) = observe_frees(|| drop(Active)); assert_eq!(frees, 0);",
+        "let (((), _allocations), frees) = observe_frees(|| raw_measure(|| drop(Active))); assert_eq!(frees, 0);",
+        "let (((), allocations), frees) = observe_frees(|| raw_measure(|| drop(crate::decoy::Owner))); assert_eq!((allocations, frees), (0, 0));",
+        "let (((), allocations), frees) = observe_frees(|| raw_measure(|| drop(Active))); assert_ne!((allocations, frees), (0, 0));",
+        "let (((), allocations), frees) = observe_frees(|| raw_measure(|| drop(Active))); assert_eq!((allocations, frees), (0, 1));",
+    ] {
+        let source = format!("{helper} #[test] fn proof() {{ {body} }}");
+        assert!(!binds(&source, "drop"), "{body}");
+    }
+    let skipped = r#"
+        fn ignore<F>(_: F) -> ((), usize) { ((), 0) }
+        #[test] fn proof() { let (_, frees) = ignore(|| raw_measure(|| drop(Active))); assert_eq!(frees, 0); }
+    "#;
+    assert!(!binds(skipped, "drop"));
+}
