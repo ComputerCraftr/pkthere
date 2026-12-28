@@ -102,16 +102,30 @@ fn aggregator_with_output(
 ) -> StatsAggregator {
     let mut diagnostics = DiagnosticRuntimeV1::bootstrap(1).expect("create diagnostic output lane");
     let SocketObservationLaneV1 {
-        owner: _observation_owner,
-        producer: _observation_producer,
+        owner: observation_owner,
+        producer: observation_producer,
         consumer: observation_consumer,
     } = socket_observation_lane_v1(Vec::new()).expect("create test socket observation lane");
     let (control_wake, _control_consumer) = pending_control_wake_v1();
+    // The collector gets exactly one output producer and one socket consumer.
+    // Explicitly retire the peers that this standalone fixture never starts.
+    let output = diagnostics.take_stats_output().expect("claim stats output");
+    let consumer = diagnostics
+        .take_consumer()
+        .expect("claim diagnostic consumer");
+    diagnostics
+        .take_supervisor()
+        .expect("claim supervisor diagnostics")
+        .finish();
+    diagnostics.seal_unclaimed().expect("seal unused producers");
+    consumer.cancel_before_start();
+    observation_producer.terminal_release();
+    observation_owner.terminal_release();
     StatsAggregator::new(
         shared,
         bootstrap,
         start,
-        diagnostics.take_stats_output().expect("claim stats output"),
+        output,
         observation_consumer,
         control_wake,
     )
@@ -262,7 +276,7 @@ fn complete_stats_serving_owner_abandonment_retains_actual_runtime_storage() {
 #[test]
 #[doc = "pkthere-miri|The complete statistics serving owner releases its real aggregator, observation, output, shutdown and evidence owners only through its consuming terminal|pkthere|--bin|pkthere|stats::aggregator::tests::complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage"]
 fn complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage() {
-    let (_stats, _recorders, shared, bootstrap) = enabled_stats(0);
+    let (stats, recorders, shared, bootstrap) = enabled_stats(0);
     let aggregator =
         aggregator_with_output(std::sync::Arc::clone(&shared), bootstrap, Instant::now());
     let shutdown = crate::runtime_support::ShutdownControllerV1::new(1).expect("shutdown");
@@ -278,6 +292,9 @@ fn complete_stats_serving_owner_normal_terminal_releases_actual_runtime_storage(
     let retained = std::sync::Arc::strong_count(&shared);
     owner.terminal_release();
     assert_eq!(std::sync::Arc::strong_count(&shared), retained - 2);
+    recorders.terminal_release();
+    drop(shared);
+    stats.terminal_release();
 }
 
 #[test]
