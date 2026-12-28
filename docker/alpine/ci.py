@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Sequence
 from itertools import pairwise
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.command_runner import (
     CommandResult,
@@ -78,6 +79,7 @@ class Orchestrator:
             ) from error
         if not isinstance(manifest, dict):
             raise TypeError("the staged Alpine candidate manifest is not an object")
+        manifest = cast(dict[str, object], manifest)
         candidate_tree = self._require_manifest_identity(manifest, "candidate_tree")
         runtime_tree = self._require_manifest_identity(manifest, "runtime_tree")
         if manifest.get("artifact_source_contract") != "git-candidate-tree":
@@ -100,13 +102,18 @@ class Orchestrator:
         inspection: object = json.loads(inspection_result.stdout)
         if (
             not isinstance(inspection, list)
-            or len(inspection) != 1
-            or not isinstance(inspection[0], dict)
+            or len(cast(list[object], inspection)) != 1
+            or not isinstance(cast(list[object], inspection)[0], dict)
         ):
             raise RuntimeError("candidate image inspection is not unique")
-        image_id = inspection[0].get("Id")
-        config = inspection[0].get("Config")
-        labels = config.get("Labels") if isinstance(config, dict) else None
+        inspected = cast(dict[str, object], cast(list[object], inspection)[0])
+        image_id = inspected.get("Id")
+        config = inspected.get("Config")
+        labels = (
+            cast(dict[str, object], config).get("Labels")
+            if isinstance(config, dict)
+            else None
+        )
         expected_labels = {
             "org.pkthere.candidate-manifest-sha256": staged_sha256,
             "org.pkthere.candidate-tree": candidate_tree,
@@ -115,7 +122,8 @@ class Orchestrator:
         if not isinstance(image_id, str) or not image_id.startswith("sha256:"):
             raise RuntimeError("candidate image has no content-addressed image ID")
         if not isinstance(labels, dict) or any(
-            labels.get(name) != expected for name, expected in expected_labels.items()
+            cast(dict[str, object], labels).get(name) != expected
+            for name, expected in expected_labels.items()
         ):
             raise RuntimeError(
                 "candidate image labels do not match the staged Git identities"
@@ -396,9 +404,10 @@ class Orchestrator:
         )
         if (
             not isinstance(pressure, dict)
-            or pressure.get("closure_credit") is not False
+            or cast(dict[str, object], pressure).get("closure_credit") is not False
         ):
             raise RuntimeError("development pressure evidence has invalid authority")
+        pressure = cast(dict[str, object], pressure)
         evidence_id = selection.evidence_id
         test_name = selection.test_name
         capabilities = selection.capabilities
@@ -410,28 +419,22 @@ class Orchestrator:
         if pressure.get("errors") != []:
             raise RuntimeError("development evidence pressure sampling was incomplete")
         selected_command = pressure.get("selected_command")
-        command_outcome = (
-            selected_command.get("outcome")
+        command = (
+            cast(dict[str, object], selected_command)
             if isinstance(selected_command, dict)
-            else None
+            else {}
         )
-        command_returncode = (
-            selected_command.get("returncode")
-            if isinstance(selected_command, dict)
-            else None
-        )
-        expected_container_returncode = (
-            selected_command.get("container_expected_returncode")
-            if isinstance(selected_command, dict)
-            else None
-        )
+        command_outcome = command.get("outcome")
+        command_returncode = command.get("returncode")
+        expected_container_returncode = command.get("container_expected_returncode")
+        duration = command.get("duration_seconds")
         if (
             not isinstance(selected_command, dict)
             or type(command_returncode) is not int
-            or isinstance(selected_command.get("duration_seconds"), bool)
-            or not isinstance(selected_command.get("duration_seconds"), (int, float))
-            or not math.isfinite(float(selected_command["duration_seconds"]))
-            or float(selected_command["duration_seconds"]) < 0.0
+            or isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(float(duration))
+            or float(duration) < 0.0
             or command_outcome not in {"exited", "timed-out"}
             or (
                 command_outcome == "exited"
@@ -460,7 +463,7 @@ class Orchestrator:
         expected_interval = int(PRESSURE_SAMPLE_INTERVAL_SECONDS * 1_000_000_000)
         if (
             not isinstance(samples, list)
-            or len(samples) < 2
+            or len(cast(list[object], samples)) < 2
             or type(started) is not int
             or type(terminal) is not int
             or started < 0
@@ -471,6 +474,7 @@ class Orchestrator:
             or interval != expected_interval
         ):
             raise RuntimeError("development pressure evidence has an invalid span")
+        samples = cast(list[object], samples)
         timestamps = [self._require_pressure_sample(sample) for sample in samples]
         gaps = [after - before for before, after in pairwise(timestamps)]
         if not (timestamps[0] <= started <= terminal <= timestamps[-1]) or any(
@@ -506,8 +510,11 @@ class Orchestrator:
             and (
                 not self._pressure_identity_is_valid(peer_process)
                 or not isinstance(peer_process, dict)
-                or peer_process.get("profile") != expected_peer_profile
-                or not self._pressure_identity_was_observed(interior, peer_process)
+                or cast(dict[str, object], peer_process).get("profile")
+                != expected_peer_profile
+                or not self._pressure_identity_was_observed(
+                    interior, cast(dict[str, object], peer_process)
+                )
             )
         ):
             raise RuntimeError("development pressure did not observe its exact peer")
@@ -525,7 +532,8 @@ class Orchestrator:
             "target_triple": self.candidate_target_triple,
         }
         if not isinstance(identity, dict) or any(
-            identity.get(name) != value for name, value in expected.items()
+            cast(dict[str, object], identity).get(name) != value
+            for name, value in expected.items()
         ):
             raise RuntimeError("development container has stale candidate identity")
         if pressure.get("capabilities") != sorted(capabilities):
@@ -537,6 +545,7 @@ class Orchestrator:
     def _require_pressure_sample(sample: object) -> int:
         if not isinstance(sample, dict):
             raise TypeError("development pressure sample is not an object")
+        sample = cast(dict[str, object], sample)
         timestamp = sample.get("monotonic_ns")
         memory = sample.get("memory_current_bytes")
         load = sample.get("load_average")
@@ -548,33 +557,43 @@ class Orchestrator:
             or type(memory) is not int
             or memory < 0
             or not isinstance(load, list)
-            or len(load) != 3
+            or len(cast(list[object], load)) != 3
             or any(
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or value < 0
-                for value in load
+                for value in cast(list[object], load)
             )
             or not isinstance(pressure, dict)
-            or set(pressure) != {"some", "full"}
+            or set(cast(dict[str, object], pressure)) != {"some", "full"}
             or not isinstance(processes, list)
             or not processes
-            or any(not isinstance(process, dict) for process in processes)
+            or any(
+                not isinstance(process, dict)
+                for process in cast(list[object], processes)
+            )
         ):
             raise RuntimeError("development pressure sample is malformed")
+        pressure = cast(dict[str, object], pressure)
+        processes = cast(list[dict[str, object]], processes)
         for kind in ("some", "full"):
             values = pressure[kind]
             if (
                 not isinstance(values, dict)
-                or set(values) != {"avg10", "avg60", "avg300", "total"}
-                or type(values["total"]) is not int
-                or values["total"] < 0
+                or set(cast(dict[str, object], values))
+                != {"avg10", "avg60", "avg300", "total"}
+                or type(cast(dict[str, object], values)["total"]) is not int
+                or cast(int, cast(dict[str, object], values)["total"]) < 0
                 or any(
-                    isinstance(values[name], bool)
-                    or not isinstance(values[name], (int, float))
-                    or not math.isfinite(values[name])
-                    or values[name] < 0
+                    isinstance(cast(dict[str, object], values)[name], bool)
+                    or not isinstance(
+                        cast(dict[str, object], values)[name], (int, float)
+                    )
+                    or not math.isfinite(
+                        cast(int | float, cast(dict[str, object], values)[name])
+                    )
+                    or cast(int | float, cast(dict[str, object], values)[name]) < 0
                     for name in ("avg10", "avg60", "avg300")
                 )
             ):
@@ -596,7 +615,7 @@ class Orchestrator:
                 for name, expected in process_types.items()
             )
             or any(
-                process[name] < 0
+                cast(int, process[name]) < 0
                 for name in (
                     "pid",
                     "processor",
@@ -607,8 +626,11 @@ class Orchestrator:
                 )
             )
             or not process["name"]
-            or len(process["state"]) != 1
-            or any(process[name] <= 0 for name in ("pid", "start_ticks", "thread_id"))
+            or len(cast(str, process["state"])) != 1
+            or any(
+                cast(int, process[name]) <= 0
+                for name in ("pid", "start_ticks", "thread_id")
+            )
             for process in processes
         ):
             raise RuntimeError("development process pressure sample is malformed")
@@ -618,12 +640,12 @@ class Orchestrator:
     def _pressure_identity_is_valid(identity: object) -> bool:
         return (
             isinstance(identity, dict)
-            and type(identity.get("generation")) is int
-            and identity["generation"] > 0
-            and type(identity.get("process_id")) is int
-            and identity["process_id"] > 0
-            and type(identity.get("start_ticks")) is int
-            and identity["start_ticks"] > 0
+            and type(cast(dict[str, object], identity).get("generation")) is int
+            and cast(int, cast(dict[str, object], identity)["generation"]) > 0
+            and type(cast(dict[str, object], identity).get("process_id")) is int
+            and cast(int, cast(dict[str, object], identity)["process_id"]) > 0
+            and type(cast(dict[str, object], identity).get("start_ticks")) is int
+            and cast(int, cast(dict[str, object], identity)["start_ticks"]) > 0
         )
 
     @staticmethod
@@ -632,6 +654,7 @@ class Orchestrator:
     ) -> bool:
         if not isinstance(identity, dict):
             return False
+        identity = cast(dict[str, object], identity)
         process_id = identity.get("process_id")
         thread_id = identity.get("thread_id", process_id)
         start_ticks = identity.get("start_ticks")
@@ -642,13 +665,15 @@ class Orchestrator:
             return False
         return any(
             isinstance(sample, dict)
-            and isinstance(sample.get("processes"), list)
+            and isinstance(cast(dict[str, object], sample).get("processes"), list)
             and any(
                 isinstance(process, dict)
-                and process.get("pid") == process_id
-                and process.get("thread_id") == thread_id
-                and process.get("start_ticks") == start_ticks
-                for process in sample["processes"]
+                and cast(dict[str, object], process).get("pid") == process_id
+                and cast(dict[str, object], process).get("thread_id") == thread_id
+                and cast(dict[str, object], process).get("start_ticks") == start_ticks
+                for process in cast(
+                    list[object], cast(dict[str, object], sample)["processes"]
+                )
             )
             for sample in samples
         )
@@ -817,9 +842,12 @@ class Orchestrator:
         inspection: object = json.loads(inspection_text)
         if not isinstance(identity, dict) or not isinstance(inspection, list):
             raise TypeError("candidate image identity inputs are malformed")
-        if len(inspection) != 1 or not isinstance(inspection[0], dict):
+        if len(cast(list[object], inspection)) != 1 or not isinstance(
+            cast(list[object], inspection)[0], dict
+        ):
             raise RuntimeError("candidate verdict container identity is not unique")
-        image = inspection[0].get("Image")
+        identity = cast(dict[str, object], identity)
+        image = cast(dict[str, object], cast(list[object], inspection)[0]).get("Image")
         manifest_sha256 = identity.get("manifest_sha256")
         candidate_tree = identity.get("candidate_tree")
         runtime_tree = identity.get("runtime_tree")
