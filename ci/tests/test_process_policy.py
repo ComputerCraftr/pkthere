@@ -108,11 +108,13 @@ def _public_local_plan_runner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     plan: dict[str, object],
-    executor: str,
+    executor: str | None,
+    runner: TestRunner | None = None,
 ) -> TestRunner:
     plan_path = tmp_path / "candidate-plan.json"
     plan_path.write_text("candidate-plan", encoding="utf-8")
-    runner = TestRunner(tmp_path / "local-plan.log", platform=NativePlatform.MACOS)
+    if runner is None:
+        runner = TestRunner(tmp_path / "local-plan.log", platform=NativePlatform.MACOS)
     monkeypatch.setattr(
         "ci.pkthere_ci.runner.candidate_execution_is_claimed", Mock(return_value=True)
     )
@@ -122,22 +124,47 @@ def _public_local_plan_runner(
     monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", Mock(return_value=plan))
     monkeypatch.setattr("ci.pkthere_ci.runner.require_isolated_candidate_root", Mock())
     monkeypatch.setattr(runner, "_local_execution_owner_report", Mock(return_value=[]))
-    monkeypatch.setattr(
-        runner,
-        "_local_commit_owner_projection",
-        Mock(
-            return_value=(
-                frozenset({("renamed-owner", "macos", executor)}),
-                frozenset(),
-            )
-        ),
-    )
+    if executor is not None:
+        monkeypatch.setattr(
+            runner,
+            "_local_commit_owner_projection",
+            Mock(
+                return_value=(
+                    frozenset({("renamed-owner", "macos", executor)}),
+                    frozenset(),
+                )
+            ),
+        )
     monkeypatch.setattr(
         runner,
         "_guarded_commands",
         Mock(side_effect=RuntimeError("selected operation reached")),
     )
     return runner
+
+
+def _project_via_public_entrypoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner: TestRunner,
+    owners: Mapping[str, object],
+) -> tuple[frozenset[tuple[str, str, str]], frozenset[str]]:
+    plan = {**local_commit_plan(), **owners}
+    _public_local_plan_runner(tmp_path, monkeypatch, plan, None, runner)
+    try:
+        runner.local_commit_ready()
+    except RuntimeError as error:
+        if str(error) != "selected operation reached":
+            raise
+    else:
+        raise AssertionError("fixture did not reach its first selected operation")
+    report = json.loads((tmp_path / "local-commit-ready.json").read_text())
+    missing = cast(list[list[str]], report["receipt_missing"])
+    assert all(len(row) == 3 for row in missing)
+    return (
+        frozenset((row[0], row[1], row[2]) for row in missing),
+        frozenset(cast(list[str], report["future_ci_platforms"])),
+    )
 
 
 @pytest.mark.parametrize("defect", ["none", "rename", "extra", "missing", "swap"])
@@ -778,8 +805,8 @@ def test_local_commit_owner_projection_rejects_zero_duplicate_and_unmapped_owner
     )
     monkeypatch.setattr(runner, "_workflow_owner_for_execution", workflow_owner)
     with pytest.raises(RuntimeError, match="zero evidence owners"):
-        runner._local_commit_owner_projection(
-            {"evidence": [], "allocation_evidence": []}
+        _project_via_public_entrypoint(
+            tmp_path, monkeypatch, runner, {"evidence": [], "allocation_evidence": []}
         )
     duplicate = {
         "evidence_id": "same-owner",
@@ -789,14 +816,20 @@ def test_local_commit_owner_projection_rejects_zero_duplicate_and_unmapped_owner
         "required_platforms": ["macos"],
     }
     with pytest.raises(RuntimeError, match="duplicate execution owners"):
-        runner._local_commit_owner_projection(
+        _project_via_public_entrypoint(
+            tmp_path,
+            monkeypatch,
+            runner,
             {
                 "evidence": [duplicate, duplicate],
                 "allocation_evidence": [local_allocation_owner()],
-            }
+            },
         )
     with pytest.raises(RuntimeError, match="unmapped phase"):
-        runner._local_commit_owner_projection(
+        _project_via_public_entrypoint(
+            tmp_path,
+            monkeypatch,
+            runner,
             {
                 "evidence": [
                     {
@@ -806,19 +839,23 @@ def test_local_commit_owner_projection_rejects_zero_duplicate_and_unmapped_owner
                     }
                 ],
                 "allocation_evidence": [local_allocation_owner()],
-            }
+            },
         )
     with pytest.raises(RuntimeError, match="no post-commit runner for android"):
-        runner._local_commit_owner_projection(
+        _project_via_public_entrypoint(
+            tmp_path,
+            monkeypatch,
+            runner,
             {
                 "evidence": [{**duplicate, "required_platforms": ["android"]}],
                 "allocation_evidence": [local_allocation_owner()],
-            }
+            },
         )
 
 
 def test_local_owner_projection_requires_one_generated_workflow_owner_per_platform(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
     evidence = {
@@ -835,15 +872,21 @@ def test_local_owner_projection_requires_one_generated_workflow_owner_per_platfo
         "required_platforms": ["macos"],
     }
     with pytest.raises(RuntimeError, match="exactly one workflow owner"):
-        runner._local_commit_owner_projection(
+        _project_via_public_entrypoint(
+            tmp_path,
+            monkeypatch,
+            runner,
             {
                 "evidence": [evidence],
                 "allocation_evidence": [local_allocation_owner()],
                 "execution_domain_owners": [],
-            }
+            },
         )
     with pytest.raises(RuntimeError, match="exactly one workflow owner"):
-        runner._local_commit_owner_projection(
+        _project_via_public_entrypoint(
+            tmp_path,
+            monkeypatch,
+            runner,
             {
                 "evidence": [evidence],
                 "allocation_evidence": [local_allocation_owner()],
@@ -851,9 +894,12 @@ def test_local_owner_projection_requires_one_generated_workflow_owner_per_platfo
                     owner,
                     {**owner, "workflow_owner": "conflicting-workflow"},
                 ],
-            }
+            },
         )
-    projected, future = runner._local_commit_owner_projection(
+    projected, future = _project_via_public_entrypoint(
+        tmp_path,
+        monkeypatch,
+        runner,
         {
             "evidence": [evidence],
             "allocation_evidence": [local_allocation_owner()],
@@ -866,7 +912,7 @@ def test_local_owner_projection_requires_one_generated_workflow_owner_per_platfo
                     "required_platforms": ["windows"],
                 },
             ],
-        }
+        },
     )
     assert projected == {("renamed-owner", "macos", "authority")}
     assert future == {"windows"}
@@ -874,6 +920,7 @@ def test_local_owner_projection_requires_one_generated_workflow_owner_per_platfo
 
 def test_local_owner_projection_uses_standalone_allocation_domain_owner(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
     evidence = {
@@ -902,13 +949,16 @@ def test_local_owner_projection_uses_standalone_allocation_domain_owner(
             },
         ],
     }
-    projected, future = runner._local_commit_owner_projection(plan)
+    projected, future = _project_via_public_entrypoint(
+        tmp_path, monkeypatch, runner, plan
+    )
     assert projected == {("allocation-owner", "macos", "allocation")}
     assert future == {"windows"}
 
 
 def test_local_owner_projection_accepts_generated_quality_phase(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
     quality = {
@@ -937,13 +987,16 @@ def test_local_owner_projection_accepts_generated_quality_phase(
             },
         ],
     }
-    projected, future = runner._local_commit_owner_projection(plan)
+    projected, future = _project_via_public_entrypoint(
+        tmp_path, monkeypatch, runner, plan
+    )
     assert projected == {("renamed-structural-owner", "macos", "quality")}
     assert future == {"windows"}
 
 
 def test_local_owner_projection_does_not_infer_native_linux_from_alpine(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = TestRunner(tmp_path / "projection.log", platform=NativePlatform.MACOS)
     native_linux = local_allocation_owner("linux")
@@ -968,12 +1021,15 @@ def test_local_owner_projection_does_not_infer_native_linux_from_alpine(
             "required_platforms": ["linux"],
         },
     ]
-    projected, future = runner._local_commit_owner_projection(
+    projected, future = _project_via_public_entrypoint(
+        tmp_path,
+        monkeypatch,
+        runner,
         {
             "evidence": [alpine],
             "allocation_evidence": [native_linux],
             "execution_domain_owners": workflow,
-        }
+        },
     )
     assert projected == {("alpine-owner", "linux", "alpine-runtime")}
     assert future == {"linux"}
