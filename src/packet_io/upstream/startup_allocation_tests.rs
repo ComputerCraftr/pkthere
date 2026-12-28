@@ -200,65 +200,65 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
             .for_packet(None);
         // This is a Drop-only ownership check, not a packet-admission proof.
         // It retains the actual receiver buffer and tracked stats frontier.
-        let (allocations, frees) =
-            if matches!(scenario, PacketFinalityScenario::AbandonPreparedTransaction) {
-                let prepared = super::PreparedUpstreamPacketTransactionV1 {
-                    owned: ManuallyDrop::new(Some(super::PreparedUpstreamPacketStateV1 {
-                        context: resources.context,
-                        handles: &installed.bundle,
-                        source_id: installed.primary.route.icmp_source_id(),
-                        send_capability: &mut installed.primary,
-                        reply_sequence_capability: &mut installed.upstream_sequence,
-                        relay_reply_sequence_capability: &mut installed.client_sequence,
-                        permit: StableForwardPermitV1::for_listener_packet(
-                            flow_read,
-                            &flow_snapshot,
-                            &installed.bundle,
-                        ),
-                        packet: packet.into_send_transaction(),
-                        reply_id: None,
-                        trace: PacketTraceId {
-                            worker_id: 0,
-                            c2u: false,
-                            packet_id: 0,
-                        },
-                        received_at,
-                        reply_sequence: None,
-                    })),
-                };
-                let (((), allocations), frees) =
-                    crate::allocation_test_support::count_deallocations(|| {
-                        count_allocations(|| drop(prepared))
-                    });
-                (allocations, frees)
-            } else {
-                let transaction = super::UpstreamPacketTransactionV1 {
-                    owned: ManuallyDrop::new(Some(super::UpstreamPacketStateV1 {
-                        context: resources.context,
-                        handles: &installed.bundle,
-                        send_capability: &mut installed.primary,
-                        sequences: SequenceContext::new(
-                            &mut installed.client_sequence,
-                            &mut installed.upstream_sequence,
-                        ),
+        if matches!(scenario, PacketFinalityScenario::AbandonPreparedTransaction) {
+            let prepared = super::PreparedUpstreamPacketTransactionV1 {
+                owned: ManuallyDrop::new(Some(super::PreparedUpstreamPacketStateV1 {
+                    context: resources.context,
+                    handles: &installed.bundle,
+                    source_id: installed.primary.route.icmp_source_id(),
+                    send_capability: &mut installed.primary,
+                    reply_sequence_capability: &mut installed.upstream_sequence,
+                    relay_reply_sequence_capability: &mut installed.client_sequence,
+                    permit: StableForwardPermitV1::for_listener_packet(
                         flow_read,
-                        flow_snapshot,
-                        packet: packet.into_send_transaction(),
-                        trace: PacketTraceId {
-                            worker_id: 0,
-                            c2u: false,
-                            packet_id: 0,
-                        },
-                        received_at,
-                    })),
-                };
-                let (((), allocations), frees) =
-                    crate::allocation_test_support::count_deallocations(|| {
-                        count_allocations(|| drop(transaction))
-                    });
-                (allocations, frees)
+                        &flow_snapshot,
+                        &installed.bundle,
+                    ),
+                    packet: packet.into_send_transaction(),
+                    reply_id: None,
+                    trace: PacketTraceId {
+                        worker_id: 0,
+                        c2u: false,
+                        packet_id: 0,
+                    },
+                    received_at,
+                    reply_sequence: None,
+                })),
             };
-        assert_eq!((allocations, frees), (0, 0));
+            let (((), allocations), frees) =
+                crate::allocation_test_support::count_deallocations(|| {
+                    count_allocations(|| drop(prepared))
+                });
+            assert_eq!(allocations, 0);
+            assert_eq!(frees, 0);
+        } else {
+            let transaction = super::UpstreamPacketTransactionV1 {
+                owned: ManuallyDrop::new(Some(super::UpstreamPacketStateV1 {
+                    context: resources.context,
+                    handles: &installed.bundle,
+                    send_capability: &mut installed.primary,
+                    sequences: SequenceContext::new(
+                        &mut installed.client_sequence,
+                        &mut installed.upstream_sequence,
+                    ),
+                    flow_read,
+                    flow_snapshot,
+                    packet: packet.into_send_transaction(),
+                    trace: PacketTraceId {
+                        worker_id: 0,
+                        c2u: false,
+                        packet_id: 0,
+                    },
+                    received_at,
+                })),
+            };
+            let (((), allocations), frees) =
+                crate::allocation_test_support::count_deallocations(|| {
+                    count_allocations(|| drop(transaction))
+                });
+            assert_eq!(allocations, 0);
+            assert_eq!(frees, 0);
+        }
         installed.receiver.assert_one_buffer_retained_for_test();
         std::mem::forget(permit);
         std::mem::forget(owner);

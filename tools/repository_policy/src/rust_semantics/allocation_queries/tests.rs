@@ -913,3 +913,20 @@ fn fixed_exit_counter_requires_exact_drop_and_checked_count() {
     ));
     assert!(!AllocationBindings::new(&input).provider_errors().is_empty());
 }
+
+#[test]
+fn resolved_enum_alternatives_credit_only_the_executed_measurement() {
+    for (selected, expected) in [("Measure", true), ("Skip", false)] {
+        let body = format!(
+            r#"
+            fn probe(mode: Scenario) {{
+                if matches!(mode, Scenario::Skip | Scenario::Measure) {{
+                    if matches!(mode, Scenario::Skip) {{ return; }}
+                    measured(|| Active.execute());
+                }}
+            }}
+            #[test] fn proof() {{ probe(Scenario::{selected}); }}"#
+        );
+        assert_eq!(binds(&body, "invoke"), expected);
+    }
+}

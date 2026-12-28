@@ -24,64 +24,71 @@ fn udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities()
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-upstream-free-run-upstream-to-client-thread-inner|invoke"]
 fn udp_directions_overlap_through_complete_production_receive_to_send_pipeline() {
     let _suite = TestPipelineSuiteGuard::acquire().expect("serialize singleton pipeline hook");
-    for (stage_index, stage) in PipelineStage::ALL.into_iter().enumerate() {
+    // Select the two measured entrypoint shapes before iterating remaining
+    // stages. Both directions must execute for each shape.
+    let [first, second, rest @ ..] = PipelineStage::ALL;
+    for direction in [true, false] {
+        let stage = first;
+        prove_udp_complete_pipeline_overlap(
+            direction,
+            stage,
+            |context, startup, readiness| {
+                let (drained, allocations) = count_allocations(|| run(context, startup, readiness));
+                assert_eq!(allocations, 0, "client serving root allocated");
+                drained
+            },
+            |mut context, startup, readiness, stale, deferred, tx_pool| {
+                let (drained, allocations) = count_allocations(|| {
+                    run_upstream_to_client_thread_inner(
+                        &mut context,
+                        startup,
+                        readiness,
+                        stale,
+                        deferred,
+                        tx_pool,
+                    )
+                });
+                assert_eq!(allocations, 0, "upstream inner serving root allocated");
+                match drained {
+                    Ok(_stop) => begin_worker_packet_finality()
+                        .bind_completed()
+                        .terminalize(),
+                    Err(failure) => begin_worker_packet_finality()
+                        .bind_failure(failure)
+                        .terminalize(),
+                }
+            },
+        );
+    }
+    for direction in [true, false] {
+        let stage = second;
+        prove_udp_thread_roots(direction, stage);
+    }
+    for stage in rest {
         for direction in [true, false] {
-            if stage_index == 0 {
-                prove_udp_complete_pipeline_overlap(
-                    direction,
-                    stage,
-                    |context, startup, readiness| {
-                        let (drained, allocations) =
-                            count_allocations(|| run(context, startup, readiness));
-                        assert_eq!(allocations, 0, "client serving root allocated");
-                        drained
-                    },
-                    |mut context, startup, readiness, stale, deferred, tx_pool| {
-                        let (drained, allocations) = count_allocations(|| {
-                            run_upstream_to_client_thread_inner(
-                                &mut context,
-                                startup,
-                                readiness,
-                                stale,
-                                deferred,
-                                tx_pool,
-                            )
-                        });
-                        assert_eq!(allocations, 0, "upstream inner serving root allocated");
-                        match drained {
-                            Ok(_stop) => begin_worker_packet_finality()
-                                .bind_completed()
-                                .terminalize(),
-                            Err(failure) => begin_worker_packet_finality()
-                                .bind_failure(failure)
-                                .terminalize(),
-                        }
-                    },
-                );
-            } else {
-                prove_udp_complete_pipeline_overlap(
-                    direction,
-                    stage,
-                    |context, startup, readiness| {
-                        let (drained, allocations) = count_allocations(|| {
-                            run_client_to_upstream_thread(context, startup, readiness)
-                        });
-                        assert_eq!(allocations, 0, "client thread root allocated");
-                        drained
-                    },
-                    |context, startup, readiness, stale, deferred, tx_pool| {
-                        let (drained, allocations) = count_allocations(|| {
-                            run_upstream_to_client_thread(
-                                context, startup, readiness, stale, deferred, tx_pool,
-                            )
-                        });
-                        assert_eq!(allocations, 0, "upstream thread root allocated");
-                        drained
-                    },
-                );
-            }
+            prove_udp_thread_roots(direction, stage);
         }
     }
+}
+
+fn prove_udp_thread_roots(direction: bool, stage: PipelineStage) {
+    prove_udp_complete_pipeline_overlap(
+        direction,
+        stage,
+        |context, startup, readiness| {
+            let (drained, allocations) =
+                count_allocations(|| run_client_to_upstream_thread(context, startup, readiness));
+            assert_eq!(allocations, 0, "client thread root allocated");
+            drained
+        },
+        |context, startup, readiness, stale, deferred, tx_pool| {
+            let (drained, allocations) = count_allocations(|| {
+                run_upstream_to_client_thread(context, startup, readiness, stale, deferred, tx_pool)
+            });
+            assert_eq!(allocations, 0, "upstream thread root allocated");
+            drained
+        },
+    );
 }
 
 #[test]

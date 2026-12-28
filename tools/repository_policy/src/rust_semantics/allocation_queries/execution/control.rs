@@ -67,16 +67,39 @@ impl Execution<'_, '_> {
                 if !input.is_empty() {
                     return Err(input.error("unresolved matches guard"));
                 }
-                Ok(value)
+                Ok((value, pattern))
             };
-            if let Ok(value) = parse.parse2(expression.tokens.clone()) {
-                if !matches!(
-                    self.expression(function, &value, environment, measured),
-                    Value::Unknown
-                ) {
-                    // Pattern selection is deliberately not inferred. In
-                    // particular, a known nonmatch cannot reach a later proof.
-                    environment.stopped = true;
+            if let Ok((value, pattern)) = parse.parse2(expression.tokens.clone()) {
+                match self.expression(function, &value, environment, measured) {
+                    Value::EnumVariant { owner, variant } => {
+                        let mut selected = false;
+                        let patterns: Vec<_> = match &pattern {
+                            syn::Pat::Or(or) => or.cases.iter().collect(),
+                            pattern => vec![pattern],
+                        };
+                        for case in patterns {
+                            let syn::Pat::Path(path) = case else {
+                                environment.stopped = true;
+                                return Value::Unknown;
+                            };
+                            let Some(Value::EnumVariant {
+                                owner: candidate,
+                                variant: name,
+                            }) = self.enum_variant_value(function, &path.path)
+                            else {
+                                environment.stopped = true;
+                                return Value::Unknown;
+                            };
+                            if owner != candidate {
+                                environment.stopped = true;
+                                return Value::Unknown;
+                            }
+                            selected |= name == variant;
+                        }
+                        return Value::Boolean(selected);
+                    }
+                    Value::Unknown => {}
+                    _ => environment.stopped = true,
                 }
             } else {
                 environment.stopped = true;
