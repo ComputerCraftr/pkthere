@@ -773,8 +773,10 @@ fn ipv4_header_included_packet_sets_protocol_addresses_and_checksum() {
     assert_eq!(&packet[12..16], &src.octets());
     assert_eq!(&packet[16..20], &dst.octets());
     let mut sum = packet[..20]
-        .chunks_exact(2)
-        .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]) as u32)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u32::from(u16::from_be_bytes(*chunk)))
         .sum::<u32>();
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

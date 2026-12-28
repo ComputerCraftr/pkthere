@@ -429,7 +429,9 @@ fn lfs_filter_paths(root: &Path, entries: &[TrackedEntry]) -> Vec<PathBuf> {
     let output = bounded_command_output(command, "git LFS source attributes");
     let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
     fields
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter_map(|record| {
             (record[1] == b"filter" && record[2] == b"lfs")
                 .then(|| std::str::from_utf8(record[0]).ok().map(PathBuf::from))

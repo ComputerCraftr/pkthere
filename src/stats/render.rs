@@ -186,7 +186,7 @@ fn build_worker_flows(
     for (worker_pair, ((manager, flow_state), sequences)) in sock_mgrs
         .iter()
         .zip(flow_states)
-        .zip(sequence_states.chunks_exact(2))
+        .zip(sequence_states.as_chunks::<2>().0.iter())
         .enumerate()
     {
         let Some(sequence_state) = sequences.get(1) else {

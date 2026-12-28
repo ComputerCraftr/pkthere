@@ -166,20 +166,14 @@ pub(super) fn next_association_epoch(
 }
 
 pub(super) fn peer_absent_error(error: &io::Error) -> bool {
-    if matches!(
+    let absent = matches!(
         error.kind(),
         io::ErrorKind::NotConnected | io::ErrorKind::InvalidInput | io::ErrorKind::AddrNotAvailable
-    ) {
-        return true;
-    }
-
+    );
     #[cfg(windows)]
-    {
+    let absent = {
         use windows_sys::Win32::Networking::WinSock::{WSAEINVAL, WSAENOTCONN};
-
-        return matches!(error.raw_os_error(), Some(WSAEINVAL) | Some(WSAENOTCONN));
-    }
-
-    #[cfg(not(windows))]
-    false
+        absent || matches!(error.raw_os_error(), Some(WSAEINVAL) | Some(WSAENOTCONN))
+    };
+    absent
 }

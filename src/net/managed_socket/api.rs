@@ -396,8 +396,8 @@ impl ManagedSocket {
         };
         let result = match self.inner.authority_identity.set(identity) {
             Ok(()) => Ok(()),
-            Err(rejected) => self.inner.authority_identity.get().map_or_else(
-                || {
+            Err(rejected) => self.inner.authority_identity.get().map_or(
+                {
                     Err(ManagedSocketError::DescriptorOwnershipLost {
                         stage: "socket authority identity publication",
                     })
