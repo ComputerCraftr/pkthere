@@ -60,7 +60,7 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
             matches!(outcome, ThreadOutcome::Panicked(message) if message.as_str() == "exact worker panic")
         ),
         AuditSealFailureProbe::WorkerSuccess => assert!(
-            matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str().contains("worker audit publication failed"))
+            matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str() == "ClientWorker worker audit publication failed: worker audit thread was not registered")
         ),
     }
     assert_eq!(shutdown.primary_fatal_outcome(), Some(outcome));
@@ -73,7 +73,7 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
             .expect("audit failure recorded as secondary");
         assert_eq!(secondary.slot, 1);
         assert!(
-            matches!(secondary.outcome, ThreadOutcome::Failed(failure) if failure.message.as_str().contains("worker audit publication failed"))
+            matches!(secondary.outcome, ThreadOutcome::Failed(failure) if failure.message.as_str() == "ClientWorker worker audit publication failed: worker audit thread was not registered")
         );
         assert_eq!(shutdown.secondary_failure_count(), 0);
     }
