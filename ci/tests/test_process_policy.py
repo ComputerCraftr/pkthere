@@ -1185,20 +1185,34 @@ def test_failed_candidate_recapture_releases_cache_without_committing_state(
     lease.__exit__.assert_called_once_with(None, None, None)
 
 
+@pytest.mark.parametrize("failure", [None, RuntimeError, KeyboardInterrupt])
 def test_cargo_driven_candidate_tests_use_private_behavior_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure: type[BaseException] | None,
 ) -> None:
     runner = TestRunner(tmp_path / "candidate-tests.log", platform=NativePlatform.MACOS)
-    runner.platform_environment["CARGO_TARGET_DIR"] = str(
-        tmp_path / "checkout/.artifacts/build-cache/native"
-    )
-    runner._candidate_sealed_root = tmp_path / "isolated/sealed/platform-native"
+    shared = tmp_path / "checkout/.artifacts/build-cache/native"
+    runner.platform_environment["CARGO_TARGET_DIR"] = str(shared)
+    sealed = tmp_path / "isolated/sealed"
+    sealed.mkdir(parents=True)
+    receipt_input = sealed / "test"
+    receipt_input.write_bytes(b"sealed")
+    monkeypatch.setattr(runner, "_candidate_sealed_root", sealed)
     monkeypatch.setenv("PKTHERE_CANDIDATE_PLAN", str(tmp_path / "candidate-plan.json"))
-    runner._use_private_candidate_behavior_target()
-    assert runner.platform_environment["CARGO_TARGET_DIR"] == str(
-        tmp_path / "isolated/sealed/behavior-target"
-    )
+    with (
+        pytest.raises(failure) if failure else nullcontext(),
+        runner.documentation_environment({"TEST_APP_BIN": "app"}) as env,
+    ):
+        assert env is not None and env["TEST_APP_BIN"] == "app"
+        private = Path(env["CARGO_TARGET_DIR"])
+        assert private.parent == sealed.parent and private != sealed
+        (private / "build").write_bytes(b"reproducible")
+        if failure:
+            raise failure()
+    assert not private.exists()
+    assert receipt_input.read_bytes() == b"sealed"
+    assert runner.platform_environment["CARGO_TARGET_DIR"] == str(shared)
 
 
 @pytest.mark.parametrize(

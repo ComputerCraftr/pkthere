@@ -1077,12 +1077,12 @@ class TestRunner(RealityRunnerMixin):
                 "--nocapture",
             )
             self._record_candidate_cargo_invocation(doc_command)
-            self._use_private_candidate_behavior_target()
-            self._run(
-                "Workspace documentation tests",
-                doc_command,
-                environment_overrides=environment_overrides,
-            )
+            with self.documentation_environment(environment_overrides) as environment:
+                self._run(
+                    "Workspace documentation tests",
+                    doc_command,
+                    environment_overrides=environment,
+                )
         except subprocess.CalledProcessError as error:
             failures.append(error)
         if failures:
