@@ -547,7 +547,7 @@ fn upstream_terminal_core_preserves_failure_and_normal_stop_as_distinct_outcomes
         .expect("published shutdown must mint exact stop evidence");
     let actual_stop = super::terminalize_upstream_run_v1(
         crate::net::packet_transaction::finality::begin_worker_packet_finality(),
-        Ok(stop),
+        super::UpstreamRunTerminalV1::Stopped(stop),
     );
     assert!(observe_worker_terminal_result(actual_stop).is_ok());
 }
