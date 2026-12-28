@@ -401,6 +401,7 @@ jobs:
             docker-artifacts/portable-artifact-evidence.json
             .artifacts/alpine/*-image-candidate-binding.json
             .artifacts/alpine/reality/runtime/single-owner-icmp-timing.*.log
+            .artifacts/alpine/reality/runtime/release-pressure-*.json
             .artifacts/alpine/reality/runtime/lossy-ordinal-zero-smoke.json
             .artifacts/alpine/*/runtime/candidate-runtime-identity-*.json
           if-no-files-found: error

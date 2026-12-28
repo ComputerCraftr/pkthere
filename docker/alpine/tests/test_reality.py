@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from typing import Self
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -249,6 +249,10 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
         return identity(destination, privileged=True)
 
     class FakeLossyPeer:
+        @staticmethod
+        def execution_identity() -> Mock:
+            return Mock()
+
         @classmethod
         def ready_reserve(cls) -> Self:
             return cls()
@@ -267,6 +271,8 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
     with (
         tempfile.TemporaryDirectory() as temporary,
         patch.object(lossy_icmp_peer, "LOG_DIR", Path(temporary)),
+        patch.object(reality, "LOG_DIR", Path(temporary)),
+        patch.object(reality, "DevelopmentPressureSamplerV1") as sampler_type,
         patch.object(reality, "_artifact_identity", side_effect=record_identity),
         patch.object(reality, "_prepare_privileged_copy", side_effect=prepare_copy),
         patch.object(reality, "_destroy_privileged_copy"),
@@ -299,6 +305,8 @@ def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
         patch.object(reality, "rust_test_listing", side_effect=record_preflight),
         redirect_stdout(output),
     ):
+        sampler_type.return_value.errors = []
+        sampler_type.return_value.report.return_value = {"closure_credit": False}
         reality.reality()
     test_calls = calls
     test_environments = environments
@@ -963,3 +971,35 @@ def test_behavior_failure_remains_primary_when_pressure_finalization_fails(
     assert any(
         "secondary pressure evidence failure" in note for note in raised.value.__notes__
     )
+
+
+def test_release_pressure_survives_primary_failure_without_repeating_probes(
+    renamed_selection: CargoTestSelection, tmp_path: Path
+) -> None:
+    renamed_selection = replace(
+        renamed_selection, capabilities=frozenset({"icmp_peer_ready_reserve"})
+    )
+    with (
+        patch.object(reality, "LOG_DIR", tmp_path),
+        patch.object(reality, "DevelopmentPressureSamplerV1") as sampler_type,
+        patch.object(reality, "_run_runtime_capability_probes") as probe,
+        patch.object(
+            reality,
+            "_run_alpine_concurrency_test",
+            side_effect=RuntimeError("slot miss"),
+        ) as execute,
+        pytest.raises(RuntimeError, match="slot miss"),
+    ):
+        sampler = sampler_type.return_value
+        sampler.errors = []
+        sampler.report.return_value = {"closure_credit": False}
+        reality._run_with_pressure(
+            renamed_selection, "/run/test", {}, release_ordinal=3
+        )
+    execute.assert_called_once_with(renamed_selection, "/run/test", {}, sampler)
+    probe.assert_not_called()
+    sampler.start.assert_called_once_with()
+    sampler.finish.assert_called_once_with()
+    assert json.loads((tmp_path / "release-pressure-3.json").read_text()) == {
+        "closure_credit": False
+    }

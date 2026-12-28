@@ -496,14 +496,19 @@ def _run_ordinary_suites(
             peer_environment,
         )
     authority_environment = {**environment, "TEST_APP_BIN": PKTHERE_AUTHORITY_AUDIT}
-    for selection in alpine_concurrency_tests_for_platform("linux"):
+    for ordinal, selection in enumerate(alpine_concurrency_tests_for_platform("linux")):
         executable = staged_executable_path(selection.staged_executable)
         selection_environment = (
             authority_environment
             if selection.staged_executable == "stress-test"
             else environment
         )
-        _run_alpine_concurrency_test(selection, executable, selection_environment)
+        if "icmp_peer_ready_reserve" in selection.capabilities:
+            _run_with_pressure(
+                selection, executable, selection_environment, release_ordinal=ordinal
+            )
+        else:
+            _run_alpine_concurrency_test(selection, executable, selection_environment)
     run_complete_reality_suite(
         "non-privileged ICMP integration suite",
         ICMP_INTEGRATION_TEST,
@@ -582,15 +587,38 @@ def development_evidence() -> None:
         **os.environ,
         "TEST_APP_BIN": PKTHERE_AUTHORITY_AUDIT,
     }
+    _run_with_pressure(selection, executable, environment, release_ordinal=None)
+
+
+def _run_with_pressure(
+    selection: CargoTestSelection,
+    executable: str,
+    environment: Mapping[str, str],
+    *,
+    release_ordinal: int | None,
+) -> None:
+    # Use the same sampler for both entry points. The release suite has
+    # already run capability discovery, so never repeat it for this owner.
+    development = release_ordinal is None
+    report_path = LOG_DIR / (
+        "development-evidence-pressure.json"
+        if development
+        else f"release-pressure-{release_ordinal}.json"
+    )
     timeout_seconds = alpine_test_timeout_seconds(selection)
     sampler = DevelopmentPressureSamplerV1(timeout_seconds)
     sampler.start()
     invocation_started_ns = time.monotonic_ns()
     result: CommandResult | None = None
     try:
-        result = _run_development_evidence_test(
-            selection, executable, environment, sampler
-        )
+        if development:
+            result = _run_development_evidence_test(
+                selection, executable, environment, sampler
+            )
+        else:
+            result = _run_alpine_concurrency_test(
+                selection, executable, environment, sampler
+            )
     finally:
         failure = sys.exception()
         if result is None and isinstance(
@@ -610,7 +638,7 @@ def development_evidence() -> None:
                 selected_result=result,
                 selected_timed_out=isinstance(failure, CommandTimeoutError),
             )
-            (LOG_DIR / "development-evidence-pressure.json").write_text(
+            report_path.write_text(
                 json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
         except (OSError, RuntimeError, TypeError, ValueError) as error:
