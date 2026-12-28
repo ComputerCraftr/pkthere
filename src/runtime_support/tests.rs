@@ -47,10 +47,9 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
             },
         )
         .expect("spawn audited worker");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while shutdown.outcome(1).is_none() && Instant::now() < deadline {
-        shutdown.wait_for_change(deadline);
-    }
+    // The slot becomes visible before global fatal publication. Join the
+    // supervised worker before asserting both sides of that transition.
+    assert!(supervisor.finish(Instant::now() + Duration::from_secs(2)));
     let outcome = shutdown.outcome(1).expect("worker outcome");
     match probe {
         AuditSealFailureProbe::WorkerFailure => assert!(
@@ -77,7 +76,6 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
         );
         assert_eq!(shutdown.secondary_failure_count(), 0);
     }
-    assert!(supervisor.finish(Instant::now() + Duration::from_secs(2)));
 }
 
 #[test]
