@@ -282,13 +282,18 @@ impl<const CAPACITY: usize> BoundManagedReceiveSyscallV1<'_, '_, CAPACITY> {
 #[cfg(all(test, not(loom), not(miri)))]
 mod readiness_wait_tests {
     use super::super::test_support::ProductionIoTestExt;
-    use super::super::{ManagedSocket, PreparedWorkerSocketIoOwnerV1, SocketIoLane};
+    use super::super::{
+        IoKind, ManagedSocket, ManagedSocketError, PreparedWorkerSocketIoOwnerV1,
+        ReadinessPollPinV1, SocketIoLane, platform,
+    };
     use crate::allocation_test_support::count_allocations;
     use crate::authority::{audit_failed_for_test, first_audit_violation_code_for_test};
     use pkthere_socket_policy::v1::{PeerVerification, SocketRole};
     use socket2::Socket;
     use std::io;
     use std::net::{Ipv4Addr, UdpSocket};
+    use std::process::Command;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -310,19 +315,24 @@ mod readiness_wait_tests {
     #[test]
     #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-readinesspollpin-drop|drop"]
     fn abandoned_readiness_pin_emits_only_fixed_allocation_free_evidence() {
+        const CHILD: &str = "PKTHERE_READINESS_PIN_ABANDON_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--exact", "net::managed_socket::receive_observation::readiness_wait_tests::abandoned_readiness_pin_emits_only_fixed_allocation_free_evidence"])
+                .env(CHILD, "1")
+                .status().expect("run isolated abandonment test");
+            assert!(status.success(), "isolated abandonment test failed");
+            return;
+        }
         let socket = managed(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind listener"));
         let mut owner = PreparedWorkerSocketIoOwnerV1::prepare(&socket, 0)
             .expect("prepare worker owner")
             .activate();
         let borrow = owner.borrow_for(&socket).expect("bind worker lane");
         let lease = socket
-            .acquire_io_lease(
-                super::super::IoKind::Receive,
-                SocketIoLane::Worker(0),
-                Some(borrow),
-            )
+            .acquire_io_lease(IoKind::Receive, SocketIoLane::Worker(0), Some(borrow))
             .expect("acquire readiness lane");
-        let pin: super::super::ReadinessPollPinV1<'_> = lease.into_readiness_pin();
+        let pin: ReadinessPollPinV1<'_> = lease.into_readiness_pin();
         let ((), allocations) = count_allocations(|| drop(pin));
         assert_eq!(allocations, 0);
         // The test intentionally abandons the armed lane, so it cannot be
@@ -340,34 +350,39 @@ mod readiness_wait_tests {
         let wake = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("wake receiver");
         let wake_address = wake.local_addr().expect("wake address");
         let notifier = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("wake sender");
+        let (pinned_tx, pinned_rx) = mpsc::channel();
+        let (poll_tx, poll_rx) = mpsc::channel();
         let waiter = thread::spawn(move || {
             let mut owner = PreparedWorkerSocketIoOwnerV1::prepare(&waiter_socket, 0)
                 .expect("prepare worker owner")
                 .activate();
-            let observation = waiter_socket
-                .wait_until_readable_or_wake_deadline(
-                    &mut owner,
-                    &wake,
-                    Instant::now() + Duration::from_secs(5),
-                )
+            let borrow = owner.borrow_for(&waiter_socket).expect("bind worker lane");
+            let lease = waiter_socket
+                .acquire_io_lease(IoKind::Receive, SocketIoLane::Worker(0), Some(borrow))
+                .expect("acquire exact descriptor");
+            let registration = platform::PreparedReadinessPollV1::capture(lease.descriptor());
+            let pin = lease.into_readiness_pin();
+            pinned_tx.send(()).expect("publish exact readiness pin");
+            poll_rx.recv().expect("start kernel poll");
+            let result = registration
+                .wait_until(&wake, Instant::now() + Duration::from_secs(5))
                 .expect("wait for wake");
-            assert_eq!(observation.flags(), (false, true));
-            observation.release();
+            pin.release();
+            assert_eq!(result, (false, true));
             owner
                 .into_retired_control_plane()
                 .expect("return worker owner");
             waiter_socket.terminal_release();
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !socket.io_lane_active_for_test(SocketIoLane::Worker(0)) {
-            assert!(Instant::now() < deadline, "readiness pin did not activate");
-            thread::yield_now();
-        }
+        pinned_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("exact readiness pin did not activate");
         assert!(matches!(
             socket.reserve_replacement(),
-            Err(super::super::ManagedSocketError::TopologyBusy { .. })
+            Err(ManagedSocketError::TopologyBusy { .. })
         ));
         notifier.send_to(b"wake", wake_address).expect("wake poll");
+        poll_tx.send(()).expect("release poller");
         waiter.join().expect("join waiter");
         socket.retire().expect("retire after poll drains");
         let replacement =
@@ -458,7 +473,6 @@ mod readiness_wait_tests {
     #[test]
     fn reused_numeric_descriptor_is_only_advisory_and_preserves_foreign_packet() {
         use std::os::fd::AsRawFd;
-        use std::process::Command;
         const CHILD: &str = "PKTHERE_READINESS_REUSE_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let mut child = Command::new(std::env::current_exe().unwrap())
