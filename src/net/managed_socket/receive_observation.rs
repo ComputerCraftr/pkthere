@@ -286,13 +286,18 @@ mod readiness_wait_tests {
         IoKind, ManagedSocket, ManagedSocketError, PreparedWorkerSocketIoOwnerV1,
         ReadinessPollPinV1, SocketIoLane, platform,
     };
-    use crate::allocation_test_support::count_allocations;
+    use crate::allocation_test_support::{count_allocations, count_deallocations};
+    use crate::atomic_core::{acquire_epoch_lane, epoch_lane_is_active};
+    use crate::authority::AtomicProtocolId::SocketGateAssociation;
+    use crate::authority::AuthorityAtomic;
     use crate::authority::{audit_failed_for_test, first_audit_violation_code_for_test};
     use pkthere_socket_policy::v1::{PeerVerification, SocketRole};
     use socket2::Socket;
     use std::io;
+    use std::mem::ManuallyDrop;
     use std::net::{Ipv4Addr, UdpSocket};
     use std::process::Command;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -315,30 +320,20 @@ mod readiness_wait_tests {
     #[test]
     #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-readinesspollpin-drop|drop"]
     fn abandoned_readiness_pin_emits_only_fixed_allocation_free_evidence() {
-        const CHILD: &str = "PKTHERE_READINESS_PIN_ABANDON_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let status = Command::new(std::env::current_exe().expect("test executable"))
-                .args(["--exact", "net::managed_socket::receive_observation::readiness_wait_tests::abandoned_readiness_pin_emits_only_fixed_allocation_free_evidence"])
-                .env(CHILD, "1")
-                .status().expect("run isolated abandonment test");
-            assert!(status.success(), "isolated abandonment test failed");
-            return;
-        }
-        let socket = managed(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind listener"));
-        let mut owner = PreparedWorkerSocketIoOwnerV1::prepare(&socket, 0)
-            .expect("prepare worker owner")
-            .activate();
-        let borrow = owner.borrow_for(&socket).expect("bind worker lane");
-        let lease = socket
-            .acquire_io_lease(IoKind::Receive, SocketIoLane::Worker(0), Some(borrow))
-            .expect("acquire readiness lane");
-        let pin: ReadinessPollPinV1<'_> = lease.into_readiness_pin();
-        let ((), allocations) = count_allocations(|| drop(pin));
+        // The pin owns only an epoch permit. Exercise that actual permit
+        // on local gate/lane words, without leaking a descriptor or spawning
+        // a child whose stale selector could silently execute zero tests.
+        let gate = AuthorityAtomic::new_u64(0, SocketGateAssociation);
+        let lane = AuthorityAtomic::new_u64(0, SocketGateAssociation);
+        let permit = acquire_epoch_lane(&gate, &lane).expect("claim readiness lane");
+        let pin: ReadinessPollPinV1<'_> = ReadinessPollPinV1 {
+            permit: Some(ManuallyDrop::new(permit)),
+        };
+        let (((), deallocations), allocations) =
+            count_allocations(|| count_deallocations(|| drop(pin)));
         assert_eq!(allocations, 0);
-        // The test intentionally abandons the armed lane, so it cannot be
-        // returned as a normal worker resource.
-        std::mem::forget(owner);
-        std::mem::forget(socket);
+        assert_eq!(deallocations, 0);
+        assert!(epoch_lane_is_active(lane.load(Ordering::Acquire)));
     }
 
     #[test]
