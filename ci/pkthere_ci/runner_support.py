@@ -53,6 +53,7 @@ from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
+from verified_tooling.ci_plan.libtest import libtest_inventory
 
 ROOT = Path(__file__).resolve().parents[2]
 CI_PHASE_FAILURES = (
@@ -1056,28 +1057,29 @@ class RunnerSupportMixin:
             )
             for index, path in enumerate(sorted(artifacts))
         )
-        self._candidate_workspace_tests = sealed
-        outputs: list[str] = []
+        names: set[str] = set()
         for executable in sealed:
             listing = self._run(
                 f"Discover sealed candidate tests: {executable.name}",
                 (str(executable), "--list"),
             )
-            outputs.extend((listing.stdout, listing.stderr))
-        combined = "\n".join(outputs)
-        discovered = listed_rust_tests(combined)
+            try:
+                cases = libtest_inventory(listing.stdout)
+            except ValueError as error:
+                raise RuntimeError(
+                    f"invalid test listing for {executable.name}: {error}"
+                ) from error
+            duplicates = names.intersection(cases)
+            if duplicates:
+                raise RuntimeError(
+                    f"sealed candidate discovery contains duplicate identities: {sorted(duplicates)}"
+                )
+            names.update(cases)
+        discovered = frozenset(names)
         require_nonempty_rust_tests(discovered, "sealed candidate workspace discovery")
-        duplicates = sorted(
-            name
-            for name, count in listed_rust_test_counts(combined).items()
-            if count != 1
-        )
-        if duplicates:
-            raise RuntimeError(
-                f"sealed candidate discovery contains duplicate identities: {duplicates}"
-            )
         for selection in (*privileged_icmp_tests(), raw_socket_reality_test()):
             require_listed_rust_test(discovered, selection.test_name)
+        self._candidate_workspace_tests = sealed
         return discovered
 
     def _run(

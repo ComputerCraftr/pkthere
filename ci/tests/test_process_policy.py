@@ -1201,7 +1201,18 @@ def test_cargo_driven_candidate_tests_use_private_behavior_target(
     )
 
 
+@pytest.mark.parametrize(
+    ("summary", "stderr"),
+    [
+        ("1 test, 0 benchmarks", ""),
+        ("", "1 test, 0 benchmarks"),
+        ("2 tests, 0 benchmarks", ""),
+        ("renamed::required_fixture: test\n2 tests, 0 benchmarks", ""),
+    ],
+)
 def test_candidate_workspace_discovery_seals_every_cargo_test_artifact(
+    summary: str,
+    stderr: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1247,8 +1258,8 @@ def test_candidate_workspace_discovery_seals_every_cargo_test_artifact(
                 CommandResult(
                     (str(executable), "--list"),
                     0,
-                    "renamed::required_fixture: test\n",
-                    "",
+                    f"renamed::required_fixture: test\n\n{summary}\n",
+                    stderr,
                     0.01,
                 ),
             ),
@@ -1262,6 +1273,11 @@ def test_candidate_workspace_discovery_seals_every_cargo_test_artifact(
             return_value=expected,
         ),
     ):
+        if summary != "1 test, 0 benchmarks":
+            with pytest.raises(RuntimeError, match="invalid test listing"):
+                runner._discover_sealed_candidate_workspace_tests()
+            assert not runner._candidate_workspace_tests
+            return
         assert runner._discover_sealed_candidate_workspace_tests() == frozenset(
             {"renamed::required_fixture"}
         )
