@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from ci.pkthere_ci.build_environment import sanitize_environment
+from ci.pkthere_ci.candidate_plan import prepare_hosted_metadata
 from ci.pkthere_ci.command_runner import (
     CommandRunner,
     exception_details,
@@ -117,6 +118,16 @@ def main() -> None:
         print("Removed ambient build overrides: " + ", ".join(removed), file=sys.stderr)
     if args.command == "quality":
         check_commit_range()
+    if args.command in {
+        "quality",
+        "allocation-audit",
+        "authority-audit",
+        "authority-audit-deep",
+        "native",
+        "platform-ci",
+        "platform-ci-vm",
+    }:
+        prepare_hosted_metadata(ROOT)
     # Candidate-plan discovery is intentionally lazy: importing the runner
     # executes semantic-plan resolution, while argparse failures must remain a
     # lightweight, bounded launcher operation.

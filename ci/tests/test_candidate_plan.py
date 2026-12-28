@@ -656,6 +656,7 @@ def test_hosted_discovery_fetches_all_locked_targets_once_per_lock(
     monkeypatch.setattr(CommandRunner, "run", run)
     for lock in ("first", "first", "second"):
         (tmp_path / "Cargo.lock").write_text(lock, encoding="utf-8")
+        candidate_plan_module.prepare_hosted_metadata(tmp_path)
         with pytest.raises(RuntimeError, match="candidate-plan generation failed"):
             candidate_plan_path(tmp_path)
         lines = capsys.readouterr().err.splitlines()

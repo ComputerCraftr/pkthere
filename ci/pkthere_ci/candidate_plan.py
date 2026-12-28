@@ -193,10 +193,15 @@ def _prepare_hosted_metadata(repository: Path, lock: bytes) -> None:
     )
 
 
-def _generated_candidate_plan_result(repository: Path) -> tuple[Path | None, str]:
-    """Discover the current mutable tree without retaining cross-query state."""
+def prepare_hosted_metadata(repository: Path) -> None:
+    """Prime the exact lock for both Rust policy tests and CLI plan discovery."""
     if os.environ.get("GITHUB_ACTIONS") == "true" and repository == _repository_root():
         _prepare_hosted_metadata(repository, (repository / "Cargo.lock").read_bytes())
+
+
+def _generated_candidate_plan_result(repository: Path) -> tuple[Path | None, str]:
+    """Discover the current mutable tree without retaining cross-query state."""
+    prepare_hosted_metadata(repository)
     try:
         result = CommandRunner().run(
             (
