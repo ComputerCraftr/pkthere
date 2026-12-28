@@ -33,6 +33,25 @@ fn readiness_core() -> RuntimeReadinessCoreV1<LoomAtomicU8> {
     )
 }
 
+/// Test-only access to the same readiness transitions used by runtime owners.
+pub(crate) struct LoomReadinessOwnerV1(RuntimeReadinessCoreV1<LoomAtomicU8>);
+
+impl LoomReadinessOwnerV1 {
+    pub(crate) fn spawned() -> Self {
+        let core = readiness_core();
+        core.publish_workers_spawned().expect("workers spawned");
+        Self(core)
+    }
+
+    pub(crate) fn fail_worker(&self) {
+        self.0.fail_worker(0);
+    }
+
+    pub(crate) fn worker_failed(&self) -> bool {
+        self.0.worker_state(0) == Some(SLOT_FAILED)
+    }
+}
+
 #[test]
 #[doc = "pkthere-evidence|runtime-readiness-all-workers|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_runtime_serving_requires_every_worker_ready() {

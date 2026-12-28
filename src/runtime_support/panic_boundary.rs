@@ -208,12 +208,19 @@ mod ordering_loom {
         DeferredReadinessResolutionV1, SupervisedTerminalPublicationV1,
         publish_terminal_then_resolve_readiness_v1,
     };
+    use crate::runtime_domains::shutdown_publication::loom_tests::LoomStartupShutdownV1;
+    use crate::runtime_support::readiness::loom_tests::LoomReadinessOwnerV1;
     use loom::sync::Arc;
-    use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MAX_PERMUTATIONS: usize = 10_000;
+    const MAX_BRANCHES: usize = 1_000;
+    const MAX_PREEMPTIONS: usize = 2;
+    const ACTOR_STACK_BYTES: usize = 64 * 1024;
 
     struct PublicationStateV1 {
-        first_cause: AtomicUsize,
-        failed_readiness: AtomicBool,
+        shutdown: LoomStartupShutdownV1,
+        readiness: LoomReadinessOwnerV1,
     }
 
     struct ModeledTerminalV1(Arc<PublicationStateV1>);
@@ -223,58 +230,79 @@ mod ordering_loom {
         type Returned = ModeledReturnedV1;
 
         fn publish(self) -> Self::Returned {
-            let _ = self
-                .0
-                .first_cause
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+            self.0.shutdown.publish_worker_failure();
             ModeledReturnedV1(self.0)
         }
     }
 
     impl DeferredReadinessResolutionV1 for ModeledReturnedV1 {
         fn resolve_readiness(self) -> Self {
-            self.0.failed_readiness.store(true, Ordering::Release);
+            self.0.readiness.fail_worker();
             self
         }
     }
 
+    fn state() -> Arc<PublicationStateV1> {
+        Arc::new(PublicationStateV1 {
+            shutdown: LoomStartupShutdownV1::new(),
+            readiness: LoomReadinessOwnerV1::spawned(),
+        })
+    }
+
     fn run_ordering_model(weakened: bool) {
-        loom::model(move || {
-            let state = Arc::new(PublicationStateV1 {
-                first_cause: AtomicUsize::new(0),
-                failed_readiness: AtomicBool::new(false),
-            });
-            let producer_state = Arc::clone(&state);
-            let producer = loom::thread::spawn(move || {
-                if weakened {
-                    // Exact negative: the former owner released readiness before
-                    // its terminal publication and allowed startup to race it.
-                    ModeledReturnedV1(Arc::clone(&producer_state)).resolve_readiness();
-                    loom::thread::yield_now();
-                    ModeledTerminalV1(producer_state).publish();
-                } else {
-                    publish_terminal_then_resolve_readiness_v1(ModeledTerminalV1(producer_state));
-                }
-            });
-            let observer_state = Arc::clone(&state);
-            let observer = loom::thread::spawn(move || {
-                if observer_state.failed_readiness.load(Ordering::Acquire) {
-                    let _ = observer_state.first_cause.compare_exchange(
-                        0,
-                        2,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    );
-                }
-            });
-            producer.join().expect("join terminal publisher");
-            observer.join().expect("join readiness observer");
+        let explored = std::sync::Arc::new(AtomicUsize::new(0));
+        let model_count = std::sync::Arc::clone(&explored);
+        let mut builder = loom::model::Builder::new();
+        builder.max_branches = MAX_BRANCHES;
+        builder.max_permutations = Some(MAX_PERMUTATIONS);
+        builder.preemption_bound = Some(MAX_PREEMPTIONS);
+        builder.check(move || {
+            model_count.fetch_add(1, Ordering::Relaxed);
+            let state = state();
+            if weakened {
+                // Deterministically force the actual readiness failure before
+                // the competing startup cause and the worker terminal.
+                ModeledReturnedV1(Arc::clone(&state)).resolve_readiness();
+                assert!(state.readiness.worker_failed());
+                state.shutdown.publish_startup_failure();
+                ModeledTerminalV1(Arc::clone(&state)).publish();
+            } else {
+                let producer_state = Arc::clone(&state);
+                let producer = loom::thread::Builder::new()
+                    .stack_size(ACTOR_STACK_BYTES)
+                    .spawn(move || {
+                        publish_terminal_then_resolve_readiness_v1(ModeledTerminalV1(
+                            producer_state,
+                        ));
+                    })
+                    .expect("spawn terminal publisher");
+                let observer_state = Arc::clone(&state);
+                let observer = loom::thread::Builder::new()
+                    .stack_size(ACTOR_STACK_BYTES)
+                    .spawn(move || {
+                        if observer_state.readiness.worker_failed() {
+                            observer_state.shutdown.publish_startup_failure();
+                        }
+                    })
+                    .expect("spawn readiness observer");
+                producer.join().expect("join terminal publisher");
+                observer.join().expect("join readiness observer");
+            }
+            assert_eq!(state.shutdown.worker_outcome(), Some(1));
             assert_eq!(
-                state.first_cause.load(Ordering::Acquire),
-                1,
+                state.shutdown.first_cause(),
+                Some(1),
                 "worker cause must publish before failed readiness"
             );
         });
+        let count = explored.load(Ordering::Relaxed);
+        assert!(
+            count > 0 && count < MAX_PERMUTATIONS,
+            "Loom exploration was empty or truncated: {count}"
+        );
+        eprintln!(
+            "startup ordering Loom: {count} executions; preemptions <= {MAX_PREEMPTIONS}, branches <= {MAX_BRANCHES}"
+        );
     }
 
     #[test]

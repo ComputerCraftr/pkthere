@@ -235,6 +235,48 @@ fn worker_outcome() -> LoomWorkerOutcome {
     )
 }
 
+/// Test-only adapter around the production started-worker and fatal cores.
+pub(crate) struct LoomStartupShutdownV1 {
+    shutdown: LoomShutdown,
+    worker: LoomWorkerOutcome,
+}
+
+impl LoomStartupShutdownV1 {
+    pub(crate) fn new() -> Self {
+        Self {
+            shutdown: shutdown(),
+            worker: worker_outcome(),
+        }
+    }
+
+    pub(crate) fn publish_worker_failure(&self) {
+        let emergency = LoomEmergency(AtomicU64::new(0));
+        let transaction = started_worker(&self.shutdown, &self.worker, &emergency)
+            .bind_worker_termination(ModeledWorkerRunTerminalEvidenceV1::new(
+                1,
+                WorkerTerminationCleanupV1::none(),
+            ))
+            .publish()
+            .expect("worker terminal publication");
+        assert!(transaction.complete());
+    }
+
+    pub(crate) fn publish_startup_failure(&self) {
+        let _publication = self
+            .shutdown
+            .supervisor_fatal_publisher()
+            .publish(ModeledFatalCause(2));
+    }
+
+    pub(crate) fn first_cause(&self) -> Option<u8> {
+        self.shutdown.first_cause()
+    }
+
+    pub(crate) fn worker_outcome(&self) -> Option<u8> {
+        self.worker.load_terminal()
+    }
+}
+
 fn model_rejecting_worker_slot(weakened_global_first: bool) {
     loom::model(move || {
         let shutdown = shutdown();

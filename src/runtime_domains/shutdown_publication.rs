@@ -879,4 +879,4 @@ where
 }
 
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
-mod loom_tests;
+pub(crate) mod loom_tests;
