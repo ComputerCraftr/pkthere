@@ -38,6 +38,88 @@ use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use loom::thread;
 use std::time::{Duration, Instant};
 
+#[test]
+#[doc = "pkthere-evidence|reserve-ack-winning-completion-exact-owner|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
+fn production_ack_winner_terminalizes_exact_late_reserve_completion() {
+    loom::model(|| {
+        thread::Builder::new()
+            .stack_size(MODELED_SEQUENCE_OWNER_STACK_BYTES)
+            .spawn(|| {
+                let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
+                let now = Instant::now();
+                let deadline = now + Duration::from_secs(3);
+                let key = SessionKey::fresh_initial().expect("candidate key");
+                {
+                    let mut owner = state.session_pool_tx.try_lock().expect("stage candidate");
+                    let control = owner
+                        .pool
+                        .take_control_send(now, deadline)
+                        .expect("control storage");
+                    assert!(
+                        stage_reserve_candidate_for_test(&mut owner.pool, 2002, key, now, control)
+                            .is_ok()
+                    );
+                    owner.terminal_release();
+                }
+                let (arena, _rx) =
+                    IcmpSequenceArenaOwnerV1::new_bounded_for_model(&state).into_directional();
+                let mut lifecycle = IcmpSequenceTxLifecycleV1::new();
+                let Installed(evidence) = lifecycle
+                    .bind_reserve_control_send_preparation(&arena, key.session_id())
+                    .prepare()
+                else {
+                    panic!("candidate sequence window unavailable");
+                };
+                state
+                    .install_reserve_sequence_window(evidence)
+                    .expect("install sequence window");
+                let lease = lease_due_handshake_control(&state.session_pool_tx, now)
+                    .expect("lease candidate")
+                    .expect("candidate due");
+                let lease =
+                    ReplyIdControlCompletionAuthorityV1::mint(&state).bind_unsequenced(lease);
+                let sequenced =
+                    match record_handshake_control_sequence(lease, 17).expect("record sequence") {
+                        HandshakeControlSequenceAttemptV1::Resolved(
+                            BoundReplyIdControlSequenceRecordV1::Recorded(sequenced),
+                        ) => sequenced.into_parts().1,
+                        _ => panic!("missing sequenced lease"),
+                    };
+                let mut owner = state.session_pool_tx.try_lock().expect("accept exact ACK");
+                let crate::flow_state::SessionPoolTxLifecycleV1 {
+                    pool,
+                    acknowledged_leases,
+                    ..
+                } = &mut *owner;
+                let candidate = &mut pool
+                    .upstream_reserve_handshake
+                    .as_mut()
+                    .expect("live candidate")
+                    .candidate;
+                assert!(
+                    candidate
+                        .control
+                        .accept_acknowledged_sequence_with_ledger(17, acknowledged_leases, 0)
+                        .expect("ACK transition")
+                );
+                let mut backend = ModeledControlSocketBackendV1::pass();
+                let transaction = backend.execute_lease(sequenced, now);
+                let completed =
+                    BoundHandshakeControlSendCoreV1::bind_for_model(&mut owner, transaction)
+                        .terminalize()
+                        .expect("terminalize exact completion");
+                assert!(matches!(
+                    completed.into_parts().0,
+                    super::super::ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded
+                ));
+                owner.terminal_release();
+            })
+            .expect("spawn ACK completion owner")
+            .join()
+            .expect("join ACK completion owner");
+    });
+}
+
 /// Modeled counterpart of the production buffered-rollover transaction.  It
 /// owns the exact sequence arena and prepared identity while retaining the
 /// state authority it will execute against; execution accepts no caller input.

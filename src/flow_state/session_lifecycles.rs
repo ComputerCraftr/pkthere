@@ -24,10 +24,48 @@ pub(crate) fn take_retained_owner_v1<T>(
 
 #[cfg(all(test, not(loom), not(miri)))]
 mod invalidated_control_allocation_tests {
-    use super::{ControlSendV1, InvalidatedControlLeasesV1, InvalidatedControlSendV1};
+    use super::{
+        AcknowledgedLeaseLedgerV1, ControlSendV1, InvalidatedControlLeasesV1,
+        InvalidatedControlSendV1,
+    };
     use crate::allocation_test_support::count_allocations;
     use crate::flow_state::SessionPoolTxLifecycleV1;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn full_ack_ledger_rejects_without_releasing_the_live_control_lease() {
+        let now = Instant::now();
+        let mut ledger = AcknowledgedLeaseLedgerV1::new();
+        for identity in 0..crate::cli::MAX_FORWARDING_THREADS {
+            let mut control =
+                ControlSendV1::new(identity as u64, now, now + Duration::from_secs(4));
+            let lease = control
+                .lease_due(now, 1)
+                .expect("lease state")
+                .expect("lease due");
+            let _sequenced = control.record_sequence(lease, 7).expect("sequence");
+            assert!(
+                control
+                    .accept_acknowledged_sequence_with_ledger(7, &mut ledger, 0)
+                    .expect("ACK receipt")
+            );
+        }
+        let mut overflow = ControlSendV1::new(u64::MAX, now, now + Duration::from_secs(4));
+        let lease = overflow
+            .lease_due(now, 1)
+            .expect("overflow lease state")
+            .expect("overflow lease due");
+        let _sequenced = overflow
+            .record_sequence(lease, 9)
+            .expect("overflow sequence");
+        assert!(
+            overflow
+                .accept_acknowledged_sequence_with_ledger(9, &mut ledger, 0)
+                .is_err()
+        );
+        assert!(overflow.in_flight());
+        assert!(overflow.sequence_in_flight(9));
+    }
 
     #[test]
     #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-session-lifecycles-invalidatedcontrolsend-drop|drop"]
@@ -144,10 +182,64 @@ pub(super) struct ControlSendV1 {
     next_control_attempt: Instant,
     control_attempts: u32,
     control_in_flight: bool,
+    in_flight_sequence: Option<u16>,
     in_flight_control_sequences: SentControlSequences,
     sent_control_sequences: SentControlSequences,
     attempt_epoch: u64,
     invalidated_lease_epoch: u64,
+}
+
+/// ACK-winning leases remain independently identifiable after their control
+/// storage is recycled. Entries are consumed only by their exact completion.
+#[must_use = "an ACK-winning lease must remain bound until its exact completion"]
+struct AcknowledgedLeaseV1 {
+    owner: u64,
+    attempt: u32,
+    epoch: u64,
+    sequence: u16,
+    flow_lease_epoch: u64,
+}
+
+pub(super) struct AcknowledgedLeaseLedgerV1 {
+    slots: [Option<AcknowledgedLeaseV1>; crate::cli::MAX_FORWARDING_THREADS],
+}
+
+impl AcknowledgedLeaseLedgerV1 {
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { None }; crate::cli::MAX_FORWARDING_THREADS],
+        }
+    }
+
+    fn record(
+        &mut self,
+        evidence: AcknowledgedLeaseV1,
+    ) -> Result<(), ReplyIdHandshakeInvariantError> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or(ReplyIdHandshakeInvariantError)?;
+        *slot = Some(evidence);
+        Ok(())
+    }
+
+    pub(super) fn consume_exact(
+        &mut self,
+        attempt: &TerminalSequencedControlSendAttemptV1,
+        flow_lease_epoch: u64,
+    ) -> bool {
+        let slot = self.slots.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|evidence| {
+                evidence.owner == attempt.owner_identity()
+                    && evidence.attempt == attempt.attempt_number()
+                    && evidence.epoch == attempt.attempt_epoch()
+                    && evidence.sequence == attempt.sequence()
+                    && evidence.flow_lease_epoch == flow_lease_epoch
+            })
+        });
+        slot.is_some_and(|slot| slot.take().is_some())
+    }
 }
 
 /// Proof that every worker-owned control-send lease minted before a pool
@@ -345,6 +437,7 @@ impl ControlSendV1 {
             next_control_attempt: now,
             control_attempts: 0,
             control_in_flight: false,
+            in_flight_sequence: None,
             in_flight_control_sequences: SentControlSequences::from_workspace(in_flight),
             sent_control_sequences: SentControlSequences::from_workspace(sent),
             attempt_epoch: 0,
@@ -395,6 +488,7 @@ impl ControlSendV1 {
             return Err(ReplyIdHandshakeInvariantError);
         }
         self.in_flight_control_sequences.insert(sequence)?;
+        self.in_flight_sequence = Some(sequence);
         Ok(SequencedControlSendAttemptV1 {
             owner_identity: attempt.owner_identity,
             attempt: attempt.attempt,
@@ -425,6 +519,7 @@ impl ControlSendV1 {
                 .insert(terminal_attempt.sequence())?;
         }
         self.control_in_flight = false;
+        self.in_flight_sequence = None;
         self.next_control_attempt = terminal_attempt
             .completed_at()
             .checked_add(retry_backoff())
@@ -461,27 +556,67 @@ impl ControlSendV1 {
     /// occurred, so this transition closes the in-flight attempt before the
     /// lifecycle owner can recycle its physical control storage. A later local
     /// completion is stale and cannot mutate a successor transaction.
-    pub(super) fn accept_acknowledged_sequence(
+    pub(super) fn accept_acknowledged_sequence_with_ledger(
         &mut self,
         sequence: u16,
+        ledger: &mut AcknowledgedLeaseLedgerV1,
+        flow_lease_epoch: u64,
     ) -> Result<bool, ReplyIdHandshakeInvariantError> {
         if self.sent_control_sequences.contains(sequence) {
             if self.control_in_flight {
+                self.record_ack_winner(ledger, flow_lease_epoch)?;
                 self.advance_attempt_epoch()?;
                 self.control_in_flight = false;
+                self.in_flight_sequence = None;
                 self.in_flight_control_sequences.clear();
             }
             return Ok(true);
         }
-        if !self.in_flight_control_sequences.remove(sequence) {
+        if !self.in_flight_control_sequences.contains(sequence) {
             return Ok(false);
         }
-        if !self.control_in_flight || !self.in_flight_control_sequences.is_empty() {
+        if !self.control_in_flight || self.in_flight_sequence != Some(sequence) {
+            return Err(ReplyIdHandshakeInvariantError);
+        }
+        self.record_ack_winner(ledger, flow_lease_epoch)?;
+        if !self.in_flight_control_sequences.remove(sequence)
+            || !self.in_flight_control_sequences.is_empty()
+        {
             return Err(ReplyIdHandshakeInvariantError);
         }
         self.sent_control_sequences.insert(sequence)?;
         self.control_in_flight = false;
+        self.in_flight_sequence = None;
         Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn accept_acknowledged_sequence(
+        &mut self,
+        sequence: u16,
+    ) -> Result<bool, ReplyIdHandshakeInvariantError> {
+        self.accept_acknowledged_sequence_with_ledger(
+            sequence,
+            &mut AcknowledgedLeaseLedgerV1::new(),
+            0,
+        )
+    }
+
+    fn record_ack_winner(
+        &self,
+        ledger: &mut AcknowledgedLeaseLedgerV1,
+        flow_lease_epoch: u64,
+    ) -> Result<(), ReplyIdHandshakeInvariantError> {
+        if let Some(sequence) = self.in_flight_sequence {
+            ledger.record(AcknowledgedLeaseV1 {
+                owner: self.owner_identity,
+                attempt: self.control_attempts,
+                epoch: self.attempt_epoch,
+                sequence,
+                flow_lease_epoch,
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn sequence_in_flight(&self, sequence: u16) -> bool {
@@ -496,6 +631,10 @@ impl ControlSendV1 {
         if self.control_in_flight || !self.in_flight_control_sequences.is_empty() {
             return Err(ReplyIdHandshakeInvariantError);
         }
+        // A quiescent owner can still have a delayed ACK-winning completion.
+        // Advancing the epoch prevents a restarted numeric attempt from
+        // matching that receipt after control storage is reused.
+        self.advance_attempt_epoch()?;
         self.next_control_attempt = now;
         self.control_attempts = 0;
         Ok(())
@@ -514,6 +653,7 @@ impl ControlSendV1 {
         self.next_control_attempt = now;
         self.control_attempts = 0;
         self.control_in_flight = false;
+        self.in_flight_sequence = None;
         self.in_flight_control_sequences.clear();
         self.sent_control_sequences.clear();
         Ok(())
@@ -585,6 +725,7 @@ impl InvalidatedControlSendV1 {
         control.next_control_attempt = now;
         control.control_attempts = 0;
         control.control_in_flight = false;
+        control.in_flight_sequence = None;
         control.in_flight_control_sequences.clear();
         control.sent_control_sequences.clear();
         self.terminal = true;

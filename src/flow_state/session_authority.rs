@@ -177,6 +177,8 @@ pub(super) struct UpstreamRecoveryState {
 /// Physical transmit-pool owner moved behind its directional authority;
 /// receive-pool state is deliberately unreachable through this guard.
 pub(super) struct SessionPoolTxLifecycleV1 {
+    pub(super) acknowledged_leases:
+        crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1,
     pub(super) activation_epoch: ActivationEpochV1,
     pub(super) active: TxActiveSessionV1,
     pub(super) control: SessionControlState,

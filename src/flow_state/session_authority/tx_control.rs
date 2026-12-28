@@ -471,7 +471,11 @@ impl SessionPoolTxLifecycleV1 {
             })
             .candidate
             .control
-            .accept_acknowledged_sequence(observed_sequence)
+            .accept_acknowledged_sequence_with_ledger(
+                observed_sequence,
+                &mut self.acknowledged_leases,
+                self.control.control_lease_epoch,
+            )
             .unwrap_or_else(|_| {
                 fatal_invariant_or_shutdown_static(
                     "reserve-session acknowledgement found invalid control-send ownership",
@@ -564,6 +568,7 @@ impl SessionPoolTxLifecycleV1 {
                 trigger_trace,
             });
         }
+        let flow_lease_epoch = self.control.control_lease_epoch;
         let guard = &mut self.control.upstream_reply_id_handshake;
         let acknowledgement_accepted = match guard {
             ReplyIdHandshake::Pending {
@@ -577,7 +582,11 @@ impl SessionPoolTxLifecycleV1 {
                 && expected_pending_challenge == observed_challenge =>
             {
                 control
-                    .accept_acknowledged_sequence(observed_sequence)
+                    .accept_acknowledged_sequence_with_ledger(
+                        observed_sequence,
+                        &mut self.acknowledged_leases,
+                        flow_lease_epoch,
+                    )
                     .unwrap_or_else(|_| {
                         fatal_invariant_or_shutdown_static(
                             "initial-session acknowledgement found invalid control-send ownership",
@@ -724,7 +733,11 @@ impl SessionPoolTxLifecycleV1 {
         {
             return Ok(false);
         }
-        if !pending.control.accept_acknowledged_sequence(sequence)? {
+        if !pending.control.accept_acknowledged_sequence_with_ledger(
+            sequence,
+            &mut self.acknowledged_leases,
+            self.control.control_lease_epoch,
+        )? {
             return Ok(false);
         }
         let pending = self

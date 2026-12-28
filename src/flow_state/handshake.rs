@@ -619,8 +619,20 @@ impl BoundHandshakeControlSendCoreV1<'_> {
         if sessions.control.control_lease_epoch_exhausted
             || transaction.control_lease_epoch() != sessions.control.control_lease_epoch
         {
+            sessions
+                .acknowledged_leases
+                .consume_exact(&transaction.attempt, transaction.control_lease_epoch());
             return Ok(terminal!(
                 ReplyIdControlSendCompletion::ResetWon,
+                transaction.into_terminal(),
+            ));
+        }
+        if sessions
+            .acknowledged_leases
+            .consume_exact(&transaction.attempt, transaction.control_lease_epoch())
+        {
+            return Ok(terminal!(
+                ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded,
                 transaction.into_terminal(),
             ));
         }

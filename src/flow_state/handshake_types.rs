@@ -6,6 +6,7 @@ use crate::runtime_support::fatal_invariant_or_shutdown_static;
 pub(crate) enum ReplyIdControlSendCompletion {
     RetryScheduled,
     HandshakeAdvanced,
+    AcknowledgedLeaseSuperseded,
     ResetWon,
     Stale,
 }

@@ -87,6 +87,8 @@ impl SessionPoolTxLifecycleV1 {
             ));
         }
         Self {
+            acknowledged_leases:
+                crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1::new(),
             activation_epoch: ActivationEpochV1::new(),
             active: TxActiveSessionV1::default(),
             control: SessionControlState {
