@@ -432,10 +432,10 @@ jobs:
           sync: rsync
           copyback: true
           cache-after-prepare: true
-          envs: CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR
+          envs: CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR PYTHONDONTWRITEBYTECODE
           prepare: /bin/sh .github/scripts/platform_ci.sh prepare-freebsd v1
           run: >-
-            python3.14 -m ci.pkthere_ci platform-ci-vm
+            python3.14 -B -m ci.pkthere_ci platform-ci-vm
             --log freebsd-${{ matrix.release }}.log
             --result freebsd-${{ matrix.release }}.result.json
 
