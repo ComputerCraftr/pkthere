@@ -314,6 +314,7 @@ impl ReservedStartupTaskPublisherV1 {
 }
 
 impl Drop for ReservedStartupTaskPublisherV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-reserved-startup-publisher|drop"]
     fn drop(&mut self) {
         if self.active {
             // Parent-side abandonment has no started child to wake. Retain the
@@ -346,6 +347,7 @@ impl StartedStartupTaskPublisherV1 {
 }
 
 impl Drop for StartedStartupTaskPublisherV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-started-startup-publisher|drop"]
     fn drop(&mut self) {
         if self.active {
             if let Some(transfer) = self.transfer.as_deref() {
@@ -690,19 +692,19 @@ impl ThreadSupervisorV1 {
             ))
         });
         Self {
-            process_deadline: None,
+            process_deadline: ManuallyDrop::new(None),
             shutdown: ManuallyDrop::new(shutdown),
-            fatal_publisher,
-            wake,
-            threads: Vec::new(),
+            fatal_publisher: ManuallyDrop::new(fatal_publisher),
+            wake: ManuallyDrop::new(wake),
+            threads: ManuallyDrop::new(Vec::new()),
             startup_transfers: ManuallyDrop::new(Box::new([])),
-            never_started_cancellations: Vec::new(),
+            never_started_cancellations: ManuallyDrop::new(Vec::new()),
             // Slot zero belongs to the main/supervisor control path.
             next_slot: 1,
-            expected_audit_workers: Vec::new(),
+            expected_audit_workers: ManuallyDrop::new(Vec::new()),
             #[cfg(any(test, feature = "authority-audit"))]
-            audit_records: Vec::new(),
-            deferred_observability: None,
+            audit_records: ManuallyDrop::new(Vec::new()),
+            deferred_observability: ManuallyDrop::new(None),
             #[cfg(test)]
             reject_next_os_spawn: false,
             #[cfg(test)]
@@ -1192,6 +1194,7 @@ impl ThreadSupervisorV1 {
 }
 
 impl Drop for ThreadSupervisorV1 {
+    #[doc = "pkthere-allocation-owner|allocation-drop-thread-supervisor|drop"]
     fn drop(&mut self) {
         // An unexpected parent-side unwind after OS admission must not free
         // allocations still addressed by a child launch borrow. Their

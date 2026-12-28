@@ -46,6 +46,79 @@ fn inject_parent_panic_after_os_spawn(supervisor: &mut ThreadSupervisorV1) {
     supervisor.panic_after_os_spawn_before_publish = true;
 }
 
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-evidence|allocation-drop-reserved-startup-publisher|drop"]
+fn reserved_startup_publisher_abandonment_retains_exact_transfer_without_allocation() {
+    let transfer = std::sync::Arc::new(super::StartupTaskTransferV1::new());
+    let publisher =
+        super::StartupTaskTransferV1::reserve_publisher(std::sync::Arc::clone(&transfer))
+            .unwrap_or_else(|_| panic!("reserve exact startup transfer"));
+    let ((), allocations) = count_allocations(|| drop(publisher));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        std::sync::Arc::strong_count(&transfer),
+        2,
+        "abandonment must retain its transfer"
+    );
+    assert_eq!(transfer.core.state(), super::STARTUP_TRANSFER_RESERVED);
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-evidence|allocation-drop-started-startup-publisher|drop"]
+fn started_startup_publisher_abandonment_aborts_exact_transfer_without_allocation() {
+    let transfer = std::sync::Arc::new(super::StartupTaskTransferV1::new());
+    let publisher =
+        super::StartupTaskTransferV1::reserve_publisher(std::sync::Arc::clone(&transfer))
+            .unwrap_or_else(|_| panic!("reserve exact startup transfer"))
+            .bind_started(std::thread::current());
+    let ((), allocations) = count_allocations(|| drop(publisher));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        std::sync::Arc::strong_count(&transfer),
+        2,
+        "abandonment must retain its transfer"
+    );
+    assert_eq!(transfer.core.state(), super::STARTUP_TRANSFER_ABORTED);
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+#[doc = "pkthere-allocation-evidence|allocation-drop-thread-supervisor|drop"]
+fn supervisor_abandonment_retains_shutdown_and_wake_without_allocation() {
+    let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
+    let supervisor = ThreadSupervisorV1::planned_for_test(std::sync::Arc::clone(&shutdown), wake);
+    let wake_probe = std::sync::Arc::clone(&supervisor.wake);
+    let shutdown_count = std::sync::Arc::strong_count(&shutdown);
+    let wake_count = std::sync::Arc::strong_count(&wake_probe);
+    let ((), allocations) = count_allocations(|| drop(supervisor));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        std::sync::Arc::strong_count(&shutdown),
+        shutdown_count,
+        "abandonment must retain supervisor shutdown owners"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&wake_probe),
+        wake_count,
+        "abandonment must retain supervisor wake owner"
+    );
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+fn supervisor_normal_terminal_releases_shutdown_and_wake_owners() {
+    let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
+    let supervisor = ThreadSupervisorV1::planned_for_test(std::sync::Arc::clone(&shutdown), wake);
+    let wake_probe = std::sync::Arc::clone(&supervisor.wake);
+    let shutdown_count = std::sync::Arc::strong_count(&shutdown);
+    let wake_count = std::sync::Arc::strong_count(&wake_probe);
+    assert!(supervisor.finish());
+    assert_eq!(std::sync::Arc::strong_count(&shutdown) + 2, shutdown_count);
+    assert_eq!(std::sync::Arc::strong_count(&wake_probe) + 1, wake_count);
+}
+
 #[cfg(not(loom))]
 fn panic_at_populated_startup_boundary(
     mut execution: BoundThreadExecutionV1<'_>,

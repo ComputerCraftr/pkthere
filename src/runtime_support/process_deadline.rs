@@ -115,7 +115,7 @@ impl ThreadSupervisorV1 {
             .stack_size(ThreadRole::Watchdog.stack_budget().bytes())
             .spawn(move || run_deadline(ManuallyDrop::new(shutdown), slot))?;
         self.next_slot += 1;
-        self.process_deadline = Some(ProcessDeadlineGuardV1 {
+        *self.process_deadline = Some(ProcessDeadlineGuardV1 {
             handle: ManuallyDrop::new(handle),
         });
         #[cfg(not(test))]

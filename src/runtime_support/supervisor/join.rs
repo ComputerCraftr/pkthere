@@ -82,7 +82,7 @@ impl ThreadSupervisorV1 {
             if all_runtime_threads_completed && !runtime_evidence_finalized {
                 #[cfg(any(test, feature = "authority-audit"))]
                 {
-                    let mut records = std::mem::take(&mut self.audit_records);
+                    let mut records = std::mem::take(&mut *self.audit_records);
                     match self
                         .shutdown
                         .audit_worker_records_into(&self.expected_audit_workers, &mut records)
@@ -111,10 +111,12 @@ impl ThreadSupervisorV1 {
             }
             if all_completed {
                 self.release_thread_borrow_anchors_after_join();
+                self.retire_supervisor_resources();
                 return !audit_aggregation_failed;
             }
             if let Some(sink_deadline) = diagnostic_deadline {
                 if Instant::now() >= sink_deadline {
+                    self.retire_supervisor_resources();
                     return !audit_aggregation_failed;
                 }
                 self.wake.wait_until(sink_deadline);
@@ -150,6 +152,31 @@ impl ThreadSupervisorV1 {
         // wedged sink is deliberately detached at the absolute deadline and
         // cannot turn an otherwise complete runtime shutdown into failure.
         // Every correctness-bearing runtime thread remains deadline-fatal.
+        if !runtime_thread_pending {
+            self.retire_supervisor_resources();
+        }
         !runtime_thread_pending && !audit_aggregation_failed
+    }
+
+    fn retire_supervisor_resources(mut self) {
+        // Normal terminal processing has consumed every correctness-bearing
+        // join handle. The remaining diagnostic handle may be detached here.
+        // On panic or correctness timeout this path is not entered and Drop
+        // retains all resources without running their destructors.
+        // SAFETY: each field is initialized in `new`, this method consumes
+        // `self` and can therefore run at most once, and the supervisor's
+        // Drop never accesses or drops these fields. Terminal join processing
+        // has ended all correctness-bearing access to these owners.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.process_deadline);
+            std::mem::ManuallyDrop::drop(&mut self.fatal_publisher);
+            std::mem::ManuallyDrop::drop(&mut self.wake);
+            std::mem::ManuallyDrop::drop(&mut self.threads);
+            std::mem::ManuallyDrop::drop(&mut self.never_started_cancellations);
+            std::mem::ManuallyDrop::drop(&mut self.expected_audit_workers);
+            #[cfg(any(test, feature = "authority-audit"))]
+            std::mem::ManuallyDrop::drop(&mut self.audit_records);
+            std::mem::ManuallyDrop::drop(&mut self.deferred_observability);
+        }
     }
 }

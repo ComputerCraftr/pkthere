@@ -41,6 +41,7 @@ fn runtime_stop_cataloged_core_uses_release_acquire_publication() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|runtime-stop-observation-causality"]
 fn runtime_stop_observation_causally_follows_shutdown_publication_without_allocation() {
     let shutdown = ShutdownControllerV1::new(1).expect("shutdown controller");
     let stop = shutdown.stop_view();

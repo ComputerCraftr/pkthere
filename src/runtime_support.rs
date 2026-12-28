@@ -1015,18 +1015,19 @@ struct SupervisedThread {
 
 #[must_use]
 pub(crate) struct ThreadSupervisorV1 {
-    process_deadline: Option<process_deadline::ProcessDeadlineGuardV1>,
+    process_deadline: std::mem::ManuallyDrop<Option<process_deadline::ProcessDeadlineGuardV1>>,
     shutdown: std::mem::ManuallyDrop<Arc<ShutdownControllerV1>>,
-    fatal_publisher: RuntimeOwnerFatalPublisherV1<SupervisorOwnerV1>,
-    wake: Arc<SupervisorWakeSharedV1>,
-    threads: Vec<SupervisedThread>,
+    fatal_publisher: std::mem::ManuallyDrop<RuntimeOwnerFatalPublisherV1<SupervisorOwnerV1>>,
+    wake: std::mem::ManuallyDrop<Arc<SupervisorWakeSharedV1>>,
+    threads: std::mem::ManuallyDrop<Vec<SupervisedThread>>,
     startup_transfers: std::mem::ManuallyDrop<Box<[Arc<supervisor::StartupTaskTransferV1>]>>,
-    never_started_cancellations: Vec<supervisor::NeverStartedTaskCancellationReceiptV1>,
+    never_started_cancellations:
+        std::mem::ManuallyDrop<Vec<supervisor::NeverStartedTaskCancellationReceiptV1>>,
     next_slot: usize,
-    expected_audit_workers: Vec<WorkerAuditIdentity>,
+    expected_audit_workers: std::mem::ManuallyDrop<Vec<WorkerAuditIdentity>>,
     #[cfg(any(test, feature = "authority-audit"))]
-    audit_records: Vec<AuditThreadRecord>,
-    deferred_observability: Option<SupervisorDiagnosticsV1>,
+    audit_records: std::mem::ManuallyDrop<Vec<AuditThreadRecord>>,
+    deferred_observability: std::mem::ManuallyDrop<Option<SupervisorDiagnosticsV1>>,
     #[cfg(test)]
     reject_next_os_spawn: bool,
     #[cfg(test)]

@@ -109,17 +109,17 @@ impl ThreadSupervisorV1 {
             ));
         }
         let storage = SupervisorInventoryStorageV1::allocate(dimension)?;
-        self.threads = storage.threads;
+        *self.threads = storage.threads;
         // SAFETY: capacity installation happens once before any child can
         // borrow the initially empty transfer slice.
         unsafe { std::mem::ManuallyDrop::drop(&mut self.startup_transfers) };
         self.startup_transfers =
             std::mem::ManuallyDrop::new(storage.startup_transfers.into_boxed_slice());
-        self.never_started_cancellations = storage.never_started_cancellations;
-        self.expected_audit_workers = storage.audit_workers;
+        *self.never_started_cancellations = storage.never_started_cancellations;
+        *self.expected_audit_workers = storage.audit_workers;
         #[cfg(any(test, feature = "authority-audit"))]
         {
-            self.audit_records = storage.audit_records;
+            *self.audit_records = storage.audit_records;
         }
         Ok(())
     }
