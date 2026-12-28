@@ -47,6 +47,7 @@ enum RetainedShutdownCase {
     Replaced,
     ExpiredActivation,
     Activated,
+    AbandonedDispatch,
     ClientTransition,
     DeferredWaitGap,
     PublicationRejected,
@@ -123,7 +124,10 @@ fn actual_worker_shutdown_outcome(
         });
         assert_eq!(allocations, 0, "activated expiry terminal allocated");
         receiver.assert_all_buffers_returned_for_test();
-    } else if matches!(case, RetainedShutdownCase::Activated) {
+    } else if matches!(
+        case,
+        RetainedShutdownCase::Activated | RetainedShutdownCase::AbandonedDispatch
+    ) {
         activated_payload = Some(receiver.retained_payload_for_shutdown_test(&mut recorder));
     } else if matches!(case, RetainedShutdownCase::ClientTransition) {
         let payload = receiver.retained_payload_for_shutdown_test(&mut recorder);
@@ -155,6 +159,7 @@ fn actual_worker_shutdown_outcome(
         RetainedShutdownCase::Pending
         | RetainedShutdownCase::ExpiredActivation
         | RetainedShutdownCase::Activated
+        | RetainedShutdownCase::AbandonedDispatch
         | RetainedShutdownCase::ClientTransition
         | RetainedShutdownCase::DeferredWaitGap
         | RetainedShutdownCase::PublicationRejected => {}
@@ -191,7 +196,12 @@ fn actual_worker_shutdown_outcome(
         CompleteClientIterationFixtureV1::new(context, published, custody, deferred_worker)
     };
     if let Some(payload) = activated_payload {
-        fixture.retain_activated_for_shutdown(payload);
+        if matches!(case, RetainedShutdownCase::AbandonedDispatch) {
+            assert!(abandon);
+            fixture.abandon_activated_dispatch(payload);
+        } else {
+            fixture.retain_activated_for_shutdown(payload);
+        }
     }
     if let Some(transition) = client_transition {
         fixture.retain_transition_for_shutdown(transition);
@@ -365,4 +375,10 @@ fn actual_worker_deferred_readiness_keeps_absolute_target_across_a_scheduling_ga
         actual_worker_shutdown(false, RetainedShutdownCase::DeferredWaitGap),
         [(1, PacketDisposition::DropShutdown)]
     );
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-activated-client-dispatch|drop"]
+fn abandoned_activated_dispatch_retains_the_original_worker_buffer_and_stats() {
+    assert!(actual_worker_shutdown(true, RetainedShutdownCase::AbandonedDispatch).is_empty());
 }

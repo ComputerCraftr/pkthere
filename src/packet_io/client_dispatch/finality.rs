@@ -813,6 +813,7 @@ impl<'borrow, 'runtime, 'manager> BoundActivatedDispatchV1<'borrow, 'runtime, 'm
 }
 
 impl Drop for BoundActivatedDispatchV1<'_, '_, '_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-activated-client-dispatch|drop"]
     fn drop(&mut self) {
         if self.packet.is_some() {
             #[cfg(not(test))]

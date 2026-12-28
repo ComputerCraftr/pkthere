@@ -12,6 +12,8 @@ use crate::flow_state::ReplyPayloadDisposition;
 use crate::flow_state::ReplyPayloadSendTaskV1;
 use crate::flow_state::send_due_control_at;
 use crate::net::packet_transaction::InitializedWorkerResourcesV1;
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::packet_transaction::client_dispatch::BoundActivatedDispatchV1;
 #[cfg(not(miri))]
 use crate::net::packet_transaction::dispatch::{IdleSyncCustodyV1, SyncWorkerCustodyV1};
 use crate::net::packet_transaction::handshake_payload::resolve_reply_payload_for_test as complete_reply_payload_for_test;
@@ -156,6 +158,24 @@ impl<'runtime> CompleteClientIterationFixtureV1<'runtime> {
             stored.deadline, weakened,
             "old duration handoff regained its scheduling gap"
         );
+    }
+
+    #[cfg(not(loom))]
+    pub(super) fn abandon_activated_dispatch(&mut self, packet: BufferedPayload) {
+        let resources = self.owner.resources.as_deref_mut().unwrap();
+        let mut permit = resources.state.send.begin_serving_iteration().unwrap();
+        let send = permit.installed();
+        let dispatch: BoundActivatedDispatchV1<'_, '_, '_> = BoundActivatedDispatchV1::bind(
+            &mut resources.context,
+            &mut resources.state,
+            send,
+            packet,
+        );
+        let ((), allocations) =
+            crate::allocation_test_support::count_allocations(|| drop(dispatch));
+        assert_eq!(allocations, 0);
+        send.receiver.assert_one_buffer_retained_for_test();
+        resources.state.send = permit.finish();
     }
 
     #[cfg(not(loom))]
