@@ -132,6 +132,7 @@ class TestRunner:
             rust=self._candidate_files("Rust", ("*.rs",)),
             python=self._candidate_files("Python", ("*.py", "*.pyi")),
             toml=self._candidate_files("TOML", ("*.toml",)),
+            yaml=self._candidate_files("YAML", ("*.yml", "*.yaml")),
             shell=self._candidate_files(
                 "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh")
             ),

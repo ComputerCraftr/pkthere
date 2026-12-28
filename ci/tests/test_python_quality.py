@@ -70,6 +70,7 @@ class SharedPythonQualityTests(unittest.TestCase):
             rust=("sample.rs",),
             python=("sample.py",),
             toml=("Cargo.toml",),
+            yaml=("nested/action.yml", "compose.yaml"),
             shell=("sample.sh",),
         )
         planned = tuple(
@@ -79,6 +80,9 @@ class SharedPythonQualityTests(unittest.TestCase):
         )
         self.assertIn("ci.pkthere_ci.python_quality", planned)
         self.assertIn("sample.py", planned)
+        self.assertIn("nested/action.yml", planned)
+        self.assertIn("compose.yaml", planned)
+        self.assertNotIn("**/*.{yml,yaml}", planned)
 
     def test_ci_tool_versions_have_one_toml_authority(self) -> None:
         tools = load_ci_tool_versions(ROOT)
@@ -86,6 +90,7 @@ class SharedPythonQualityTests(unittest.TestCase):
             rust=("sample.rs",),
             python=("sample.py",),
             toml=("Cargo.toml",),
+            yaml=("nested/action.yml", "compose.yaml"),
             shell=("sample.sh",),
         )
         quality = tuple(

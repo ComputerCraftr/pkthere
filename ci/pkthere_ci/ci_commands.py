@@ -36,6 +36,7 @@ class QualityInventory:
     rust: tuple[str, ...]
     python: tuple[str, ...]
     toml: tuple[str, ...]
+    yaml: tuple[str, ...]
     shell: tuple[str, ...]
 
 
@@ -308,7 +309,8 @@ def quality_commands(
                     "--yes",
                     f"prettier@{tools.prettier}",
                     "--check",
-                    "**/*.{yml,yaml}",
+                    "--",
+                    *inventory.yaml,
                 ),
             ),
             CommandSpec("Check shell scripts", ("shellcheck", "-x", *inventory.shell)),
