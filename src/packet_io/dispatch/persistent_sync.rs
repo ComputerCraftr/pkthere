@@ -543,6 +543,8 @@ mod owner_miri_tests {
     use super::super::prepared_custody::PersistentSyncSendV1;
     use super::super::sync_custody::prepared_owner_test_support::MiriCustodyGraphV1;
     use super::{PersistentDataSendV1, RetainedPreparedDataProtocolV1};
+    #[cfg(not(miri))]
+    use crate::allocation_test_support::{count_allocations, count_deallocations};
     use crate::cli::IcmpReplyIdRequest;
     use crate::cli::SupportedProtocol::ICMP;
     use crate::endpoint::LogicalEndpoint;
@@ -556,6 +558,8 @@ mod owner_miri_tests {
         AdmittedPacketIdentityV1, ReceiveBufferLocalReturnsV1, StableProtocolReservationV1,
         WorkerSyncPayloadFinalityV1,
     };
+    #[cfg(not(miri))]
+    use crate::net::payload::PayloadEvent;
     use crate::net::payload::{
         BufferedPayload, BufferedPayloadReceiveOwnerV1, ReceiveBackedPayloadV1,
         bind_receive_backed_frontier_for_test, prepare_outbound_data_event,
@@ -598,6 +602,48 @@ mod owner_miri_tests {
             received_at,
             admitted_identity: AdmittedPacketIdentityV1::for_test(flow, None),
         })
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-retained-prepared-data-protocol|drop"]
+    fn retained_data_abandonment_never_recycles_its_sequence() {
+        let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
+        let arena = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
+        let session = SessionId::new(713).expect("session");
+        install_outbound_request_session(&arena, session).expect("request namespace");
+        let anchor = arena.worker_capability();
+        let remaining = arena
+            .observation()
+            .remaining_outbound_sequences([session])
+            .unwrap();
+        let event = PayloadEvent::user_payload_plain(ICMP, b"retained protocol");
+        let destination = SockAddr::from(SocketAddr::from(([127, 0, 0, 1], 41902)));
+        let protocol: RetainedPreparedDataProtocolV1<'_> =
+            prepare_outbound_data_event(&event, 2107, true, 2107, Some(session), None, &anchor)
+                .expect("prepare data")
+                .bind_protocol(true, false)
+                .acquire_protocol()
+                .expect("reserve exact sequence")
+                .seal_without_relay()
+                .retain_prepared(
+                    &destination,
+                    SocketSendPolicy {
+                        icmp_checksum: IcmpChecksumMode::ApplicationComputed,
+                        ip_header: IpHeaderMode::PayloadOnly,
+                    },
+                    None,
+                )
+                .expect("retain data");
+        let (((), frees), allocations) =
+            count_allocations(|| count_deallocations(|| drop(protocol)));
+        assert_eq!(allocations, 0);
+        assert_eq!(frees, 0);
+        assert_eq!(
+            arena.observation().remaining_outbound_sequences([session]),
+            Some(remaining - 1)
+        );
+        let _retained = ManuallyDrop::new((anchor, arena, flow));
     }
 
     #[test]
