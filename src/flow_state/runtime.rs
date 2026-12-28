@@ -1,9 +1,11 @@
+#[cfg(test)]
+use super::RecoveryPayloadSendKeyV1;
 use super::{
     ClientFlowTransactionV1, DeferredPeerControl, ExpiredPendingIcmpClientLock,
     ExpiredReplyIdHandshakeV1, FlowAuthorityError, FlowMutationError, FlowPhase,
     FlowRuntimeStateV1, FlowSessionState, HandshakeRollbackOutcome, MAX_STATELESS_RESET_CHALLENGES,
-    RecoveryPayloadRetention, RecoveryPayloadSendKeyV1, RecoveryPayloadSendLeaseV1,
-    RecoveryPayloadV1, ReplyIdControlSendCompletion, ReplyIdHandshake, ReplyIdHandshakeBegin,
+    RecoveryPayloadRetention, RecoveryPayloadSendLeaseV1, RecoveryPayloadV1,
+    ReplyIdControlSendCompletion, ReplyIdHandshake, ReplyIdHandshakeBegin,
     ReplyIdHandshakeCommitTokenV1, ReplyIdHandshakeInvariantError, ReplyIdHandshakeTransitionError,
     ResetChallenge, ResetChallengeIssue, ResetResponseBudget, StatelessResetResponseBudget,
     UpstreamSessionRecovery, begin_handshake, commit_handshake_manager_and_session,

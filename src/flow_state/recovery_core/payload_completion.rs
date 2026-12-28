@@ -37,11 +37,9 @@ impl<Payload> RecoverySendLeaseV1<Payload> {
             outcome,
             completed_at: result.completed_at(),
         };
-        CompletedRecoverySendV1 {
-            token: self.token,
-            payload: self.payload,
-            completion,
-        }
+        self.resolve(completion).unwrap_or_else(|_| {
+            fatal_invariant_or_shutdown_static("recovery completion changed its lease identity")
+        })
     }
 }
 

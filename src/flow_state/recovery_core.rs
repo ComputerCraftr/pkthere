@@ -180,8 +180,7 @@ impl<Payload> RecoverySendLeaseV1<Payload> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn resolve(
+    pub(super) fn resolve(
         self,
         completion: RecoveryRetrySendCompletionV1,
     ) -> Result<CompletedRecoverySendV1<Payload>, ReplyIdHandshakeInvariantError> {

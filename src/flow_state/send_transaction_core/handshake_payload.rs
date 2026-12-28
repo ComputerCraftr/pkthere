@@ -456,11 +456,7 @@ impl BufferedPayloadSendTransaction<'_, '_, '_> {
                 (payload, completion, recovery, deferred)
             }
             Err((failure, task)) => {
-                if failure.finish_pending(pending_payload).is_err() {
-                    publish_process_fatal_static(
-                        "failed handshake send could not restore worker-local packet",
-                    );
-                }
+                let _backend_failure = failure.finish_pending(pending_payload, context.stats);
                 if task.terminalize_without_submission().is_err() {
                     publish_process_fatal_static(
                         "failed reply-payload completion lost control-plane ownership",

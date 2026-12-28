@@ -43,17 +43,12 @@ impl FailedRecoveryRetryV1<'_, '_> {
         });
         let completion =
             task.complete_failed_backend(RecoveryBackendFailureProofV1 { private: () });
-        let packet_result = failure.finish_pending(self.pending);
+        let backend_failure = failure.finish_pending(self.pending, self.stats);
         let publication_result = owner.bind_completed(completion, expected).terminalize();
-        if packet_result.is_err() {
-            self.stats.invariant_failure(true);
-        }
         if publication_result.is_err() {
             self.stats.invariant_failure(true);
         }
-        match packet_result {
-            Ok(failure) | Err((_, failure)) => failure,
-        }
+        backend_failure
     }
 }
 

@@ -231,4 +231,3 @@ impl ModeledRecoverySocketBackendV1 {
         }
     }
 }
-use crate::runtime_support::fatal_invariant_or_shutdown_static;

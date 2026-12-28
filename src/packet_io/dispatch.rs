@@ -132,11 +132,15 @@ impl SyncSendFailureEvidenceV1 {
     pub(crate) fn finish_pending(
         self,
         pending: &mut PendingIcmpDatagramV1,
-    ) -> Result<PayloadSendFailureV1, (RuntimeFailure, PayloadSendFailureV1)> {
-        match pending.complete(self.task) {
-            Ok(()) => Ok(self.failure),
-            Err(error) => Err((error, self.failure)),
+        stats: &mut crate::stats::StatsRecorder,
+    ) -> PayloadSendFailureV1 {
+        if pending.complete(self.task).is_err() {
+            stats.invariant_failure(true);
+            crate::runtime_support::publish_process_fatal_static(
+                "backend failure could not restore the worker-local packet",
+            );
         }
+        self.failure
     }
 }
 
