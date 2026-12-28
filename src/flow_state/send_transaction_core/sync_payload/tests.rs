@@ -32,25 +32,29 @@ use crate::worker_support::UtcPhaseAnchorV1;
 use crate::worker_support::WorkerSyncPayloadFinalityV1;
 use crate::worker_support::admission_test_support::test_config;
 
-// Draft to insert inside flow_state::send_transaction_core::sync_payload::tests.
-// These exercise controlled initial backend states, not a real syscall or
-// recovery publication. They must not be registered as behavioral evidence.
+#[cfg(all(not(loom), not(miri)))]
+use crate::flow_state::send_transaction_core::{
+    CompletedWorkerSyncSendV1, OrdinaryPayloadSendResultV1,
+};
+#[cfg(all(not(loom), not(miri)))]
+use crate::flow_state::{
+    InitialSendOutcomeV1, RecoveryInitialSendCompletionV1, RecoveryPayloadRetentionV1,
+};
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::framing_shim::SessionId;
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::session::HandledSendOutcome;
+#[cfg(all(not(loom), not(miri)))]
+use crate::worker_support::PayloadSendResult;
+#[cfg(all(not(loom), not(miri)))]
+use std::time::{Duration, Instant};
 
+/// Controlled backend state exercises packet retention and reset ownership.
+/// This fixture supplies no syscall or recovery-publication evidence.
 #[cfg(all(not(loom), not(miri)))]
 fn controlled_failed_recovery_backend(
     task: super::WorkerSyncSendTaskV1,
-) -> crate::flow_state::send_transaction_core::CompletedWorkerSyncSendV1 {
-    use crate::flow_state::send_transaction_core::{
-        CompletedWorkerSyncSendV1, OrdinaryPayloadSendResultV1,
-    };
-    use crate::flow_state::{
-        InitialSendOutcomeV1, RecoveryInitialSendCompletionV1, RecoveryPayloadRetentionV1,
-    };
-    use crate::net::framing_shim::SessionId;
-    use crate::net::session::HandledSendOutcome;
-    use crate::worker_support::PayloadSendResult;
-    use std::time::{Duration, Instant};
-
+) -> CompletedWorkerSyncSendV1 {
     let now = Instant::now();
     CompletedWorkerSyncSendV1 {
         task,
