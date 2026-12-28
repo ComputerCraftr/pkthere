@@ -1843,7 +1843,7 @@ def test_ci_runner_rejects_a_failed_selected_test_command() -> None:
         with pytest.raises(
             subprocess.CalledProcessError, match="returned non-zero exit status 101"
         ):
-            runner._run("Injected selected-test failure", ("cargo", "test"))
+            runner.quality_bootstrap()
 
 
 def test_ordinary_native_command_excludes_every_generated_phase_owner_exactly() -> None:
@@ -2207,27 +2207,60 @@ def test_windows_and_freebsd_use_the_same_privilege_isolated_order(
         assert events == ["unprivileged", "prepare", "prepare", "raw-reality", "native"]
 
 
-def test_windows_unprivileged_reality_uses_restricted_child_token() -> None:
+def test_windows_unprivileged_reality_uses_restricted_child_token(
+    tmp_path: Path,
+) -> None:
     mocked_runner = Mock(spec=CommandRunner)
-    mocked_runner.run.return_value = CommandResult(
-        argv=("socket-reality.exe", "--list"),
-        returncode=0,
-        stdout="",
-        stderr="",
-        duration_seconds=0.1,
+    selection = Mock(spec=CargoTestSelection)
+    selection.evidence_id = "restricted-reality"
+    selection.test_name = "nested::restricted_reality"
+    selection.execution_isolation = ExecutionIsolation.WINDOWS_RESTRICTED
+    selection.executable_arguments.return_value = (
+        "socket-reality.exe",
+        "nested::restricted_reality",
+        "--exact",
     )
-    with tempfile.TemporaryDirectory() as temporary:
-        runner = TestRunner(
-            Path(temporary) / "platform.log",
-            runner=cast(CommandRunner, mocked_runner),
-            platform=NativePlatform.WINDOWS,
-        )
-        runner._run_unprivileged(
-            "restricted reality",
-            ("socket-reality.exe", "--list"),
-            windows_restricted=True,
-        )
-    assert mocked_runner.run.call_args.kwargs["windows_restricted"]
+    mocked_runner.run.side_effect = [
+        CommandResult(("socket-reality.exe", "--list"), 0, "", "", 0.1),
+        CommandResult(
+            ("socket-reality.exe",),
+            0,
+            "running 1 test\ntest nested::restricted_reality ... ok\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+            "",
+            0.1,
+        ),
+    ]
+    app = tmp_path / "app.exe"
+    reality = tmp_path / "socket-reality.exe"
+    app.write_bytes(b"app")
+    reality.write_bytes(b"reality")
+    runner = TestRunner(
+        tmp_path / "platform.log",
+        runner=cast(CommandRunner, mocked_runner),
+        platform=NativePlatform.WINDOWS,
+    )
+    with (
+        patch(
+            "ci.pkthere_ci.reality_runner.unprivileged_socket_reality_tests",
+            return_value=(selection,),
+        ),
+        patch(
+            "ci.pkthere_ci.reality_runner.parse_socket_capability_terminals",
+            return_value=(),
+        ),
+        patch(
+            "ci.pkthere_ci.reality_runner.capability_owned_semantic_tests",
+            return_value=(),
+        ),
+        patch.object(runner, "_run_runtime_capability_probes", return_value=((), [])),
+        patch.object(runner, "_run_capability_owned_semantic_tests"),
+    ):
+        runner.unprivileged_reality(test_app_bin=app, executable=reality)
+    calls = mocked_runner.run.call_args_list
+    assert len(calls) == 2
+    assert not calls[0].kwargs["windows_restricted"]
+    assert calls[1].kwargs["windows_restricted"]
 
 
 def test_runtime_capability_probe_uses_typed_terminal_not_test_exit_as_proof(
@@ -2667,30 +2700,36 @@ def test_freebsd_platform_defaults_are_outside_the_synced_workspace(
     assert not target.is_relative_to(ROOT)
 
 
-def test_freebsd_privilege_drop_identity_is_typed_and_non_root() -> None:
+def test_freebsd_privilege_drop_identity_is_typed_and_non_root(
+    tmp_path: Path, mocked_platform_boundary: None
+) -> None:
     mocked_runner = Mock(spec=CommandRunner)
-    with tempfile.TemporaryDirectory() as temporary:
-        runner = TestRunner(
-            Path(temporary) / "platform.log",
-            runner=cast(CommandRunner, mocked_runner),
-            platform=NativePlatform.FREEBSD,
-        )
-        for identity in ("", "not-a-uid", "0"):
-            mocked_runner.run.return_value = CommandResult(
-                argv=("id", "-u", "pkthere-ci"),
-                returncode=0,
-                stdout=f"{identity}\n",
-                stderr="",
-                duration_seconds=0.1,
-            )
-            with pytest.raises(RuntimeError):
-                runner._configure_freebsd_privilege_drop()
-        mocked_runner.run.return_value = CommandResult(
+    runner = TestRunner(
+        tmp_path / "platform.log",
+        runner=cast(CommandRunner, mocked_runner),
+        platform=NativePlatform.FREEBSD,
+    )
+
+    def identity_result(identity: str) -> CommandResult:
+        return CommandResult(
             argv=("id", "-u", "pkthere-ci"),
             returncode=0,
-            stdout="1001\n",
+            stdout=f"{identity}\n",
             stderr="",
             duration_seconds=0.1,
         )
-        runner._configure_freebsd_privilege_drop()
+
+    for identity in ("", "not-a-uid", "0"):
+        mocked_runner.run.return_value = identity_result(identity)
+        with pytest.raises(RuntimeError):
+            runner.platform_ci(app_bin=tmp_path / "missing-app")
+
+    mocked_runner.run.side_effect = [identity_result("1001"), identity_result("0")]
+    with pytest.raises(RuntimeError):
+        runner.platform_ci(app_bin=tmp_path / "missing-app")
+
+    mocked_runner.run.side_effect = None
+    mocked_runner.run.return_value = identity_result("1001")
+    with pytest.raises(RuntimeError, match="native Cargo build omitted"):
+        runner.platform_ci(app_bin=tmp_path / "missing-app")
     assert runner.platform_environment["SUDO_UID"] == "1001"
