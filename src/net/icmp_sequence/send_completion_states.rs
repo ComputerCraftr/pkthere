@@ -285,7 +285,7 @@ where
                 physical_word(sequence, current),
                 physical_word(sequence, next),
             )
-            .map(|word| low_state_word(word))
+            .map(low_state_word)
             .map_err(|word| physical_state(sequence, word).unwrap_or(u32::MAX))
     }
 
