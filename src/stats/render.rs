@@ -54,16 +54,12 @@ pub(super) struct DiagnosticFlowSnapshot {
 #[derive(Debug)]
 pub(super) enum DiagnosticCaptureError {
     Flow(FlowTopologyError),
-    Changed,
 }
 
 impl std::fmt::Display for DiagnosticCaptureError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Flow(error) => write!(formatter, "flow topology unavailable: {error}"),
-            Self::Changed => {
-                formatter.write_str("flow topology changed while capturing diagnostics")
-            }
         }
     }
 }
@@ -73,27 +69,9 @@ pub(super) fn capture_diagnostic_flow(
     flow_state: &FlowRuntimeStateV1,
 ) -> Result<DiagnosticFlowSnapshot, DiagnosticCaptureError> {
     let socket = *observation;
-    let permit = flow_state
-        .try_diagnostic_topology_read()
+    let (locked, sessions) = flow_state
+        .capture_diagnostic_snapshot()
         .map_err(DiagnosticCaptureError::Flow)?;
-    let snapshot = match flow_state.admission_snapshot_with_read(&permit) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            permit.release();
-            return Err(DiagnosticCaptureError::Flow(error));
-        }
-    };
-    let locked = snapshot.locked;
-    let mut sessions = snapshot.session_pool.clone();
-    let publication_epoch = permit.transaction_epoch();
-    let flow_current = permit.is_current();
-    permit.release();
-    if !flow_current {
-        return Err(DiagnosticCaptureError::Changed);
-    }
-    flow_state
-        .complete_ready_publication_diagnostics(publication_epoch, &mut sessions)
-        .map_err(|()| DiagnosticCaptureError::Changed)?;
     Ok(DiagnosticFlowSnapshot {
         socket,
         locked,

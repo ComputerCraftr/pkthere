@@ -399,20 +399,13 @@ impl FlowRuntimeStateV1 {
         pool_epoch: u64,
         ready_session_ids: &ReadySessionIdSnapshot,
     ) -> bool {
-        let Ok(permit) = self.try_diagnostic_topology_read() else {
+        let Ok((_, snapshot)) = self.capture_diagnostic_snapshot() else {
             return false;
         };
-        let current = match self.admission_snapshot_with_read(&permit) {
-            Ok(snapshot) => {
-                let published = &snapshot.session_pool.pool;
-                !published.pool_epoch_exhausted
-                    && published.pool_epoch == pool_epoch
-                    && published.ready_session_ids == *ready_session_ids
-            }
-            Err(_) => false,
-        };
-        permit.release();
-        current
+        let published = &snapshot.pool;
+        !published.pool_epoch_exhausted
+            && published.pool_epoch == pool_epoch
+            && published.ready_session_ids == *ready_session_ids
     }
 
     pub(crate) fn client_session_admission(&self, now: Instant) -> SessionAdmissionSnapshot {

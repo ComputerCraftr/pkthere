@@ -89,14 +89,9 @@ fn published_session_diagnostics_do_not_contend_with_the_tx_owner() {
         .expect("claim control-plane Tx owner for contention regression");
     let observer = Arc::clone(&state);
     let observed = std::thread::spawn(move || {
-        let permit = observer
-            .try_diagnostic_topology_read()
-            .expect("diagnostic reader remains independent of Tx ownership");
-        let observed = observer
-            .admission_snapshot_with_read(&permit)
-            .map(|snapshot| snapshot.session_pool.pool.ready);
-        permit.release();
-        observed
+        observer
+            .capture_diagnostic_snapshot()
+            .map(|(_, snapshot)| snapshot.pool.ready)
     })
     .join()
     .expect("diagnostic observation thread must not panic")

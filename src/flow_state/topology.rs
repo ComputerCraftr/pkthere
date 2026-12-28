@@ -363,19 +363,6 @@ impl FlowTopologyV1 {
         self.try_read_lane_internal(lane, None)
     }
 
-    /// The stats producer must still read the last published generation after
-    /// forwarding stops. Only its dedicated lane can enter during shutdown.
-    /// A writer, poisoned topology, or stale generation still denies capture.
-    pub(super) fn try_read_diagnostics(
-        &self,
-    ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
-        let lane = self
-            .reader_lane_count()
-            .checked_sub(1)
-            .ok_or(FlowTopologyError::ReaderCountExhausted)?;
-        self.try_read_lane_internal(FlowReaderLane::new(lane), None)
-    }
-
     #[track_caller]
     fn try_read_lane_internal(
         &self,
@@ -903,6 +890,39 @@ impl FlowTopologyV1 {
         )
         .discard_observational();
         publish_process_fatal(format_args!("flow-topology authority corrupted: {error}"));
+    }
+}
+
+impl super::FlowRuntimeStateV1 {
+    /// The dedicated statistics lane may observe during shutdown, but its
+    /// permit and epoch remain confined to this diagnostic projection.
+    pub(crate) fn capture_diagnostic_snapshot(
+        &self,
+    ) -> Result<(bool, super::SessionPoolSnapshot), FlowTopologyError> {
+        let lane = self
+            .topology
+            .reader_lane_count()
+            .checked_sub(1)
+            .ok_or(FlowTopologyError::ReaderCountExhausted)?;
+        let permit = self
+            .topology
+            .try_read_lane_internal(FlowReaderLane::new(lane), None)?;
+        let result = self.admission_snapshot_with_read(&permit).map(|snapshot| {
+            (
+                snapshot.locked,
+                snapshot.session_pool.clone(),
+                permit.transaction_epoch(),
+            )
+        });
+        let current = permit.is_current();
+        permit.release();
+        if !current {
+            return Err(FlowTopologyError::Busy);
+        }
+        let (locked, mut sessions, epoch) = result?;
+        self.complete_ready_publication_diagnostics(epoch, &mut sessions)
+            .map_err(|()| FlowTopologyError::Busy)?;
+        Ok((locked, sessions))
     }
 }
 

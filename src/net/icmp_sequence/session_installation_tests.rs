@@ -418,6 +418,7 @@ fn abandoned_client_flow_reservation_excludes_a_successor_without_allocating() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|shutdown-owned-diagnostic-snapshot-v1"]
 fn graceful_shutdown_preserves_ready_diagnostics_but_denies_forwarding() {
     // Registering the real process controller is irreversible. Isolate this
     // test from parallel libtest workers, and require the child assertion.
@@ -458,6 +459,11 @@ fn graceful_shutdown_preserves_ready_diagnostics_but_denies_forwarding() {
         flow.try_watchdog_topology_read(),
         Err(FlowTopologyError::Shutdown)
     ));
+    let (owned_snapshot, allocations) =
+        crate::allocation_test_support::count_allocations(|| flow.capture_diagnostic_snapshot());
+    assert_eq!(allocations, 0);
+    let (_, owned_sessions) = owned_snapshot.expect("capture owned shutdown diagnostics");
+    assert_eq!(owned_sessions.pool.transmit_ready, 1);
     let snapshot = diagnostic_sessions_for_test(&observation, &flow).unwrap();
     assert_eq!(snapshot.pool.transmit_ready, 1);
     assert_eq!(snapshot.metrics.ready_publications, 1);
