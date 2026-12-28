@@ -116,6 +116,7 @@ def _bind_allocation_evidence_selections(
 def _validate_local_operations(
     operations: tuple[tuple[str, Callable[[], None]], ...],
     planned: tuple[LocalExecutionOperation, ...],
+    owners: frozenset[tuple[str, str, str]],
 ) -> None:
     actual = tuple(
         LocalExecutionOperation(
@@ -126,6 +127,14 @@ def _validate_local_operations(
     if actual != planned:
         raise RuntimeError(
             "local commit phase implementation differs from candidate plan"
+        )
+    missing = {executor for _, _, executor in owners} - {
+        row.operation_id for row in planned
+    }
+    if missing:
+        raise RuntimeError(
+            "local commit schedule omits required evidence owners: "
+            + ", ".join(sorted(missing))
         )
 
 
@@ -266,7 +275,7 @@ class TestRunner(RealityRunnerMixin):
                 raise RuntimeError(
                     "local commit readiness selected zero execution owners"
                 )
-            _validate_local_operations(operations, planned)
+            _validate_local_operations(operations, planned, phase_owners)
             for name, operation in operations:
                 prior_receipts = len(self._candidate_execution_receipts)
                 operation()

@@ -123,10 +123,39 @@ def test_local_operation_plan_binds_exact_callable_identities(
             planned[1],
         )
     if defect == "none":
-        _validate_local_operations(operations, planned)
+        _validate_local_operations(operations, planned, frozenset())
     else:
         with pytest.raises(RuntimeError, match="differs from candidate plan"):
-            _validate_local_operations(operations, planned)
+            _validate_local_operations(operations, planned, frozenset())
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_local_schedule_covers_independently_selected_workflow_owners(
+    tmp_path: Path, missing: bool
+) -> None:
+    runner = TestRunner(tmp_path / "plan.log", platform=NativePlatform.MACOS)
+    operations = (("renamed-executor", runner.quality),)
+    planned = (
+        LocalExecutionOperation(
+            "renamed-executor", TestRunner.__module__, ("TestRunner", "quality")
+        ),
+    )
+    owners = frozenset(
+        {
+            (
+                "deep-renamed-owner",
+                "macos",
+                "missing-executor" if missing else "renamed-executor",
+            )
+        }
+    )
+    if missing:
+        with pytest.raises(
+            RuntimeError, match="omits required evidence owners: missing-executor"
+        ):
+            _validate_local_operations(operations, planned, owners)
+    else:
+        _validate_local_operations(operations, planned, owners)
 
 
 @pytest.mark.parametrize("fails", [False, True])
