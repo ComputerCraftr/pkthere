@@ -902,6 +902,8 @@ fn last_windows_error(operation: &'static str) -> io::Error {
 mod allocation_tests {
     use crate::allocation_test_support::count_allocations;
     use crate::windows_restricted_runtime::OwnedHandleV1;
+    use pkthere_socket_policy::v1::{SocketCreateSpec, SocketCreationPath};
+    use socket2::{Domain, Protocol, Type};
     #[test]
     #[doc = "pkthere-allocation-evidence|allocation-drop-windows-restricted-runtime-ownedhandle-drop|drop|windows"]
     fn armed_windows_handle_drop_is_fixed_and_never_runs_close_handle_cleanup() {
@@ -915,11 +917,11 @@ mod allocation_tests {
     fn armed_windows_socket_transfer_drop_is_fixed_and_never_runs_broker_cleanup() {
         let owner = super::WindowsSocketTransferV1 {
             identity: 7,
-            spec: pkthere_socket_policy::v1::SocketCreateSpec {
-                domain: socket2::Domain::IPV4,
-                socket_type: socket2::Type::DGRAM,
-                protocol: Some(socket2::Protocol::UDP),
-                path: pkthere_socket_policy::v1::SocketCreationPath::Standard,
+            spec: SocketCreateSpec {
+                domain: Domain::IPV4,
+                socket_type: Type::DGRAM,
+                protocol: Some(Protocol::UDP),
+                path: SocketCreationPath::Datagram,
             },
             armed: true,
         };
