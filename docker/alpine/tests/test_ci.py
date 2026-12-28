@@ -64,6 +64,8 @@ class FakeRunner(CommandRunner):
         available_manifest_sha256: str | None = None,
         candidate_tree: str = "candidate-tree-a",
         runtime_tree: str = "runtime-tree-a",
+        runtime_identity: dict[str, object] | None = None,
+        container_inspection: str = "[]",
     ) -> None:
         self.commands: list[list[str]] = []
         self.timeouts: list[float] = []
@@ -74,6 +76,8 @@ class FakeRunner(CommandRunner):
         self.available_manifest_sha256 = available_manifest_sha256
         self.candidate_tree = candidate_tree
         self.runtime_tree = runtime_tree
+        self.runtime_identity = runtime_identity
+        self.container_inspection = container_inspection
 
     def run(
         self,
@@ -87,7 +91,7 @@ class FakeRunner(CommandRunner):
         windows_restricted: bool = False,
         output_errors: Literal["strict", "surrogateescape"] = "strict",
     ) -> CommandResult:
-        del cwd, env, check, capture_output, windows_restricted, output_errors
+        del cwd, check, capture_output, windows_restricted, output_errors
         rendered = list(command)
         self.commands.append(rendered)
         self.timeouts.append(timeout_seconds)
@@ -99,6 +103,12 @@ class FakeRunner(CommandRunner):
                 raise self.failure
             raise RuntimeError(f"forced {self.fail_when_arguments_contain} failure")
         if rendered[:2] == ["docker", "wait"]:
+            if self.runtime_identity is not None:
+                assert env is not None
+                runtime = Path(env["PKTHERE_ARTIFACT_DIR"]) / "runtime"
+                (runtime / "candidate-runtime-identity-reality.json").write_text(
+                    json.dumps(self.runtime_identity), encoding="utf-8"
+                )
             stdout = f"{self.verdict}\n"
         elif rendered[:3] == ["docker", "image", "inspect"]:
             manifest_sha256 = rendered[3].rsplit(":", maxsplit=1)[-1]
@@ -126,7 +136,7 @@ class FakeRunner(CommandRunner):
         elif "ps" in rendered and "-q" in rendered:
             stdout = "container-id\n"
         elif rendered[:2] == ["docker", "inspect"]:
-            stdout = "[]\n"
+            stdout = self.container_inspection
         elif "logs" in rendered:
             stdout = self.service_logs
         else:
@@ -239,7 +249,9 @@ def test_staging_candidate_b_without_rebuilding_candidate_a_fails_preflight() ->
         assert not any("compose" in command for command in runner.commands)
 
 
-def test_candidate_manifest_is_bound_to_the_exact_verdict_image() -> None:
+def test_candidate_manifest_is_bound_to_the_exact_verdict_image(
+    selected_budget: RealityProfileBudget,
+) -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         runtime = root / "reality/runtime"
@@ -256,16 +268,22 @@ def test_candidate_manifest_is_bound_to_the_exact_verdict_image() -> None:
             ),
             encoding="utf-8",
         )
-        orchestrator = Orchestrator(root, runner=FakeRunner())
+        identity = json.loads(
+            (runtime / "candidate-runtime-identity-reality.json").read_text()
+        )
+        runner = FakeRunner(
+            runtime_identity=identity,
+            container_inspection=json.dumps([{"Image": "sha256:image"}]),
+        )
+        orchestrator = Orchestrator(root, runner=runner)
         orchestrator.candidate_image_id = "sha256:image"
         orchestrator.candidate_manifest_sha256 = "a" * 64
         orchestrator.candidate_runtime_archive_sha256 = "b" * 64
         orchestrator.candidate_runtime_tree = "runtime-tree-v9"
         orchestrator.candidate_target_triple = "x86_64-unknown-linux-musl"
         orchestrator.candidate_tree = "candidate-tree-v9"
-        orchestrator._bind_candidate_image_if_available(
-            "reality", json.dumps([{"Image": "sha256:image"}])
-        )
+        with patch.object(Orchestrator, "_require_artifacts"):
+            orchestrator.reality()
         binding = json.loads(
             (root / "reality-image-candidate-binding.json").read_text(encoding="utf-8")
         )
@@ -273,7 +291,9 @@ def test_candidate_manifest_is_bound_to_the_exact_verdict_image() -> None:
         assert binding["manifest_sha256"] == "a" * 64
 
 
-def test_candidate_image_binding_rejects_duplicate_container_identity() -> None:
+def test_candidate_image_binding_rejects_duplicate_container_identity(
+    selected_budget: RealityProfileBudget,
+) -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         runtime = root / "reality/runtime"
@@ -290,15 +310,23 @@ def test_candidate_image_binding_rejects_duplicate_container_identity() -> None:
             ),
             encoding="utf-8",
         )
-        orchestrator = Orchestrator(root, runner=FakeRunner())
+        identity = json.loads(
+            (runtime / "candidate-runtime-identity-reality.json").read_text()
+        )
+        runner = FakeRunner(
+            runtime_identity=identity,
+            container_inspection=json.dumps([{"Image": "sha256:image"}]),
+        )
+        orchestrator = Orchestrator(root, runner=runner)
         orchestrator.candidate_image_id = "sha256:image"
+        runner.container_inspection = json.dumps([{"Image": "one"}, {"Image": "two"}])
         with pytest.raises(RuntimeError, match="not unique"):
-            orchestrator._bind_candidate_image_if_available(
-                "reality", json.dumps([{"Image": "one"}, {"Image": "two"}])
-            )
+            orchestrator.reality()
 
 
-def test_candidate_image_binding_rejects_staged_runtime_identity_mismatch() -> None:
+def test_candidate_image_binding_rejects_staged_runtime_identity_mismatch(
+    selected_budget: RealityProfileBudget,
+) -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         runtime = root / "reality/runtime"
@@ -315,7 +343,14 @@ def test_candidate_image_binding_rejects_staged_runtime_identity_mismatch() -> N
             ),
             encoding="utf-8",
         )
-        orchestrator = Orchestrator(root, runner=FakeRunner())
+        identity = json.loads(
+            (runtime / "candidate-runtime-identity-reality.json").read_text()
+        )
+        runner = FakeRunner(
+            runtime_identity=identity,
+            container_inspection=json.dumps([{"Image": "sha256:image"}]),
+        )
+        orchestrator = Orchestrator(root, runner=runner)
         orchestrator.candidate_image_id = "sha256:image"
         orchestrator.candidate_manifest_sha256 = "a" * 64
         orchestrator.candidate_runtime_archive_sha256 = "b" * 64
@@ -323,12 +358,11 @@ def test_candidate_image_binding_rejects_staged_runtime_identity_mismatch() -> N
         orchestrator.candidate_target_triple = "x86_64-unknown-linux-musl"
         orchestrator.candidate_tree = "candidate-tree-v9"
         with pytest.raises(RuntimeError, match="manifest differs"):
-            orchestrator._bind_candidate_image_if_available(
-                "reality", json.dumps([{"Image": "sha256:image"}])
-            )
+            orchestrator.reality()
 
 
-def test_driver_exit_is_authoritative_and_teardown_is_last() -> None:
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
+def test_driver_exit_is_authoritative_and_teardown_is_last(_artifacts: object) -> None:
     runner = FakeRunner(
         verdict=7, service_logs='timeout-driver | {"ok":false,"error":"missing ack"}\n'
     )
@@ -341,7 +375,7 @@ def test_driver_exit_is_authoritative_and_teardown_is_last() -> None:
             redirect_stderr(stderr),
             pytest.raises(RuntimeError, match="authoritative status 7"),
         ):
-            orchestrator._run_services("topology", "driver")
+            orchestrator.topology()
     assert runner.commands[-1][-2:] == ["down", "--remove-orphans"]
     assert any(command[:2] == ["docker", "wait"] for command in runner.commands)
     assert "Docker Compose topology out tail" in stderr.getvalue()
@@ -359,7 +393,9 @@ def test_compose_commands_use_unique_project_name() -> None:
     assert "stable-project" in runner.commands[0]
 
 
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
 def test_success_collects_artifacts_before_teardown(
+    _artifacts: object,
     selected_budget: RealityProfileBudget,
 ) -> None:
     runner = FakeRunner()
@@ -367,7 +403,7 @@ def test_success_collects_artifacts_before_teardown(
         orchestrator = Orchestrator(
             Path(directory), runner=runner, project_name="pkthere-test"
         )
-        orchestrator._run_services("reality", "reality")
+        orchestrator.reality()
     logs_at = next(
         (index for index, command in enumerate(runner.commands) if "logs" in command)
     )
@@ -377,24 +413,26 @@ def test_success_collects_artifacts_before_teardown(
     assert logs_at < teardown_at
 
 
-def test_collection_failure_still_tears_down() -> None:
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
+def test_collection_failure_still_tears_down(_artifacts: object) -> None:
     runner = FakeRunner(fail_when_arguments_contain="logs")
     with tempfile.TemporaryDirectory() as directory:
         orchestrator = Orchestrator(
             Path(directory), runner=runner, project_name="pkthere-test"
         )
         with pytest.raises(RuntimeError, match="forced logs failure"):
-            orchestrator._run_services("topology", "driver")
+            orchestrator.topology()
     assert "down" in runner.commands[-1]
 
 
-def test_timeout_profile_waits_for_timeout_driver() -> None:
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
+def test_timeout_profile_waits_for_timeout_driver(_artifacts: object) -> None:
     runner = FakeRunner()
     with tempfile.TemporaryDirectory() as directory:
         orchestrator = Orchestrator(
             Path(directory), runner=runner, project_name="pkthere-test"
         )
-        orchestrator._run_services("timeout", "timeout-driver")
+        orchestrator.timeout()
     compose_ps = next(command for command in runner.commands if "ps" in command)
     assert "timeout-driver" in compose_ps
     docker_wait = next(
@@ -403,23 +441,28 @@ def test_timeout_profile_waits_for_timeout_driver() -> None:
     assert docker_wait[-1] == "container-id"
 
 
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
 def test_reality_profile_has_room_for_measured_suites_but_other_profiles_do_not(
+    _artifacts: object,
     selected_budget: RealityProfileBudget,
 ) -> None:
     # Regression: the old 180s outer watchdog expired before a legal 430s
     # selected owner, even without any other selected exact cases.
     assert selected_budget.timeout_seconds > selected_budget.test_execution_seconds
     assert selected_budget.test_execution_seconds > DOCKER_LONG_STRESS_TIMEOUT_SECONDS
-    for profile, service, expected_timeout in (
-        ("reality", "reality", selected_budget.timeout_seconds),
-        ("topology", "driver", DOCKER_PROFILE_TIMEOUT_SECONDS),
+    for profile, expected_timeout in (
+        ("reality", selected_budget.timeout_seconds),
+        ("topology", DOCKER_PROFILE_TIMEOUT_SECONDS),
     ):
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as directory:
             orchestrator = Orchestrator(
                 Path(directory), runner=runner, project_name="pkthere-test"
             )
-            orchestrator._run_services(profile, service)
+            if profile == "reality":
+                orchestrator.reality()
+            else:
+                orchestrator.topology()
         wait_index = next(
             (
                 index
@@ -430,14 +473,17 @@ def test_reality_profile_has_room_for_measured_suites_but_other_profiles_do_not(
         assert runner.timeouts[wait_index] == expected_timeout
 
 
-def test_primary_failure_remains_authoritative_when_teardown_fails() -> None:
+@patch.object(Orchestrator, "_require_artifacts", return_value=None)
+def test_primary_failure_remains_authoritative_when_teardown_fails(
+    _artifacts: object,
+) -> None:
     runner = FakeRunner(verdict=9, fail_when_arguments_contain="down")
     with tempfile.TemporaryDirectory() as directory:
         orchestrator = Orchestrator(
             Path(directory), runner=runner, project_name="pkthere-test"
         )
         with pytest.raises(RuntimeError, match="authoritative status 9") as raised:
-            orchestrator._run_services("topology", "driver")
+            orchestrator.topology()
     assert any("secondary teardown failure" in note for note in raised.value.__notes__)
 
 
