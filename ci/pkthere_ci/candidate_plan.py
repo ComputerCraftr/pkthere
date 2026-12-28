@@ -6,14 +6,14 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, cast
 
 from ci.pkthere_ci.command_runner import CommandRunner, CommandTimeoutError
 from ci.pkthere_ci.selection_arguments import (
@@ -127,7 +127,7 @@ class CatalogEvidenceRecord:
         if name in {"required_platforms", "capabilities"}:
             if not isinstance(value, list):
                 raise TypeError(f"candidate-plan {name} is not an array")
-            return frozenset(map(str, value))
+            return frozenset(map(str, cast(list[object], value)))
         return value
 
     def selection(self) -> CargoTestSelection:
@@ -158,7 +158,7 @@ def _optional_string(value: object) -> str | None:
 def _string_set(value: object) -> frozenset[str]:
     if not isinstance(value, list):
         raise TypeError("candidate-plan set field is not an array")
-    return frozenset(map(str, value))
+    return frozenset(map(str, cast(list[object], value)))
 
 
 def _repository_root() -> Path:
@@ -171,7 +171,7 @@ _phase_plan: ContextVar[tuple[Path, Path, bytes] | None] = ContextVar(
 
 
 @contextmanager
-def candidate_plan_phase(repository: Path) -> Iterator[None]:
+def candidate_plan_phase(repository: Path) -> Generator[None]:
     """Reuse one mutable-checkout plan only within a recaptured phase."""
     if candidate_execution_is_claimed():
         yield
@@ -364,6 +364,7 @@ def _require_configured_plan_binding(path: Path, repository: Path) -> None:
     raw: object = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("configured candidate plan is not an object")
+    raw = cast(dict[str, object], raw)
     object_format = raw.get("object_format")
     candidate_tree = raw.get("candidate_tree")
     if not isinstance(object_format, str) or not isinstance(candidate_tree, str):
@@ -434,7 +435,7 @@ def load_catalog(
     raw_value: object = json.loads(payload.decode("utf-8"))
     if not isinstance(raw_value, dict):
         raise TypeError("candidate plan is not an object")
-    raw = {str(key): value for key, value in raw_value.items()}
+    raw = {str(key): value for key, value in cast(dict[str, object], raw_value).items()}
     _require_exact_keys(raw, TOP_LEVEL_FIELDS, "candidate plan")
     if raw.get("schema") != SCHEMA:
         raise RuntimeError("candidate plan has unsupported schema")
@@ -452,16 +453,23 @@ def load_catalog(
         values = raw.get(section)
         if not isinstance(values, list):
             raise TypeError(f"candidate-plan {section} is malformed")
-        for index, value in enumerate(values):
+        for index, value in enumerate(cast(list[object], values)):
             if not isinstance(value, dict):
                 raise TypeError(f"candidate-plan {section} row is malformed")
-            _require_exact_keys(value, fields, f"candidate-plan {section}[{index}]")
+            _require_exact_keys(
+                cast(dict[str, object], value),
+                fields,
+                f"candidate-plan {section}[{index}]",
+            )
     evidence = raw.get("evidence")
     if not isinstance(evidence, list) or not evidence:
         raise RuntimeError("candidate plan evidence set is empty or malformed")
+    evidence = cast(list[object], evidence)
     records = tuple(_parse_record(value) for value in evidence)
     for value in evidence:
-        failure = value["expected_failure"]
+        if not isinstance(value, dict):
+            raise TypeError("candidate-plan evidence row is not an object")
+        failure = cast(dict[str, object], value)["expected_failure"]
         if failure is not None and (not isinstance(failure, str) or not failure):
             raise RuntimeError("candidate plan has invalid expected-failure identity")
     identities = [(record.family, record.evidence_id) for record in records]
@@ -518,9 +526,10 @@ def local_execution_operations(
         raise RuntimeError("candidate plan has no local execution operations")
     operations: list[LocalExecutionOperation] = []
     callables: set[tuple[str, tuple[str, ...]]] = set()
-    for expected_ordinal, value in enumerate(values):
+    for expected_ordinal, value in enumerate(cast(list[object], values)):
         if not isinstance(value, dict):
             raise TypeError("candidate-plan local execution operation is malformed")
+        value = cast(dict[str, object], value)
         ordinal = value.get("ordinal")
         operation_id = value.get("operation_id")
         module = value.get("callable_module")
@@ -534,10 +543,14 @@ def local_execution_operations(
             or not module
             or not isinstance(scope, list)
             or not scope
-            or not all(isinstance(component, str) and component for component in scope)
+            or not all(
+                isinstance(component, str) and component
+                for component in cast(list[object], scope)
+            )
         ):
             raise RuntimeError("candidate-plan local execution operation is malformed")
-        callable_identity = (module, tuple(scope))
+        typed_scope = tuple(cast(list[str], scope))
+        callable_identity = (module, typed_scope)
         if (
             any(row.operation_id == operation_id for row in operations)
             or callable_identity in callables
@@ -545,7 +558,7 @@ def local_execution_operations(
             raise RuntimeError(
                 "candidate plan has duplicate local execution operations"
             )
-        operations.append(LocalExecutionOperation(operation_id, module, tuple(scope)))
+        operations.append(LocalExecutionOperation(operation_id, module, typed_scope))
         callables.add(callable_identity)
     return tuple(operations)
 
@@ -562,9 +575,10 @@ def _execution_domain_bindings(
         raise RuntimeError("candidate plan has no execution-domain workflow owners")
     bindings: dict[tuple[str, str], dict[str, str]] = {}
     identities: set[tuple[str, str, str]] = set()
-    for value in values:
+    for value in cast(list[object], values):
         if not isinstance(value, dict):
             raise TypeError("candidate-plan execution-domain owner is malformed")
+        value = cast(dict[str, object], value)
         domain = value.get("execution_domain")
         phase = value.get("ci_phase")
         workflow_owner = value.get("workflow_owner")
@@ -578,8 +592,12 @@ def _execution_domain_bindings(
             or not workflow_owner
             or not isinstance(platforms, list)
             or not platforms
-            or not all(isinstance(platform, str) and platform for platform in platforms)
-            or len(set(platforms)) != len(platforms)
+            or not all(
+                isinstance(platform, str) and platform
+                for platform in cast(list[object], platforms)
+            )
+            or len(set(cast(list[str], platforms)))
+            != len(cast(list[object], platforms))
         ):
             raise RuntimeError("candidate-plan execution-domain owner is malformed")
         identity = (domain, phase, workflow_owner)
@@ -587,7 +605,7 @@ def _execution_domain_bindings(
             raise RuntimeError("candidate plan has duplicate execution-domain owners")
         identities.add(identity)
         by_platform = bindings.setdefault((domain, phase), {})
-        for platform in platforms:
+        for platform in cast(list[str], platforms):
             previous = by_platform.setdefault(platform, workflow_owner)
             if previous != workflow_owner:
                 raise RuntimeError(
@@ -603,7 +621,7 @@ def _require_exact_keys(
     if actual != expected:
         unknown = sorted(actual - expected)
         missing = sorted(expected - actual)
-        detail = []
+        detail: list[str] = []
         if unknown:
             detail.append("unknown=" + ",".join(unknown))
         if missing:
@@ -627,9 +645,9 @@ def catalog_rows(path: Path, section: str) -> tuple[Mapping[str, object], ...]:
     values = load_catalog(path).get(section)
     if not isinstance(values, list) or not values:
         raise RuntimeError(f"candidate-plan {section} is empty or malformed")
-    if not all(isinstance(value, dict) for value in values):
+    if not all(isinstance(value, dict) for value in cast(list[object], values)):
         raise TypeError(f"candidate-plan {section} row is malformed")
-    return tuple(values)
+    return tuple(cast(list[Mapping[str, object]], values))
 
 
 def _require_unique_rows(
@@ -639,10 +657,13 @@ def _require_unique_rows(
     if not isinstance(values, list) or not values:
         raise RuntimeError(f"candidate-plan {section} is empty or malformed")
     identities: list[str] = []
-    for value in values:
-        if not isinstance(value, dict) or not isinstance(value.get(identity), str):
+    for value in cast(list[object], values):
+        if not isinstance(value, dict):
             raise TypeError(f"candidate-plan {section} row is malformed")
-        identities.append(str(value[identity]))
+        row = cast(dict[str, object], value)
+        if not isinstance(row.get(identity), str):
+            raise TypeError(f"candidate-plan {section} row is malformed")
+        identities.append(str(row[identity]))
     if len(set(identities)) != len(identities):
         raise RuntimeError(f"candidate-plan {section} identities are not unique")
 
@@ -650,7 +671,7 @@ def _require_unique_rows(
 def _parse_record(value: object) -> CatalogEvidenceRecord:
     if not isinstance(value, dict):
         raise TypeError("candidate-plan evidence row is not an object")
-    return CatalogEvidenceRecord(value)
+    return CatalogEvidenceRecord(cast(dict[str, object], value))
 
 
 def _native_platform_universe(
@@ -692,12 +713,15 @@ def execution_owner_platforms(
     if (
         not isinstance(platforms, list)
         or not platforms
-        or not all(isinstance(platform, str) and platform for platform in platforms)
+        or not all(
+            isinstance(platform, str) and platform
+            for platform in cast(list[object], platforms)
+        )
     ):
         raise RuntimeError("source owner has no exact execution domains")
-    if len(set(platforms)) != len(platforms):
+    if len(set(cast(list[str], platforms))) != len(cast(list[object], platforms)):
         raise RuntimeError("source owner has duplicate execution domains")
-    return frozenset(platforms)
+    return frozenset(cast(list[str], platforms))
 
 
 def require_realized_execution_owner(
@@ -718,7 +742,7 @@ def evidence_records(root: Path | None = None) -> tuple[CatalogEvidenceRecord, .
     values = current_plan(root).get("evidence")
     if not isinstance(values, list):
         raise TypeError("candidate-plan evidence set is malformed")
-    return tuple(_parse_record(value) for value in values)
+    return tuple(_parse_record(value) for value in cast(list[object], values))
 
 
 def realized_native_platforms(root: Path | None = None) -> frozenset[str]:
@@ -741,13 +765,13 @@ def planned_runtime_executables(plan: Mapping[str, object]) -> frozenset[str]:
             and Path(value).name == value
             and "\\" not in value
             and "\x00" not in value
-            for value in values
+            for value in cast(list[object], values)
         )
     ):
         raise RuntimeError("candidate-plan runtime executable set is malformed")
-    if len(set(values)) != len(values):
+    if len(set(cast(list[str], values))) != len(cast(list[object], values)):
         raise RuntimeError("candidate-plan runtime executable set contains duplicates")
-    return frozenset(values)
+    return frozenset(cast(list[str], values))
 
 
 def portable_build_catalog(root: Path) -> tuple[Mapping[str, object], ...]:
@@ -762,9 +786,10 @@ def _portable_build_rows(
         raise RuntimeError("candidate-plan portable builds are empty or malformed")
     rows: list[Mapping[str, object]] = []
     destinations: set[str] = set()
-    for value in values:
+    for value in cast(list[object], values):
         if not isinstance(value, dict):
             raise TypeError("candidate-plan portable build row is malformed")
+        value = cast(dict[str, object], value)
         destination = value.get("staged_executable")
         if not isinstance(destination, str) or destination in destinations:
             raise RuntimeError("candidate-plan portable build ownership is conflicting")
