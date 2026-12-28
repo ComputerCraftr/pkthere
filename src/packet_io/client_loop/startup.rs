@@ -402,7 +402,42 @@ impl<'manager> ClientLoopState<'manager> {
 }
 impl ReadinessResourceSealed for CompleteClientWorkerV1<'_> {}
 
+#[must_use]
+pub(in crate::net::packet_transaction) struct ClientStartupRejectionV1 {
+    failure: ClientPacketRunFailureV1,
+    readiness: WorkerBootstrapTokenV1,
+}
+
+impl ClientStartupRejectionV1 {
+    fn terminalize(
+        self,
+        finality: super::WorkerPacketFinalityOwnerV1,
+    ) -> WorkerPacketFinalityDrainedV1 {
+        finality
+            .bind_failure(self.failure)
+            .terminalize_startup_failure(self.readiness)
+    }
+}
+
 impl InitializedWorkerResourcesV1 for CompleteClientWorkerV1<'_> {
+    type Rejection = ClientStartupRejectionV1;
+
+    fn reject_initialization(
+        self,
+        cause: RuntimeFailure,
+        readiness: WorkerBootstrapTokenV1,
+    ) -> Self::Rejection {
+        if self.into_shutdown().terminalize().is_err() {
+            publish_process_fatal_static(
+                "client readiness failure could not finalize pending custody",
+            );
+        }
+        ClientStartupRejectionV1 {
+            failure: ClientPacketRunFailureV1(cause),
+            readiness,
+        }
+    }
+
     fn readiness_identity(&self) -> WorkerAuditIdentity {
         self.resources
             .as_ref()
@@ -441,18 +476,9 @@ pub(in crate::net::packet_transaction) fn run(
             state,
         })),
     };
-    let ready = match readiness.activate_supervised(owner, stop) {
+    let ready = match readiness.activate(owner, stop) {
         Ok(ready) => ready,
-        Err((error, owner, readiness)) => {
-            if owner.into_shutdown().terminalize().is_err() {
-                publish_process_fatal_static(
-                    "client readiness failure could not finalize pending custody",
-                );
-            }
-            return packet_finality_owner
-                .bind_failure(ClientPacketRunFailureV1(error))
-                .terminalize_startup_failure(readiness);
-        }
+        Err(rejection) => return rejection.terminalize(packet_finality_owner),
     };
     terminalize_client_serving(ClientServingOwnerV1::Ready(ready), packet_finality_owner)
 }

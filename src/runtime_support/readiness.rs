@@ -818,36 +818,18 @@ impl WorkerBootstrapTokenV1 {
         }
     }
 
-    // Isolated readiness tests have no outer supervisor. Explicitly retire
-    // the rejected token only in that fixture.
-    #[cfg(test)]
     pub(crate) fn activate<Resources: InitializedWorkerResourcesV1>(
-        self,
-        resources: Resources,
-        shutdown: &dyn RuntimeStopSourceV1,
-    ) -> Result<ReadyWorkerV1<Resources>, (RuntimeFailure, Resources)> {
-        self.activate_supervised(resources, shutdown)
-            .map_err(|(error, owner, token)| {
-                token.cancel_before_start();
-                (error, owner)
-            })
-    }
-
-    pub(crate) fn activate_supervised<Resources: InitializedWorkerResourcesV1>(
         mut self,
         resources: Resources,
         shutdown: &dyn RuntimeStopSourceV1,
-    ) -> Result<ReadyWorkerV1<Resources>, (RuntimeFailure, Resources, Self)> {
+    ) -> Result<ReadyWorkerV1<Resources>, Resources::Rejection> {
         let resources = ManuallyDrop::new(resources);
         let actual = resources.readiness_identity();
         if let Err(error) = self.publish_initialized(actual, shutdown) {
             // The supervisor must publish the causal failure before this
             // worker's failed readiness can wake competing publishers.
-            return Err((
-                RuntimeFailure::fatal(format_args!("{error}")),
-                ManuallyDrop::into_inner(resources),
-                self,
-            ));
+            return Err(ManuallyDrop::into_inner(resources)
+                .reject_initialization(RuntimeFailure::fatal(format_args!("{error}")), self));
         }
         let ready = ReadyWorkerV1 {
             _lifetime: ReadyWorkerToken {

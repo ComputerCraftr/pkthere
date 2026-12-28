@@ -53,7 +53,8 @@ use crate::net::sock_mgr::{
     WorkerSocketBundleV1,
 };
 #[cfg(not(miri))]
-use crate::runtime_support::{RuntimeFailure, RuntimeStopSourceV1};
+use crate::runtime_support::RuntimeStopSourceV1;
+use crate::runtime_support::{RuntimeFailure, WorkerBootstrapTokenV1};
 #[cfg(not(miri))]
 use crate::stats::StatsRecorder;
 #[cfg(not(miri))]
@@ -798,6 +799,17 @@ impl Drop for TestInitializedWorkerResources {
 impl ReadinessResourceSealed for TestInitializedWorkerResources {}
 
 impl InitializedWorkerResourcesV1 for TestInitializedWorkerResources {
+    type Rejection = (RuntimeFailure, Self);
+
+    fn reject_initialization(
+        self,
+        cause: RuntimeFailure,
+        readiness: WorkerBootstrapTokenV1,
+    ) -> Self::Rejection {
+        readiness.cancel_before_start();
+        (cause, self)
+    }
+
     fn readiness_identity(&self) -> WorkerAuditIdentity {
         assert!(
             !self.panic_during_readiness_identity,

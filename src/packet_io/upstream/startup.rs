@@ -264,6 +264,24 @@ fn upstream_startup_owner_missing<T>(owner: &'static str) -> T {
 impl ReadinessResourceSealed for CompleteUpstreamWorkerV1<'_, '_> {}
 
 impl InitializedWorkerResourcesV1 for CompleteUpstreamWorkerV1<'_, '_> {
+    type Rejection = UpstreamRunFailureV1;
+
+    fn reject_initialization(
+        self,
+        cause: RuntimeFailure,
+        readiness: WorkerBootstrapTokenV1,
+    ) -> Self::Rejection {
+        if self.finish().is_err() {
+            publish_process_fatal_static(
+                "upstream readiness failure could not retire worker send resources",
+            );
+        }
+        UpstreamRunFailureV1::Startup(
+            UpstreamPacketRunFailureV1::from_runtime_failure(cause),
+            readiness,
+        )
+    }
+
     fn readiness_identity(&self) -> WorkerAuditIdentity {
         self.resources
             .as_ref()
@@ -306,20 +324,7 @@ pub(in crate::net::packet_transaction) fn run_upstream_to_client_thread_inner(
             state,
         })),
     };
-    let mut ready = match readiness.activate_supervised(owner, stop) {
-        Ok(ready) => ready,
-        Err((error, owner, readiness)) => {
-            if owner.finish().is_err() {
-                publish_process_fatal_static(
-                    "upstream readiness failure could not retire worker send resources",
-                );
-            }
-            return Err(UpstreamRunFailureV1::Startup(
-                UpstreamPacketRunFailureV1::from_runtime_failure(error),
-                readiness,
-            ));
-        }
-    };
+    let mut ready = readiness.activate(owner, stop)?;
     let serving = 'worker: loop {
         flush_worker_diagnostics_v1();
         let owner = ready.resources_mut();

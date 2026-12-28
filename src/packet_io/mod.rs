@@ -216,12 +216,19 @@ mod pipeline_audit;
 pub(crate) use pipeline_audit::checkpoint as pipeline_checkpoint;
 mod readiness_resources {
     use crate::authority::WorkerAuditIdentity;
+    use crate::runtime_support::{RuntimeFailure, WorkerBootstrapTokenV1};
 
     pub(crate) trait ReadinessResourceSealed {}
 
     /// Resources proving that one forwarding worker completed initialization.
     pub(crate) trait InitializedWorkerResourcesV1: ReadinessResourceSealed {
+        type Rejection;
         fn readiness_identity(&self) -> WorkerAuditIdentity;
+        fn reject_initialization(
+            self,
+            cause: RuntimeFailure,
+            readiness: WorkerBootstrapTokenV1,
+        ) -> Self::Rejection;
     }
 }
 mod receive;
