@@ -821,7 +821,7 @@ fn materialize_candidate(
 }
 
 fn initialize_isolated_repository(
-    _source_root: &Path,
+    #[cfg(windows)] source_root: &Path,
     analysis_root: &Path,
     object_format: &str,
     expected_tree: &str,
@@ -884,7 +884,7 @@ fn initialize_isolated_repository(
     // has no HEAD/index yet, so ordinary add would silently omit those entries.
     normalized(&["add", "--force", "-A", "--", ":/"])?;
     #[cfg(windows)]
-    restore_expected_executable_modes(_source_root, expected_tree, &context, analysis_root)?;
+    restore_expected_executable_modes(source_root, expected_tree, &context, analysis_root)?;
     let observed_tree = String::from_utf8(normalized(&["write-tree"])?)
         .map_err(|error| format!("isolated tree OID is not UTF-8: {error}"))?
         .trim()

@@ -131,10 +131,11 @@ fn restored_git_modes_cannot_hide_changed_or_missing_archive_bytes() {
         super::git_string(&extracted, "changed mode tree", &["write-tree"]),
         expected
     );
+    std::fs::remove_file(extracted.join(relative)).unwrap();
     assert!(
         Command::new("git")
             .current_dir(&extracted)
-            .args(["rm", "--cached", "--", relative])
+            .args(["add", "-u", "--", relative])
             .status()
             .unwrap()
             .success()
