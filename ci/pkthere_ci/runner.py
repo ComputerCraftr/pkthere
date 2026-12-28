@@ -11,6 +11,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
+from ci.pkthere_ci.build_environment import (
+    QUALITY_PIP_OVERRIDES,
+    quality_bootstrap_environment,
+)
 from ci.pkthere_ci.candidate_plan import (
     LocalExecutionOperation,
     candidate_execution_is_claimed,
@@ -849,7 +853,15 @@ class TestRunner(RealityRunnerMixin):
             self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def quality_bootstrap(self) -> None:
-        self._guarded_commands("quality-bootstrap", quality_bootstrap_commands(ROOT))
+        if any(
+            key.upper() in QUALITY_PIP_OVERRIDES for key in self.platform_environment
+        ):
+            raise RuntimeError("platform environment contains a pip bootstrap override")
+        self._guarded_commands(
+            "quality-bootstrap",
+            quality_bootstrap_commands(ROOT),
+            environment=quality_bootstrap_environment(os.environ),
+        )
 
     def msrv(self) -> None:
         self._guarded_commands("msrv", msrv_commands())

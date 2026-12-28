@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+import zipfile
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from pathlib import Path
@@ -23,6 +24,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 import pytest
 
 from ci.pkthere_ci import __main__ as runner_module
+from ci.pkthere_ci.build_environment import quality_bootstrap_environment
 from ci.pkthere_ci.candidate_plan import (
     candidate_plan_path,
     load_catalog,
@@ -1681,6 +1683,87 @@ def test_shell_quality_runs_only_when_candidate_contains_shell_sources() -> None
     )
     assert len(shell) == 2
     assert all("renamed.sh" in item.arguments for item in shell)
+
+
+def test_quality_bootstrap_removes_ambient_pip_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = TestRunner(tmp_path / "quality.log", platform=NativePlatform.MACOS)
+    monkeypatch.setenv("PIP_NO_COMPILE", "0")
+    monkeypatch.setenv("pip_compile", "1")
+    monkeypatch.setenv("PIP_CONFIG_FILE", str(tmp_path / "foreign.conf"))
+    monkeypatch.setenv("PIP_INDEX_URL", "https://example.invalid/simple")
+    with patch.object(runner, "_guarded_commands") as execute:
+        runner.quality_bootstrap()
+    environment = execute.call_args.kwargs["environment"]
+    assert not any(
+        key.upper() in {"PIP_NO_COMPILE", "PIP_COMPILE"} for key in environment
+    )
+    assert environment["PIP_CONFIG_FILE"] == os.devnull
+    assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert environment["PIP_INDEX_URL"] == "https://example.invalid/simple"
+    pip = next(
+        item.arguments for item in execute.call_args.args[1] if "pip" in item.arguments
+    )
+    assert pip[1:4] == ("-I", "-B", "-m")
+    assert "--no-compile" in pip
+
+
+def test_quality_bootstrap_rejects_platform_pip_override(tmp_path: Path) -> None:
+    runner = TestRunner(tmp_path / "quality.log", platform=NativePlatform.MACOS)
+    runner.platform_environment["pip_compile"] = "1"
+    with pytest.raises(RuntimeError, match="pip bootstrap override"):
+        runner.quality_bootstrap()
+
+
+def test_quality_pip_install_avoids_bytecode_under_poisoned_ambient_config(
+    tmp_path: Path,
+) -> None:
+    wheel = tmp_path / "bootstrap_fixture-1.0-py3-none-any.whl"
+    members = {
+        "bootstrap_fixture/__init__.py": "VALUE = 1\n",
+        "bootstrap_fixture-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: bootstrap-fixture\nVersion: 1.0\n",
+        "bootstrap_fixture-1.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    record = "bootstrap_fixture-1.0.dist-info/RECORD"
+    members[record] = "".join(f"{name},,\n" for name in (*members, record))
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, contents in members.items():
+            archive.writestr(name, contents)
+    configuration = tmp_path / "foreign-pip.conf"
+    configuration.write_text("[install]\ncompile = true\n", encoding="utf-8")
+    environment = quality_bootstrap_environment(
+        {
+            "PATH": os.environ.get("PATH", ""),
+            "PIP_COMPILE": "1",
+            "PIP_NO_COMPILE": "0",
+            "PIP_CONFIG_FILE": str(configuration),
+        }
+    )
+    target = tmp_path / "installed"
+    result = CommandRunner().run(
+        (
+            sys.executable,
+            "-I",
+            "-B",
+            "-m",
+            "pip",
+            "install",
+            "--no-compile",
+            "--no-index",
+            "--no-deps",
+            "--target",
+            str(target),
+            str(wheel),
+        ),
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        timeout_seconds=30,
+    )
+    assert result.returncode == 0
+    assert (target / "bootstrap_fixture/__init__.py").is_file()
+    assert not tuple(target.rglob("*.pyc"))
 
 
 def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:

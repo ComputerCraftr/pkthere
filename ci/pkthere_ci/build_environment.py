@@ -27,6 +27,21 @@ def stored_git_environment(source: Mapping[str, str]) -> dict[str, str]:
     return environment
 
 
+QUALITY_PIP_OVERRIDES = frozenset({"PIP_COMPILE", "PIP_NO_COMPILE", "PIP_CONFIG_FILE"})
+
+
+def quality_bootstrap_environment(source: Mapping[str, str]) -> dict[str, str]:
+    """Exclude inherited pip compilation and configuration overrides."""
+    environment = {
+        name: value
+        for name, value in source.items()
+        if name.upper() not in QUALITY_PIP_OVERRIDES
+    }
+    environment["PIP_CONFIG_FILE"] = os.devnull
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return environment
+
+
 _EXACT_BUILD_VARIABLES = frozenset(
     {
         "RUSTFLAGS",
