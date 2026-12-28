@@ -23,16 +23,25 @@ from docker.alpine.pkthere_harness.lossy_icmp_peer import (
 
 def test_peer_owns_one_ack_socket_across_all_negotiations(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     scapy = MagicMock()
     monkeypatch.setitem(sys.modules, "scapy.all", scapy)
+    monkeypatch.setattr(
+        "docker.alpine.pkthere_harness.lossy_icmp_peer.LOG_DIR", tmp_path
+    )
+    monkeypatch.setattr(
+        "docker.alpine.pkthere_harness.lossy_icmp_peer.RUNNER", MagicMock()
+    )
     peer = AlpineLossyIcmpPeerV1.ready_reserve()
     sniffer = scapy.AsyncSniffer.return_value
-    sniffer.start.side_effect = peer._ready.set
-    peer._start_sniffer()
+    sniffer.start.side_effect = lambda: scapy.AsyncSniffer.call_args.kwargs[
+        "started_callback"
+    ]()
     socket_factory = scapy.resolve_iface.return_value.l3socket.return_value
     reply_socket = socket_factory.return_value
-    try:
+    with peer:
+        callback = scapy.AsyncSniffer.call_args.kwargs["prn"]
         for ordinal in range(32):
             packet = MagicMock()
             packet.__contains__.return_value = True
@@ -43,33 +52,43 @@ def test_peer_owns_one_ack_socket_across_all_negotiations(
                 scapy.IP: ip,
                 scapy.ICMP: icmp,
             }.__getitem__
-            peer._observe_packet(packet)
-        assert peer._callback_error is None
+            callback(packet)
         scapy.resolve_iface.assert_called_once_with("lo")
         socket_factory.assert_called_once_with(iface="lo")
         assert reply_socket.send.call_count == 32
         scapy.send.assert_not_called()
         reply_socket.close.assert_not_called()
-    finally:
-        peer._stop_sniffer()
+    evidence = json.loads((tmp_path / "ready-reserve-icmp-peer.json").read_text())
+    assert evidence["callback_error"] is None
     sniffer.stop.assert_called_once_with(join=True)
     reply_socket.close.assert_called_once_with()
 
 
 def test_peer_releases_ack_socket_if_sniffer_shutdown_fails(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     scapy = MagicMock()
     monkeypatch.setitem(sys.modules, "scapy.all", scapy)
-    peer = AlpineLossyIcmpPeerV1.ready_reserve()
-    scapy.AsyncSniffer.return_value.start.side_effect = peer._ready.set
-    peer._start_sniffer()
-    scapy.AsyncSniffer.return_value.stop.side_effect = RuntimeError("sniffer failed")
-    with pytest.raises(RuntimeError, match="sniffer failed"):
-        peer._stop_sniffer()
+    monkeypatch.setattr(
+        "docker.alpine.pkthere_harness.lossy_icmp_peer.LOG_DIR", tmp_path
+    )
+    runner = MagicMock()
+    monkeypatch.setattr("docker.alpine.pkthere_harness.lossy_icmp_peer.RUNNER", runner)
+    sniffer = scapy.AsyncSniffer.return_value
+    sniffer.start.side_effect = lambda: scapy.AsyncSniffer.call_args.kwargs[
+        "started_callback"
+    ]()
+    sniffer.stop.side_effect = RuntimeError("sniffer failed")
+    with (
+        pytest.raises(RuntimeError, match="sniffer failed"),
+        AlpineLossyIcmpPeerV1.ready_reserve(),
+    ):
+        pass
     scapy.resolve_iface.return_value.l3socket.return_value.return_value.close.assert_called_once_with()
-    assert peer._reply_socket is None
-    assert peer._sniffer is None
+    assert runner.run.call_count == 2
+    evidence = json.loads((tmp_path / "ready-reserve-icmp-peer.json").read_text())
+    assert evidence["callback_error"] is None
 
 
 def negotiation_wire(generation: int, ordinal: int, *, compact: bool) -> bytes:

@@ -144,16 +144,24 @@ def test_development_container_budget_strictly_encloses_its_child_deadline(
 def test_alpine_fixture_requirements_fail_before_execution(
     capabilities: frozenset[str],
     renamed_selection: CargoTestSelection,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     selection = replace(
         renamed_selection,
         evidence_id="renamed-owner-v71",
         capabilities=capabilities,
     )
-    with patch.object(reality, "run_exact_reality_test") as execute:
-        with pytest.raises(RuntimeError, match="unsupported or conflicting"):
-            reality._run_alpine_concurrency_test(selection, "/unused-test", {})
-        execute.assert_not_called()
+    monkeypatch.setenv("PKTHERE_DEVELOPMENT_EVIDENCE_ID", selection.evidence_id)
+    with (
+        patch.object(
+            reality, "alpine_concurrency_tests_for_platform", return_value=(selection,)
+        ),
+        patch.object(reality, "staged_executable_path", return_value="/unused-test"),
+        patch.object(reality, "run_exact_reality_test") as execute,
+        pytest.raises(RuntimeError, match="unsupported or conflicting"),
+    ):
+        reality.development_evidence()
+    execute.assert_not_called()
 
 
 def test_staged_executable_paths_fail_closed_against_candidate_manifest(
@@ -946,8 +954,15 @@ def test_development_pressure_sampler_rejects_duplicate_timestamps() -> None:
         {"monotonic_ns": 17},
         {"monotonic_ns": 17},
     ]
-    sampler._validate_sample_gaps()
-    assert sampler.errors == ["pressure sampling exceeded its maximum gap"]
+    with (
+        patch.object(reality.threading, "Thread"),
+        patch.object(sampler, "_ready") as ready,
+        patch.object(sampler, "_sample_once"),
+    ):
+        ready.wait.return_value = True
+        sampler.start()
+        sampler.finish()
+    assert "pressure sampling exceeded its maximum gap" in sampler.errors
 
 
 def test_development_pressure_records_child_deadline_result_separately() -> None:
@@ -960,15 +975,26 @@ def test_development_pressure_records_child_deadline_result_separately() -> None
         process_id=7,
         process_start_ticks=70,
     )
-    assert reality.DevelopmentPressureSamplerV1._selected_command(result) == {
+
+    def selected_command(*, timed_out: bool) -> object:
+        sampler = reality.DevelopmentPressureSamplerV1(1.0)
+        return sampler.report(
+            capabilities=frozenset(),
+            evidence_id="renamed-owner",
+            test_name="renamed-test",
+            invocation_started_ns=1,
+            invocation_terminal_ns=2,
+            selected_result=result,
+            selected_timed_out=timed_out,
+        )["selected_command"]
+
+    assert selected_command(timed_out=False) == {
         "container_expected_returncode": 1,
         "duration_seconds": 40.125,
         "outcome": "exited",
         "returncode": 101,
     }
-    assert reality.DevelopmentPressureSamplerV1._selected_command(
-        result, timed_out=True
-    ) == {
+    assert selected_command(timed_out=True) == {
         "container_expected_returncode": None,
         "duration_seconds": 40.125,
         "outcome": "timed-out",
