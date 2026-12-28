@@ -112,6 +112,45 @@ def test_miri_duplicate_across_batches_is_rejected_before_execution() -> None:
         miri_batches((*cases, replace(cases[0], label="alternate")))
 
 
+def test_miri_rejects_duplicate_owner_across_different_targets() -> None:
+    first = MiriBoundarySelection("same-owner", "first", "--lib", None, "scope::one")
+    second = MiriBoundarySelection("same-owner", "second", "--bin", "app", "scope::two")
+    with pytest.raises(RuntimeError, match="duplicate owner"):
+        miri_batches((first, second))
+    with pytest.raises(RuntimeError, match="missing or duplicate owner"):
+        miri_batches((replace(first, label=""),))
+    with pytest.raises(RuntimeError, match="zero or empty"):
+        miri_batches((replace(first, test_name=""),))
+
+
+@pytest.mark.parametrize("exit_code", [1, 101, -9])
+@pytest.mark.parametrize("cargo_owned", [False, True])
+def test_test_completion_cannot_override_nonzero_process_status(
+    tmp_path: Path, exit_code: int, cargo_owned: bool
+) -> None:
+    result = CommandResult(
+        ("synthetic-test",),
+        exit_code,
+        successful_rust_test_output(("nested::case",)),
+        "",
+        0.1,
+    )
+    runner = TestRunner(tmp_path / "test.log")
+    operation = (
+        runner._require_cargo_test_execution
+        if cargo_owned
+        else runner._require_test_execution
+    )
+    with (
+        patch.object(runner, "_record_cargo_execution_receipt") as cargo_receipt,
+        patch.object(runner, "_record_execution_receipt") as direct_receipt,
+        pytest.raises(RuntimeError, match="process exited with status"),
+    ):
+        operation(result, ("nested::case",), "renamed-owner")
+    cargo_receipt.assert_not_called()
+    direct_receipt.assert_not_called()
+
+
 def test_candidate_miri_failure_cannot_commit_phase_success(tmp_path: Path) -> None:
     selection = MiriBoundarySelection(
         "renamed-boundary", "synthetic-package", "--test", "owner", "deep::case"

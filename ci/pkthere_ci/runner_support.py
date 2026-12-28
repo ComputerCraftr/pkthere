@@ -1158,6 +1158,10 @@ class RunnerSupportMixin:
         *,
         expected_failure: str | None,
     ) -> None:
+        if completed.returncode != 0:
+            raise RuntimeError(
+                f"{owner} process exited with status {completed.returncode}"
+            )
         output = f"{completed.stdout}\n{completed.stderr}"
         require_executed_rust_tests(output, expected_tests, owner)
         if expected_failure is not None:

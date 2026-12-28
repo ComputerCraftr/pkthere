@@ -10,8 +10,8 @@ from ci.pkthere_ci.candidate_plan import candidate_plan_path, catalog_rows
 
 
 def exact_miri_batch_tests(expected: tuple[str, ...]) -> tuple[str, ...]:
-    if not expected:
-        raise RuntimeError("Miri batch selected zero manifest tests")
+    if not expected or any(not test for test in expected):
+        raise RuntimeError("Miri batch selected zero or empty manifest tests")
     if len(set(expected)) != len(expected):
         raise RuntimeError("Miri batch selected a test more than once")
     return tuple(sorted(expected))
@@ -71,6 +71,9 @@ def miri_batches(
     """Bound each interpreter process while sharing the prepared sysroot."""
     if not selections:
         raise RuntimeError("Miri plan selected zero tests")
+    labels = tuple(selection.label for selection in selections)
+    if any(not label for label in labels) or len(set(labels)) != len(labels):
+        raise RuntimeError("Miri plan has missing or duplicate owner identities")
     targets: dict[tuple[str, str, str | None], list[MiriBoundarySelection]] = {}
     for selection in selections:
         key = (selection.package, selection.target_flag, selection.target_name)
