@@ -139,7 +139,7 @@ pub fn discover_git_tree(
     let mut command = context.command();
     command
         .current_dir(&root)
-        .env("GIT_INDEX_FILE", index.path())
+        .env("GIT_INDEX_FILE", super::git_path(index.path()))
         .args(["read-tree", tree_oid]);
     if let Err(detail) = run_checked(&mut command, "initialize exact-tree analysis index") {
         return Err(vec![violation(Path::new("<git-tree-analysis>"), detail)]);
@@ -290,7 +290,7 @@ pub(super) fn validate_persistent_candidate(
             .command()
             .current_dir(analysis_root)
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_INDEX_FILE", super::git_path(Path::new(&index)))
             .args(arguments)
             .output()
             .map_err(|error| format!("run isolated Git command: {error}"))?;
@@ -415,17 +415,17 @@ pub(super) fn verify_tooling_checkout(root: &Path) -> Result<(), String> {
     )?;
     let mut command = context.command();
     command
-        .env("GIT_INDEX_FILE", index.path())
+        .env("GIT_INDEX_FILE", super::git_path(index.path()))
         .args(["read-tree", super::VERIFIED_TOOLING_COMMIT]);
     run_checked(&mut command, "initialize tooling verification index")?;
     let mut command = context.command();
     command
-        .env("GIT_INDEX_FILE", index.path())
+        .env("GIT_INDEX_FILE", super::git_path(index.path()))
         .args(["add", "--force", "-A", "--", ":/"]);
     run_checked(&mut command, "capture tooling checkout")?;
     let mut command = context.command();
     command
-        .env("GIT_INDEX_FILE", index.path())
+        .env("GIT_INDEX_FILE", super::git_path(index.path()))
         .arg("write-tree");
     if run_checked(&mut command, "write tooling checkout tree")? != tree {
         return Err("verified-tooling checkout differs from the pinned commit tree".into());

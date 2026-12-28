@@ -82,8 +82,8 @@ impl GitCaptureContext {
         initialize
             .args(["init", "--bare", "--quiet"])
             .arg(format!("--object-format={format}"))
-            .arg(format!("--template={}", templates.display()))
-            .arg(&git_dir);
+            .arg(super::git_path_argument("--template=", &templates))
+            .arg(super::git_path(&git_dir));
         run_checked(
             &mut initialize,
             "initialize private Git configuration context",
@@ -155,19 +155,22 @@ impl GitCaptureContext {
         isolate_environment(&mut command, &directory.join("empty"));
         command
             .current_dir(&self.worktree)
-            .env("GIT_DIR", &self.git_dir)
-            .env("GIT_COMMON_DIR", &self.git_dir)
-            .env("GIT_WORK_TREE", &self.worktree)
-            .env("GIT_OBJECT_DIRECTORY", &self.objects)
+            .env("GIT_DIR", super::git_path(&self.git_dir))
+            .env("GIT_COMMON_DIR", super::git_path(&self.git_dir))
+            .env("GIT_WORK_TREE", super::git_path(&self.worktree))
+            .env("GIT_OBJECT_DIRECTORY", super::git_path(&self.objects))
             .env("GIT_ATTR_NOSYSTEM", "1");
         command
             .args(["-c", "core.bare=false", "-c", "core.fsmonitor=false"])
             .arg("-c")
-            .arg(format!("core.attributesFile={}", self.attributes.display()))
+            .arg(super::git_path_argument(
+                "core.attributesFile=",
+                &self.attributes,
+            ))
             .arg("-c")
-            .arg(format!(
-                "core.hooksPath={}",
-                directory.join("templates").display()
+            .arg(super::git_path_argument(
+                "core.hooksPath=",
+                &directory.join("templates"),
             ));
         command
     }
@@ -272,8 +275,8 @@ pub(super) fn isolate_environment(command: &mut Command, empty_config: &Path) {
     }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_SYSTEM", empty_config)
-        .env("GIT_CONFIG_GLOBAL", empty_config)
+        .env("GIT_CONFIG_SYSTEM", super::git_path(empty_config))
+        .env("GIT_CONFIG_GLOBAL", super::git_path(empty_config))
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1");
 }

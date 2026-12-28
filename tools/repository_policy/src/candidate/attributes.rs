@@ -25,7 +25,7 @@ pub(super) fn validate_candidate_attributes(
     }
     let mut child = context
         .command()
-        .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_INDEX_FILE", super::git_path(index_path))
         .args([
             "check-attr",
             "--cached",

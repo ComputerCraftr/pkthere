@@ -12,6 +12,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Convert canonical Win32 extended paths to forms Git for Windows accepts.
+/// Keep native non-Unicode path data intact and leave other path forms alone.
+#[cfg(windows)]
+fn git_path(path: &Path) -> std::ffi::OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let input = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let extended: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    if input.starts_with(&unc) {
+        let mut output: Vec<u16> = r"\\".encode_utf16().collect();
+        output.extend_from_slice(&input[unc.len()..]);
+        return std::ffi::OsString::from_wide(&output);
+    }
+    if input.starts_with(&extended)
+        && input.get(extended.len()).is_some_and(|letter| {
+            (*letter >= b'A' as u16 && *letter <= b'Z' as u16)
+                || (*letter >= b'a' as u16 && *letter <= b'z' as u16)
+        })
+        && input.get(extended.len() + 1) == Some(&(b':' as u16))
+        && input.get(extended.len() + 2) == Some(&(b'\\' as u16))
+    {
+        return std::ffi::OsString::from_wide(&input[extended.len()..]);
+    }
+    path.as_os_str().to_os_string()
+}
+
+#[cfg(not(windows))]
+fn git_path(path: &Path) -> std::ffi::OsString {
+    path.as_os_str().to_os_string()
+}
+
+fn git_path_argument(prefix: &str, path: &Path) -> std::ffi::OsString {
+    let mut argument = std::ffi::OsString::from(prefix);
+    argument.push(git_path(path));
+    argument
+}
+
 const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
 static TEMPORARY_ID: AtomicU64 = AtomicU64::new(0);
@@ -224,13 +261,13 @@ impl GitCandidateTree {
             let mut initialize = context.command();
             initialize
                 .current_dir(&self.analysis_root)
-                .env("GIT_INDEX_FILE", index_path)
+                .env("GIT_INDEX_FILE", git_path(index_path))
                 .args(["read-tree", "--empty"]);
             run_checked(&mut initialize, "initialize Git subset index")?;
             let mut update = context
                 .command()
                 .current_dir(&self.analysis_root)
-                .env("GIT_INDEX_FILE", index_path)
+                .env("GIT_INDEX_FILE", git_path(index_path))
                 .args(["update-index", "-z", "--index-info"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -261,7 +298,7 @@ impl GitCandidateTree {
             let mut write_tree = context.command();
             write_tree
                 .current_dir(&self.analysis_root)
-                .env("GIT_INDEX_FILE", index_path)
+                .env("GIT_INDEX_FILE", git_path(index_path))
                 .arg("write-tree");
             let oid = run_checked(&mut write_tree, "write Git subset tree")?;
             String::from_utf8(oid)
@@ -602,7 +639,7 @@ fn capture_tree_once(root: &Path) -> Result<CapturedTree, Vec<crate::InventoryVi
     let mut read_tree = context.command();
     read_tree
         .current_dir(root)
-        .env("GIT_INDEX_FILE", index_path);
+        .env("GIT_INDEX_FILE", git_path(index_path));
     if git_optional_string(root, &["rev-parse", "--verify", "HEAD"]).is_some() {
         read_tree.args(["read-tree", "HEAD"]);
     } else {
@@ -611,13 +648,13 @@ fn capture_tree_once(root: &Path) -> Result<CapturedTree, Vec<crate::InventoryVi
     bounded_command_output(&mut read_tree, "initialize temporary Git candidate index");
     let mut add = context.command();
     add.current_dir(root)
-        .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_INDEX_FILE", git_path(index_path))
         .args(["add", "-A", "--", ":/"]);
     bounded_command_output(&mut add, "populate temporary Git candidate index");
     let mut write_tree = context.command();
     write_tree
         .current_dir(root)
-        .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_INDEX_FILE", git_path(index_path))
         .args(["write-tree"]);
     let output = bounded_command_output(&mut write_tree, "write Git candidate tree");
     let tree_oid = String::from_utf8(output)
@@ -803,7 +840,7 @@ fn initialize_isolated_repository(
         configuration::isolate_environment(&mut command, &empty);
         let output = command
             .arg("-c")
-            .arg(format!("core.hooksPath={}", hooks.display()))
+            .arg(git_path_argument("core.hooksPath=", &hooks))
             .args(["-c", "core.fsmonitor=false"])
             .args(arguments)
             .output()
@@ -817,17 +854,24 @@ fn initialize_isolated_repository(
             ))
         }
     };
-    run(&[
-        "init",
-        "--quiet",
-        &format!("--template={}", hooks.display()),
-        &format!("--object-format={object_format}"),
-    ])?;
+    let mut initialize = git_object_command(analysis_root);
+    configuration::isolate_environment(&mut initialize, &empty);
+    initialize
+        .arg("-c")
+        .arg(git_path_argument("core.hooksPath=", &hooks))
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["init", "--quiet"])
+        .arg(git_path_argument("--template=", &hooks))
+        .arg(format!("--object-format={object_format}"));
+    run_checked(&mut initialize, "initialize isolated Git repository")?;
     let context = GitCaptureContext::new(analysis_root)?;
     let normalized = |arguments: &[&str]| {
         let mut command = context.command();
         command
-            .env("GIT_INDEX_FILE", analysis_root.join(".git/index"))
+            .env(
+                "GIT_INDEX_FILE",
+                git_path(&analysis_root.join(".git/index")),
+            )
             .args(arguments);
         run_checked(
             &mut command,

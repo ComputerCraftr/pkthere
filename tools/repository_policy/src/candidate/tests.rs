@@ -994,3 +994,31 @@ fn binary_git_paths_preserve_identity_and_shebang_governance_without_lossy_decod
         Ok(Some(CandidateSourceKind::Shell))
     );
 }
+#[cfg(windows)]
+#[test]
+fn git_windows_paths_preserve_drive_unc_and_non_unicode_identity() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Path;
+
+    assert_eq!(
+        super::git_path(Path::new(r"\\?\D:\a\candidate\.git\index")),
+        OsString::from(r"D:\a\candidate\.git\index")
+    );
+    assert_eq!(
+        super::git_path(Path::new(r"\\?\UNC\server\share\candidate")),
+        OsString::from(r"\\server\share\candidate")
+    );
+    assert_eq!(
+        super::git_path(Path::new(r"\\?\d:\mixed case\index")),
+        OsString::from(r"d:\mixed case\index")
+    );
+    let unsupported = Path::new(r"\\?\Volume{1234}\index");
+    assert_eq!(super::git_path(unsupported), unsupported.as_os_str());
+    let mut path = r"\\?\D:\workspace\".encode_utf16().collect::<Vec<_>>();
+    path.push(0xd800);
+    let converted = super::git_path(Path::new(&OsString::from_wide(&path)));
+    assert_eq!(converted.encode_wide().collect::<Vec<_>>(), path[4..]);
+    let untouched = Path::new(r"D:\normal\index");
+    assert_eq!(super::git_path(untouched), untouched.as_os_str());
+}
