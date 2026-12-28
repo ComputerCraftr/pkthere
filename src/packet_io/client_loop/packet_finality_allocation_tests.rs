@@ -278,6 +278,7 @@ fn armed_shutdown_packet_finality_owners_drop_is_fixed_and_allocation_free() {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|pending-packet-shutdown-v1"]
 fn complete_worker_shutdown_consumes_its_own_packet_stats_and_receiver_without_allocation() {
     assert_eq!(
         actual_worker_shutdown(false, RetainedShutdownCase::Pending),
@@ -287,6 +288,7 @@ fn complete_worker_shutdown_consumes_its_own_packet_stats_and_receiver_without_a
 
 #[test]
 #[doc = "pkthere-evidence|shutdown-publication-rejection-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
+#[doc = "pkthere-allocation-supplement|rejected-packet-publication-v1"]
 fn rejected_shutdown_publication_still_terminalizes_packet_and_stats() {
     let failure = corrupted_publication_retention_process_failure();
     assert_eq!(
@@ -357,6 +359,7 @@ fn expired_activation_terminal_preserves_original_receive_trace_and_reclaims_wit
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|activated-transition-shutdown-v1"]
 fn complete_worker_shutdown_terminalizes_activated_and_pending_transition_packets_once() {
     for case in [
         RetainedShutdownCase::Activated,
@@ -370,6 +373,7 @@ fn complete_worker_shutdown_terminalizes_activated_and_pending_transition_packet
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|deferred-readiness-shutdown-v1"]
 fn actual_worker_deferred_readiness_keeps_absolute_target_across_a_scheduling_gap() {
     assert_eq!(
         actual_worker_shutdown(false, RetainedShutdownCase::DeferredWaitGap),
