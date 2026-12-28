@@ -81,6 +81,15 @@ jobs:
           python -m ci.pkthere_ci authority-audit-deep
           --log authority-audit.log
 
+      - name: Retain failed authority-audit diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: authority-diagnostics
+          path: authority-audit.log
+          retention-days: 7
+          if-no-files-found: warn
+
   allocation-audit:
     name: Source-bound Allocation Evidence (${{ matrix.os }})
     strategy:
@@ -112,6 +121,15 @@ jobs:
         run: >-
           python -m ci.pkthere_ci allocation-audit
           --log allocation-audit.log
+
+      - name: Retain failed allocation-audit diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: allocation-${{ matrix.os }}-diagnostics
+          path: allocation-audit.log
+          retention-days: 7
+          if-no-files-found: warn
 
   msrv:
     name: Rust 1.98.0 MSRV
@@ -175,8 +193,8 @@ jobs:
           name: macos-profile-portable
           path: |
             macos-profile.log
-            macos-profile-artifacts
-            target/macos_profile
+            macos-profile-artifacts/**/*.json
+            macos-profile-artifacts/**/sanitized-environment.txt
           if-no-files-found: error
 
   miri-production-units:
@@ -261,7 +279,6 @@ jobs:
           name: native-${{ matrix.os }}
           path: |
             native-platform-*.log
-            ${{ matrix.app_source }}
           if-no-files-found: warn
 
   stress-release:
@@ -298,6 +315,15 @@ jobs:
           python -m ci.pkthere_ci release-stress
           --log release-stress.log
 
+      - name: Retain failed release-stress diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stress-${{ matrix.os }}-diagnostics
+          path: release-stress.log
+          retention-days: 7
+          if-no-files-found: warn
+
   aarch64-musl:
     name: Portable aarch64 musl artifact
     runs-on: ubuntu-latest
@@ -328,8 +354,9 @@ jobs:
         with:
           name: aarch64-musl
           path: |
-            cross-artifacts
-            target/aarch64-unknown-linux-musl/release
+            cross-artifacts/*.log
+            cross-artifacts/*.json
+            cross-artifacts/repository-records/*.json
           if-no-files-found: error
 
   alpine-socket-reality:
