@@ -5,7 +5,6 @@ use crate::flow_state::reset_client_flow_for_test;
 use crate::flow_state::tests::SessionKey;
 use crate::flow_state::tests::TxHandshakeAckExecutionV1;
 use crate::flow_state::tests::handshake::retry_backoff;
-use crate::flow_state::tests::session_authority::TxSessionDepletionV1;
 use crate::flow_state::tests::session_authority::TxSessionRolloverExecutionV1;
 use crate::flow_state::tests::session_pool_tests::{
     execute_tx_rollover_for_test, exhaust_installed_sequence_space,
@@ -17,6 +16,7 @@ use crate::flow_state::{
     PreparedBufferedTxRolloverRequestV1, PreparedTxSessionIdentityV1,
     TxBufferedRolloverCompletionV1,
 };
+use crate::net::flow_state::session_authority::TxSessionDepletionV1;
 use crate::net::framing_shim::ICMP_TUNNEL_SHIM_MAX_LEN;
 use crate::net::framing_shim::IcmpTunnelControl;
 use crate::net::framing_shim::IcmpTunnelControl::ChallengeAck;
