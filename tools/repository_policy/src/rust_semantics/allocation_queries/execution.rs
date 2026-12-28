@@ -342,10 +342,12 @@ impl<'a, 'index> Execution<'a, 'index> {
                         .as_ref()
                         .map(|init| self.expression(function, &init.expr, environment, measured))
                         .unwrap_or_default();
-                    if matches!(value, Value::Unknown)
-                        && let syn::Pat::Type(typed) = &local.pat
-                    {
-                        value = self.local_type(function, &typed.ty, environment);
+                    if let syn::Pat::Type(typed) = &local.pat {
+                        // A counter can return (opaque_owner, exact_count).
+                        // Fill only unknown leaves. Never replace an observed
+                        // foreign owner, reference or count with an annotation.
+                        let declared = self.local_type(function, &typed.ty, environment);
+                        fill_local_types(&mut value, declared);
                     }
                     self.bind_pattern(function, &local.pat, value, environment);
                     result = Value::Unknown;
@@ -1202,6 +1204,19 @@ fn path_parts(path: &syn::Path) -> Vec<String> {
         .iter()
         .map(|segment| segment.ident.to_string())
         .collect()
+}
+
+fn fill_local_types(actual: &mut Value, declared: Value) {
+    let mut pending = vec![(actual, declared)];
+    while let Some((value, annotation)) = pending.pop() {
+        match (value, annotation) {
+            (leaf @ Value::Unknown, ty) => *leaf = ty,
+            (Value::Tuple(fields), Value::Tuple(types)) if fields.len() == types.len() => {
+                pending.extend(fields.iter_mut().zip(types));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn merge_result(declared: Value, actual: Value) -> Value {

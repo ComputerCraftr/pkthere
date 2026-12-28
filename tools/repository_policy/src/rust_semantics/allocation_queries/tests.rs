@@ -1224,3 +1224,21 @@ fn allocation_vector_setup_requires_eager_unshadowed_elements() {
         );
     }
 }
+
+#[test]
+fn measured_tuple_fills_only_unknown_nominal_leaves() {
+    for (factory, expected) in [
+        ("opaque()", true),
+        ("crate::decoy::Owner", false),
+        ("&Active", false),
+    ] {
+        let proof = format!(
+            "#[test] fn proof() {{ let (owner, setup): (Active, usize) = raw_measure(|| {factory}); let (_, count) = raw_measure(|| drop(owner)); assert_eq!(count, 0); }}"
+        );
+        assert_eq!(binds(&proof, "drop"), expected, "{proof}");
+    }
+    assert!(!binds(
+        "#[test] fn proof() { let (owner, setup): (Active, usize) = raw_measure(|| opaque()); let (_, count) = raw_measure(|| drop(owner)); assert_eq!(setup, 0); }",
+        "drop",
+    ));
+}
