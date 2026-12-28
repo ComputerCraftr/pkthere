@@ -4,6 +4,7 @@ mod availability;
 mod contract;
 mod creation;
 mod disconnect;
+mod fingerprint;
 mod icmp_dgram;
 mod implementation;
 mod lifecycle;
@@ -12,20 +13,14 @@ mod raw;
 mod reuse_port;
 mod serving_error;
 
-use crate::socket_reality::case::RealityCase;
 pub(crate) use availability::classify_creation_failure;
 pub use availability::verify_requirement;
+pub use fingerprint::execution_fingerprint;
 pub use implementation::verify;
 pub use model::{
     DerivedFacts, RawIdObservation, RealityCaseTerminalResultV1, RealityExecutionFingerprintV1,
     VerificationError, VerificationErrorKind, VerifiedReality,
 };
-
-pub fn execution_fingerprint(
-    requested: RealityCase,
-) -> Result<RealityExecutionFingerprintV1, VerificationError> {
-    implementation::execution_fingerprint(requested)
-}
 
 use pkthere_socket_policy::v1::{SocketEvidenceKey, SocketRole};
 use serde_json::Value;

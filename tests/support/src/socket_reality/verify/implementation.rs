@@ -1,3 +1,4 @@
+use super::execution_fingerprint;
 use super::parse_evidence_key;
 use crate::packet_diagnostics::{DiagnosticLogIndex, TraceKey, trace_key};
 use crate::socket_reality::case::SocketCreationPath::WindowsProtocolZeroCapture;
@@ -20,8 +21,8 @@ use crate::socket_reality::verify::lifecycle::verify_lifecycle;
 use crate::socket_reality::verify::model::RawConnectedFilteringEvidence::NotMeasured as RawConnectedFilteringEvidenceNotMeasured;
 use crate::socket_reality::verify::model::RawDestinationPacketInfoEvidence::NotMeasured as RawDestinationPacketInfoEvidenceNotMeasured;
 use crate::socket_reality::verify::model::{
-    DerivedFacts, RawIdObservation, RealityCaseTerminalResultV1, RealityExecutionFingerprintV1,
-    VerificationError, VerificationErrorKind, VerifiedReality,
+    DerivedFacts, RawIdObservation, RealityCaseTerminalResultV1, VerificationError,
+    VerificationErrorKind, VerifiedReality,
 };
 use crate::socket_reality::verify::raw::verify_forwarder_kernel_evidence;
 use crate::socket_reality::verify::reuse_port::verify_listener_owner_replacement;
@@ -43,8 +44,6 @@ use pkthere_wire::packet_headers::{
 use serde_json::Value;
 use socket2::Domain;
 use std::net::SocketAddr;
-use std::process::Command;
-
 pub fn verify(
     requested: RealityCase,
     evidence: &RealityEvidence,
@@ -168,56 +167,6 @@ pub(super) fn verify_observation(
         policy,
         facts,
         terminal_result,
-    })
-}
-
-pub(crate) fn execution_fingerprint(
-    requested: RealityCase,
-) -> Result<RealityExecutionFingerprintV1, VerificationError> {
-    #[cfg(unix)]
-    let mut command = {
-        let mut command = Command::new("uname");
-        command.args(["-s", "-r", "-m"]);
-        command
-    };
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = Command::new("cmd");
-        command.args(["/D", "/C", "ver"]);
-        command
-    };
-    #[cfg(not(any(unix, windows)))]
-    let mut command = {
-        let mut command = Command::new("uname");
-        command.args(["-s", "-r", "-m"]);
-        command
-    };
-    let output = command.output().map_err(|io_error| {
-        error(format!(
-            "could not collect exact kernel identity for socket reality: {io_error}"
-        ))
-    })?;
-    if !output.status.success() {
-        return Err(error(format!(
-            "kernel identity command failed for socket reality: {:?}",
-            output.status.code()
-        )));
-    }
-    let kernel_release = String::from_utf8(output.stdout)
-        .map_err(|utf8_error| error(format!("kernel identity was not UTF-8: {utf8_error}")))?
-        .trim()
-        .to_owned();
-    if kernel_release.is_empty() {
-        return Err(error(
-            "kernel identity command returned an empty fingerprint",
-        ));
-    }
-    Ok(RealityExecutionFingerprintV1 {
-        os: std::env::consts::OS,
-        architecture: std::env::consts::ARCH,
-        kernel_release,
-        requested_case: requested,
-        requested_socket: requested.socket_create_spec(),
     })
 }
 
