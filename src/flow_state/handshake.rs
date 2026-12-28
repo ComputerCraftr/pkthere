@@ -7,6 +7,9 @@ use super::{
 use crate::authority::ControlPlaneCellGuardV1;
 use crate::authority::ControlPlaneCellV1;
 use crate::authority::tags::SessionPoolTxV1;
+use crate::deferred_observability::DiagnosticLevelV1::Error;
+use crate::deferred_observability::DiagnosticReasonV1::ProtocolState;
+use crate::deferred_observability::publish_worker_reason;
 use crate::flow_state::ReplyIdControlCompletionAuthorityV1;
 use crate::flow_state::runtime::handshake_control_send::ControlSendTerminalEvidenceV1;
 use crate::flow_state::runtime::handshake_control_send::TerminalizedReplyIdControlSendV1;
@@ -603,6 +606,16 @@ impl BoundHandshakeControlSendCoreV1<'_> {
                 }
             };
         }
+        // Record the exact rejected lifecycle edge before its common stale
+        // result reaches the control plane. This is diagnostic evidence only;
+        // it neither changes nor authorizes the terminal disposition.
+        macro_rules! stale {
+            ($edge:expr, $evidence:expr $(,)?) => {{
+                publish_worker_reason(Error, ProtocolState, [0x5458_5354, $edge, 0, 0])
+                    .discard_observational();
+                terminal!(ReplyIdControlSendCompletion::Stale, $evidence)
+            }};
+        }
         if sessions.control.control_lease_epoch_exhausted
             || transaction.control_lease_epoch() != sessions.control.control_lease_epoch
         {
@@ -613,26 +626,17 @@ impl BoundHandshakeControlSendCoreV1<'_> {
         }
         if transaction.is_generation_advance() {
             let Some(advance) = sessions.pool.upstream_generation_advance.as_mut() else {
-                return Ok(terminal!(
-                    ReplyIdControlSendCompletion::Stale,
-                    transaction.into_terminal(),
-                ));
+                return Ok(stale!(1, transaction.into_terminal()));
             };
             if advance.current != transaction.session_key() {
-                return Ok(terminal!(
-                    ReplyIdControlSendCompletion::Stale,
-                    transaction.into_terminal(),
-                ));
+                return Ok(stale!(2, transaction.into_terminal()));
             }
             let sequence_terminal = advance
                 .control
                 .bind_terminal(transaction.attempt)
                 .terminalize()?;
             if !sequence_terminal.applied() {
-                return Ok(terminal!(
-                    ReplyIdControlSendCompletion::Stale,
-                    sequence_terminal.into_terminal(),
-                ));
+                return Ok(stale!(3, sequence_terminal.into_terminal()));
             }
             return Ok(terminal!(
                 ReplyIdControlSendCompletion::RetryScheduled,
@@ -655,10 +659,7 @@ impl BoundHandshakeControlSendCoreV1<'_> {
                         .bind_terminal(transaction.attempt)
                         .terminalize()?;
                     if !sequence_terminal.applied() {
-                        return Ok(terminal!(
-                            ReplyIdControlSendCompletion::Stale,
-                            sequence_terminal.into_terminal(),
-                        ));
+                        return Ok(stale!(4, sequence_terminal.into_terminal()));
                     }
                     // A late syscall completion releases the in-flight send;
                     // bound maintenance then consumes expiry and arena finality.
@@ -667,24 +668,23 @@ impl BoundHandshakeControlSendCoreV1<'_> {
                         sequence_terminal.into_terminal(),
                     ));
                 }
-                return Ok(terminal!(
-                    ReplyIdControlSendCompletion::Stale,
-                    transaction.into_terminal(),
-                ));
+                return Ok(stale!(5, transaction.into_terminal()));
             }
-            return Ok(terminal!(
+            return Ok(
                 if sessions
                     .pool
                     .upstream_ready_sessions
                     .iter()
                     .any(|session| session.session_key == transaction.session_key())
                 {
-                    ReplyIdControlSendCompletion::HandshakeAdvanced
+                    terminal!(
+                        ReplyIdControlSendCompletion::HandshakeAdvanced,
+                        transaction.into_terminal()
+                    )
                 } else {
-                    ReplyIdControlSendCompletion::Stale
+                    stale!(6, transaction.into_terminal())
                 },
-                transaction.into_terminal(),
-            ));
+            );
         }
         let completion = match &mut sessions.control.upstream_reply_id_handshake {
             ReplyIdHandshake::Pending {
@@ -697,10 +697,7 @@ impl BoundHandshakeControlSendCoreV1<'_> {
             {
                 let sequence_terminal = control.bind_terminal(transaction.attempt).terminalize()?;
                 if !sequence_terminal.applied() {
-                    return Ok(terminal!(
-                        ReplyIdControlSendCompletion::Stale,
-                        sequence_terminal.into_terminal(),
-                    ));
+                    return Ok(stale!(7, sequence_terminal.into_terminal()));
                 }
                 return Ok(terminal!(
                     ReplyIdControlSendCompletion::RetryScheduled,
@@ -716,7 +713,7 @@ impl BoundHandshakeControlSendCoreV1<'_> {
             {
                 ReplyIdControlSendCompletion::HandshakeAdvanced
             }
-            _ => ReplyIdControlSendCompletion::Stale,
+            _ => return Ok(stale!(8, transaction.into_terminal())),
         };
         Ok(terminal!(completion, transaction.into_terminal(),))
     }
