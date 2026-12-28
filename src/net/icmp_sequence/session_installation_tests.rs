@@ -8,7 +8,9 @@ use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::app_runtime::SequenceControlWorkspaceDimensionV1;
 use crate::cli::IcmpReplyIdRequest::Default;
 use crate::cli::SupportedProtocol::UDP;
-use crate::flow_state::{FlowRuntimeStateV1, TxHandshakeAckExecutionV1, send_due_control_at};
+use crate::flow_state::{
+    ClientFlowTransactionV1, FlowRuntimeStateV1, TxHandshakeAckExecutionV1, send_due_control_at,
+};
 use crate::flow_state::{TxPoolMaintenanceAttemptV1, activate_upstream_session};
 use crate::net::framing_shim::{SessionId, SessionKey};
 use crate::net::icmp_sequence::send_completion::TransmitSessionStatus::Active;
@@ -399,4 +401,14 @@ fn abandoned_worker_sequence_set_retains_both_directional_capabilities() {
     );
     client.retire_control_plane();
     upstream.retire_control_plane();
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-client-flow-transaction|drop"]
+fn abandoned_client_flow_reservation_excludes_a_successor_without_allocating() {
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let writer: ClientFlowTransactionV1<'_> = flow.reserve_client_flow();
+    let ((), allocations) = count_allocations(|| drop(writer));
+    assert_eq!(allocations, 0);
+    assert!(flow.try_reserve_client_flow().is_err());
 }

@@ -178,6 +178,7 @@ impl<Gate: AtomicBoolAuthority, Word: AtomicObservationWord>
 }
 
 impl<Gate, Word, const N: usize> Drop for ReadyPublicationFinalityV1<'_, Gate, Word, N> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-ready-publication-finality|drop"]
     fn drop(&mut self) {
         if self.armed {
             #[cfg(not(test))]
@@ -189,6 +190,7 @@ impl<Gate, Word, const N: usize> Drop for ReadyPublicationFinalityV1<'_, Gate, W
 }
 
 impl<Gate, Word, const N: usize> Drop for ReadyCandidateStartGuardV1<'_, Gate, Word, N> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-ready-candidate-start|drop"]
     fn drop(&mut self) {
         if self.armed {
             #[cfg(not(test))]
@@ -429,13 +431,34 @@ impl FlowRuntimeStateV1 {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::{
-        CompletedReadyObservationV1, ReadyPublicationFinalityCoreV1, ReadyPublicationObservationV1,
+        CompletedReadyObservationV1, ReadyCandidateStartGuardV1, ReadyPublicationFinalityCoreV1,
+        ReadyPublicationFinalityV1, ReadyPublicationObservationV1,
     };
     use crate::allocation_test_support::count_allocations;
     use crate::authority::AuthorityAtomic;
     use crate::authority::tags::DiagnosticCounter;
     use crate::flow_state::{FlowRuntimeStateV1, SessionPoolSnapshot};
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-ready-publication-finality|drop"]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-ready-candidate-start|drop"]
+    fn abandoned_publication_and_candidate_each_exclude_both_successors() {
+        let first = ReadyPublicationFinalityCoreV1::new();
+        let second = ReadyPublicationFinalityCoreV1::new();
+        let publication: ReadyPublicationFinalityV1<'_> = first.try_claim().unwrap();
+        let candidate: ReadyCandidateStartGuardV1<'_> = second.try_claim_candidate_start().unwrap();
+        let ((), allocations) = count_allocations(|| {
+            drop(publication);
+            drop(candidate);
+        });
+        assert_eq!(allocations, 0);
+        for core in [&first, &second] {
+            assert!(core.try_claim().is_none());
+            assert!(core.try_claim_candidate_start().is_none());
+            assert!(core.observe_if_final().is_err());
+        }
+    }
 
     #[test]
     #[doc = "pkthere-allocation-supplement|ready-observation-coherence-v1"]

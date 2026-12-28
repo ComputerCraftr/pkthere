@@ -7,9 +7,10 @@ use std::sync::Arc;
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-runtime-handshake-control-send-boundreplyidcontrolsocketaccounting-drop|drop"]
 fn armed_bound_control_accounting_drop_is_fixed_and_retains_exact_context_evidence() {
     let probe = Arc::new(());
-    let owner = BoundReplyIdControlSocketAccountingV1::retained_only_for_allocation_test(
-        Arc::clone(&probe),
-    );
+    let owner: BoundReplyIdControlSocketAccountingV1<'_, '_, '_, '_> =
+        BoundReplyIdControlSocketAccountingV1::retained_only_for_allocation_test(Arc::clone(
+            &probe,
+        ));
     assert_eq!(Arc::strong_count(&probe), 2);
     let ((), allocations) = count_allocations(|| drop(owner));
     assert_eq!(allocations, 0);

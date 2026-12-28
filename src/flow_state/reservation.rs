@@ -932,6 +932,7 @@ impl CommittedClientFlowTopology<'_, '_> {
 }
 
 impl Drop for ClientFlowTransactionV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-client-flow-transaction|drop"]
     fn drop(&mut self) {
         if self.resources.pending_visibility.is_some()
             || self.resources.topology.is_some()
