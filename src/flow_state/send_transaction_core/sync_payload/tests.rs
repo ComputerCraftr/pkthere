@@ -607,9 +607,6 @@ fn sync_payload_permit_normal_terminal_restores_exact_owner_once() {
 
 #[test]
 #[doc = "pkthere-evidence|sync-payload-exact-permit-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
-#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadpermit-drop|drop"]
-#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadabsent-drop|drop"]
-#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncsendtask-drop|drop"]
 fn exact_sync_payload_claim_and_restore_allocates_nothing() {
     super::reset_bound_icmp_datagram_abandonments_v1();
     let mut bootstrap =
@@ -661,6 +658,66 @@ fn exact_sync_payload_claim_and_restore_allocates_nothing() {
     assert_eq!(super::bound_icmp_datagram_abandonments_v1(), 2);
     assert_eq!(task.payload().map(BufferedPayload::payload_len), Some(5));
     worker.complete(task).expect("complete exact task");
+}
+
+#[cfg(all(not(loom), not(miri)))]
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadpermit-drop|drop"]
+fn armed_payload_permit_abandonment_retains_packet_without_heap_work() {
+    super::reset_bound_icmp_datagram_abandonments_v1();
+    let mut bootstrap =
+        sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");
+    let mut worker = bootstrap.take_worker(0).expect("worker owner");
+    let _control = bootstrap.take_control_plane().expect("control owner");
+    worker
+        .admit_or_supersede(payload(b"retained"))
+        .expect_admitted("install packet");
+    let task = begin_due_attempt(&mut worker).expect("actual send task");
+    let owner: super::WorkerSyncPayloadPermitV1 = task
+        .claim_payload_for_send()
+        .expect_present("actual payload permit");
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(super::bound_icmp_datagram_abandonments_v1(), 1);
+}
+
+#[cfg(all(not(loom), not(miri)))]
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadabsent-drop|drop"]
+fn armed_absent_payload_abandonment_retains_task_without_heap_work() {
+    super::reset_bound_icmp_datagram_abandonments_v1();
+    let mut bootstrap =
+        sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");
+    let mut worker = bootstrap.take_worker(0).expect("worker owner");
+    let _control = bootstrap.take_control_plane().expect("control owner");
+    let task = begin_due_attempt(&mut worker).expect("actual empty send task");
+    let owner: super::WorkerSyncPayloadAbsentV1 = match task.claim_payload_for_send() {
+        WorkerSyncPayloadClaimV1::Absent(owner) => owner,
+        WorkerSyncPayloadClaimV1::Present(_) => panic!("empty task fabricated a payload"),
+    };
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
+    assert_eq!(super::bound_icmp_datagram_abandonments_v1(), 1);
+}
+
+#[cfg(all(not(loom), not(miri)))]
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncsendtask-drop|drop"]
+fn armed_sync_send_task_abandonment_retains_packet_without_heap_work() {
+    let mut bootstrap =
+        sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");
+    let mut worker = bootstrap.take_worker(0).expect("worker owner");
+    let _control = bootstrap.take_control_plane().expect("control owner");
+    worker
+        .admit_or_supersede(payload(b"retained"))
+        .expect_admitted("install packet");
+    let owner: super::WorkerSyncSendTaskV1 =
+        begin_due_attempt(&mut worker).expect("actual send task");
+    let (((), allocations), frees) = count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0);
+    assert_eq!(frees, 0);
 }
 
 #[test]
