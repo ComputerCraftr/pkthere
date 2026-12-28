@@ -413,6 +413,41 @@ impl<'socket> ActiveIoGuard<'socket> {
             publish_process_fatal_static("active socket I/O terminal release lost its epoch lane");
         }
     }
+
+    fn into_readiness_pin(mut self) -> ReadinessPollPinV1<'socket> {
+        ReadinessPollPinV1 {
+            permit: self.permit.take(),
+        }
+    }
+}
+
+/// Pins only the kernel poll registration, not socket I/O authority. A
+/// topology writer must observe this lane drained before closing the fd.
+#[must_use = "the readiness poll pin must release after the kernel wait"]
+#[doc = "pkthere-semantic-classification|lifecycle-finality-owner"]
+struct ReadinessPollPinV1<'socket> {
+    permit: Option<ManuallyDrop<SocketEpochLanePermit<'socket>>>,
+}
+
+impl ReadinessPollPinV1<'_> {
+    fn release(mut self) {
+        let permit = self.permit.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("readiness poll pin lost its epoch permit")
+        });
+        if ManuallyDrop::into_inner(permit).release().is_err() {
+            publish_process_fatal_static("readiness poll pin lost its epoch lane");
+        }
+    }
+}
+
+impl Drop for ReadinessPollPinV1<'_> {
+    #[doc = "pkthere-allocation-owner|allocation-drop-net-managed-socket-readinesspollpin-drop|drop"]
+    fn drop(&mut self) {
+        if self.permit.is_some() {
+            #[cfg(not(test))]
+            latch_emergency_failure_code(epoch_lane_emergency_failure_code(6));
+        }
+    }
 }
 
 #[repr(align(128))]
@@ -470,15 +505,13 @@ pub(crate) struct ManagedReadinessObservationV1<'socket> {
     wake_ready: bool,
 }
 
-/// Owns only an advisory poll registration and its exact logical owner borrow.
-/// The descriptor lease has already been released; only revalidation of the
-/// eventual observation may acquire receive authority again.
+/// Owns an exact logical owner borrow and epoch. The descriptor is reacquired
+/// and pinned only while the kernel readiness wait is in progress.
 #[must_use]
 struct PreparedManagedReadinessPollV1<'socket> {
     socket: &'socket ManagedSocket,
     owner: &'socket mut WorkerSocketIoOwnerV1,
     epoch: u64,
-    registration: platform::PreparedReadinessPollV1,
 }
 
 #[must_use = "bound managed receive must execute its exact readiness and buffer authority"]
@@ -671,6 +704,19 @@ impl TopologyAuthorityLeaseV1<'_> {
     #[inline]
     pub(crate) const fn epoch(&self) -> u64 {
         self.published.epoch()
+    }
+}
+
+impl<'socket> TopologyAuthorityLeaseV1<'socket> {
+    fn into_readiness_pin(mut self) -> ReadinessPollPinV1<'socket> {
+        let authority = self._authority.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("readiness lease lost audit authority")
+        });
+        ManuallyDrop::into_inner(authority).terminal_release();
+        let active = self._active_io.take().unwrap_or_else(|| {
+            fatal_invariant_or_shutdown_static("readiness lease lost epoch permit")
+        });
+        ManuallyDrop::into_inner(active).into_readiness_pin()
     }
 }
 

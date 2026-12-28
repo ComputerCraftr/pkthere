@@ -71,9 +71,8 @@ fn poll_timeout_millis(timeout: Duration) -> i32 {
     timeout.as_millis().min(i32::MAX as u128) as i32
 }
 
-/// Poll registration is advisory, not descriptor access authority. Closing or
-/// reusing this numeric handle can only produce a stale wake/error; the caller
-/// must freshly admit the exact socket epoch before receiving any bytes.
+/// Poll registration is advisory. The caller pins its descriptor epoch until
+/// the kernel wait returns, and must revalidate before receiving any bytes.
 #[must_use]
 pub(super) struct PreparedReadinessPollV1 {
     #[cfg(unix)]

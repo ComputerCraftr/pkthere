@@ -904,14 +904,12 @@ impl ManagedSocket {
         let lane = io_owner.lane();
         let io_borrow = io_owner.borrow_for(self)?;
         let lease = self.acquire_io_lease(IoKind::Receive, lane, Some(io_borrow))?;
-        let registration = platform::PreparedReadinessPollV1::capture(lease.descriptor());
         let epoch = lease.epoch();
         lease.release();
         Ok(PreparedManagedReadinessPollV1 {
             socket: self,
             owner: io_owner,
             epoch,
-            registration,
         })
     }
 
@@ -961,7 +959,20 @@ impl<'socket> PreparedManagedReadinessPollV1<'socket> {
         wake: &std::net::UdpSocket,
         deadline: Instant,
     ) -> io::Result<ManagedReadinessObservationV1<'socket>> {
-        let (packet_ready, wake_ready) = self.registration.wait_until(wake, deadline)?;
+        let lane = self.owner.lane();
+        let io_borrow = self.owner.borrow_for(self.socket)?;
+        let lease = self
+            .socket
+            .acquire_io_lease(IoKind::Receive, lane, Some(io_borrow))?;
+        if lease.epoch() != self.epoch {
+            lease.release();
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        let registration = platform::PreparedReadinessPollV1::capture(lease.descriptor());
+        let pin = lease.into_readiness_pin();
+        let result = registration.wait_until(wake, deadline);
+        pin.release();
+        let (packet_ready, wake_ready) = result?;
         Ok(ManagedReadinessObservationV1 {
             socket: self.socket,
             owner: self.owner,

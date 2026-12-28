@@ -8,7 +8,7 @@ use crate::cli::MAX_FORWARDING_THREADS;
 use crate::cli::{RuntimeConfig, TimeoutAction, WorkerFlowMode};
 use crate::control_plane::{
     ControlSyncPayloadsV1, IcmpSequenceControlOwnersV1, MaintenanceRepairPermitV1,
-    PendingWorkerPublicationV1, WorkerSendPublicationCoordinatorV1,
+    PendingWorkerPublicationV1, WorkerControlWakePermitV1, WorkerSendPublicationCoordinatorV1,
 };
 use crate::deferred_observability::{
     DiagnosticLevelV1::{Error, Warning},
@@ -356,6 +356,7 @@ impl<'owners> PreparedWatchdogClearV1<'owners> {
                 coordinator: self.coordinator.take(),
             })),
             Err(error) => {
+                let retryable = error.class() == RetryableContention;
                 self.worker_sequences
                     .take()
                     .unwrap_or_else(|| {
@@ -364,6 +365,9 @@ impl<'owners> PreparedWatchdogClearV1<'owners> {
                         )
                     })
                     .retire_control_plane();
+                if retryable && let Some(flow) = self.flow_owner.as_ref() {
+                    flow.notify_worker_control_plane(WorkerControlWakePermitV1::new());
+                }
                 drop(self.flow_owner.take());
                 self.reservation
                     .take()
@@ -374,7 +378,7 @@ impl<'owners> PreparedWatchdogClearV1<'owners> {
                     })
                     .cancel_unpublished()
                     .map_err(|_| WatchdogIdleFailureV1::ReservationCompletion)?;
-                if error.class() == RetryableContention {
+                if retryable {
                     Ok(Err(WatchdogNoPublicationV1::NotDue))
                 } else {
                     Err(WatchdogIdleFailureV1::ClientFlowClear(

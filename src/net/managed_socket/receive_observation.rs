@@ -289,6 +289,7 @@ mod readiness_wait_tests {
     use socket2::Socket;
     use std::io;
     use std::net::{Ipv4Addr, UdpSocket};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     fn managed(socket: UdpSocket) -> ManagedSocket {
@@ -304,6 +305,75 @@ mod readiness_wait_tests {
             .bind_authority_identity(SocketRole::Listener, 0, 1, false)
             .expect("exact socket authority");
         socket
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-readinesspollpin-drop|drop"]
+    fn abandoned_readiness_pin_emits_only_fixed_allocation_free_evidence() {
+        let socket = managed(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind listener"));
+        let mut owner = PreparedWorkerSocketIoOwnerV1::prepare(&socket, 0)
+            .expect("prepare worker owner")
+            .activate();
+        let borrow = owner.borrow_for(&socket).expect("bind worker lane");
+        let lease = socket
+            .acquire_io_lease(
+                super::super::IoKind::Receive,
+                SocketIoLane::Worker(0),
+                Some(borrow),
+            )
+            .expect("acquire readiness lane");
+        let pin: super::super::ReadinessPollPinV1<'_> = lease.into_readiness_pin();
+        let ((), allocations) = count_allocations(|| drop(pin));
+        assert_eq!(allocations, 0);
+        // The test intentionally abandons the armed lane, so it cannot be
+        // returned as a normal worker resource.
+        std::mem::forget(owner);
+        std::mem::forget(socket);
+    }
+
+    #[test]
+    fn readiness_pin_blocks_physical_retirement_until_kernel_wait_returns() {
+        let original = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind listener");
+        let address = original.local_addr().expect("listener address");
+        let socket = managed(original);
+        let waiter_socket = socket.clone();
+        let wake = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("wake receiver");
+        let wake_address = wake.local_addr().expect("wake address");
+        let notifier = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("wake sender");
+        let waiter = thread::spawn(move || {
+            let mut owner = PreparedWorkerSocketIoOwnerV1::prepare(&waiter_socket, 0)
+                .expect("prepare worker owner")
+                .activate();
+            let observation = waiter_socket
+                .wait_until_readable_or_wake_deadline(
+                    &mut owner,
+                    &wake,
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .expect("wait for wake");
+            assert_eq!(observation.flags(), (false, true));
+            observation.release();
+            owner
+                .into_retired_control_plane()
+                .expect("return worker owner");
+            waiter_socket.terminal_release();
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !socket.io_lane_active_for_test(SocketIoLane::Worker(0)) {
+            assert!(Instant::now() < deadline, "readiness pin did not activate");
+            thread::yield_now();
+        }
+        assert!(matches!(
+            socket.reserve_replacement(),
+            Err(super::super::ManagedSocketError::TopologyBusy { .. })
+        ));
+        notifier.send_to(b"wake", wake_address).expect("wake poll");
+        waiter.join().expect("join waiter");
+        socket.retire().expect("retire after poll drains");
+        let replacement =
+            UdpSocket::bind(address).expect("bind replacement after physical poll release");
+        drop(replacement);
+        socket.terminal_release();
     }
 
     #[test]
@@ -329,17 +399,14 @@ mod readiness_wait_tests {
             .commit()
             .expect("advance actual socket epoch");
         let started = Instant::now();
-        let ((), allocations) = count_allocations(|| {
-            let observed = prepared.wait(&wake, Duration::from_millis(2)).unwrap();
-            assert_eq!(observed.flags(), (false, false));
-            match observed.revalidate() {
+        let ((), allocations) =
+            count_allocations(|| match prepared.wait(&wake, Duration::from_millis(2)) {
                 Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
-                Ok(lease) => {
-                    lease.release();
-                    panic!("old epoch admitted receive");
+                Ok(observed) => {
+                    observed.release();
+                    panic!("old epoch entered readiness poll");
                 }
-            }
-        });
+            });
         assert!(
             started.elapsed() < Duration::from_secs(1),
             "bounded advisory wait did not return"
@@ -368,18 +435,14 @@ mod readiness_wait_tests {
             .retire()
             .expect("physical retirement while advisory registration retained");
         let started = Instant::now();
-        let ((), allocations) = count_allocations(|| {
-            // A platform invalid-handle error grants no receive authority.
-            if let Ok(observed) = prepared.wait(&wake, Duration::from_millis(2)) {
-                match observed.revalidate() {
-                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::BrokenPipe),
-                    Ok(lease) => {
-                        lease.release();
-                        panic!("retired socket admitted receive");
-                    }
+        let ((), allocations) =
+            count_allocations(|| match prepared.wait(&wake, Duration::from_millis(2)) {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::BrokenPipe),
+                Ok(observed) => {
+                    observed.release();
+                    panic!("retired socket entered readiness poll");
                 }
-            }
-        });
+            });
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(allocations, 0);
         assert!(
@@ -440,17 +503,14 @@ mod readiness_wait_tests {
                 .unwrap();
             let mut bytes = [0; 7];
             assert_eq!(foreign.peek(&mut bytes).unwrap(), 7);
-            let ((), allocations) = count_allocations(|| {
-                let observed = prepared.wait(&wake, Duration::from_millis(2)).unwrap();
-                assert_eq!(observed.flags(), (true, false));
-                match observed.revalidate() {
+            let ((), allocations) =
+                count_allocations(|| match prepared.wait(&wake, Duration::from_millis(2)) {
                     Err(error) => assert_eq!(error.kind(), io::ErrorKind::BrokenPipe),
-                    Ok(lease) => {
-                        lease.release();
-                        panic!("reused descriptor admitted foreign receive");
+                    Ok(observed) => {
+                        observed.release();
+                        panic!("reused descriptor entered foreign readiness poll");
                     }
-                }
-            });
+                });
             assert_eq!(allocations, 0);
             assert_eq!(foreign.recv(&mut bytes).unwrap(), 7);
             assert_eq!(&bytes, b"foreign");
