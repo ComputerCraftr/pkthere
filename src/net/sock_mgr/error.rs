@@ -81,6 +81,7 @@ impl ManagerRecoveryFailure {
 pub(crate) struct ManagerFailureMessage {
     code: ManagerFailureCode,
     os_error: Option<i32>,
+    socket_detail: u8,
     recovery_failures: u8,
 }
 
@@ -89,14 +90,48 @@ impl ManagerFailureMessage {
         Self {
             code,
             os_error: None,
+            socket_detail: 0,
             recovery_failures: 0,
         }
     }
 
     pub(crate) fn with_io_error(code: ManagerFailureCode, source: &io::Error) -> Self {
+        let mut os_error = None;
+        let mut socket_detail = 0;
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(source);
+        // Foreign error sources may be cyclic. Bound diagnostic traversal
+        // even when the underlying failure does not have a finite chain.
+        for _ in 0..16 {
+            let Some(error) = current else { break };
+            if let Some(io_error) = error.downcast_ref::<io::Error>() {
+                os_error = os_error.or_else(|| io_error.raw_os_error());
+            }
+            if let Some(socket_error) = error.downcast_ref::<ManagedSocketError>() {
+                socket_detail = match socket_error {
+                    ManagedSocketError::TopologyBusy { .. } => 1,
+                    ManagedSocketError::TopologyReservationLost { .. } => 2,
+                    ManagedSocketError::TopologyQuiescenceLost { .. } => 3,
+                    ManagedSocketError::InvalidTransition { .. } => 4,
+                    ManagedSocketError::DescriptorOwnershipLost { .. } => 5,
+                    ManagedSocketError::DisconnectUnchanged { .. } => 6,
+                    ManagedSocketError::DisconnectChangedUnexpectedly { .. } => 7,
+                    ManagedSocketError::DisconnectIndeterminate { .. } => 8,
+                    ManagedSocketError::Syscall { .. } => 9,
+                    ManagedSocketError::NonblockingSetup(_) => 10,
+                    ManagedSocketError::PeerInspection(_) => 11,
+                    _ => 15,
+                };
+            }
+            current = if let Some(io_error) = error.downcast_ref::<io::Error>() {
+                io_error.get_ref().map(|inner| inner as _)
+            } else {
+                error.source()
+            };
+        }
         Self {
             code,
-            os_error: source.raw_os_error(),
+            os_error,
+            socket_detail,
             recovery_failures: 0,
         }
     }
@@ -287,7 +322,17 @@ impl ManagerError {
             Self::FlowTopology { .. } => 400,
             Self::FlowAuthority { .. } => 500,
             Self::Poisoned { .. } => 600,
-            Self::TransactionFailed { cause, .. } => 700 + cause.code.diagnostic_code(),
+            // The low ten bits preserve the existing manager category. Higher
+            // bits retain the nested managed-socket category and signed OS
+            // error without formatting or allocating on this failure path.
+            Self::TransactionFailed { cause, .. } => {
+                let os_error = cause
+                    .os_error
+                    .map_or(0, |code| u64::from(u32::from_ne_bytes(code.to_ne_bytes())));
+                700 + cause.code.diagnostic_code()
+                    + (u64::from(cause.socket_detail) << 10)
+                    + (os_error << 16)
+            }
         }
     }
 
@@ -378,7 +423,7 @@ impl From<FlowAuthorityError> for ManagerError {
 }
 #[cfg(test)]
 mod error_unit_tests {
-    use super::ManagerError;
+    use super::{ManagerError, ManagerFailureCode, ManagerFailureMessage};
     use crate::allocation_test_support::count_allocations;
     use crate::net::managed_socket::{AssociationOperation, ManagedSocketError};
     use crate::net::sock_mgr::StateVersion;
@@ -387,6 +432,22 @@ mod error_unit_tests {
     use crate::runtime_support::FailureClass;
     use crate::runtime_support::RuntimeFailure;
     use std::io;
+
+    #[test]
+    fn listener_failure_preserves_nested_socket_and_os_diagnostics() {
+        let source = io::Error::other(io::Error::other(ManagedSocketError::NonblockingSetup(
+            io::Error::from_raw_os_error(98),
+        )));
+        let cause =
+            ManagerFailureMessage::with_io_error(ManagerFailureCode::ListenerTransition, &source);
+        let error = ManagerError::TransactionFailed {
+            operation: "clear shared client flow",
+            cause,
+            journal: Vec::new(),
+        };
+        assert_eq!(error.diagnostic_code(), 705 + (10 << 10) + (98 << 16));
+        assert_eq!(error.class(), FailureClass::FatalInvariant);
+    }
 
     #[test]
     #[doc = "pkthere-allocation-supplement|causal-runtime-failure-manager-context"]
