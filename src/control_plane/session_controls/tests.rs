@@ -4,24 +4,32 @@ use super::{
     tx_pool_control_lanes_v1,
 };
 use crate::allocation_test_support::count_allocations;
+#[cfg(all(not(loom), not(miri)))]
+use crate::cli::SupportedProtocol;
+#[cfg(all(not(loom), not(miri)))]
+use crate::endpoint::LogicalEndpoint;
+#[cfg(all(not(loom), not(miri)))]
+use crate::flow_state::DeferredPeerControl;
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::framing_shim::ResetRequired;
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::icmp_sequence::{
+    DeferredDataControlOutcome, IcmpSequenceArenaOwnerV1, claim_prepared_outbound_session,
+    install_outbound_request_session,
+};
+#[cfg(all(not(loom), not(miri)))]
+use crate::net::packet_transaction::test_support::forwarding_handles;
+#[cfg(all(not(loom), not(miri)))]
+use crate::worker_support::{StableProtocolReservationV1, WorkerSendCapabilityV1};
+#[cfg(all(not(loom), not(miri)))]
+use std::num::NonZeroU64;
+#[cfg(all(not(loom), not(miri)))]
+use std::time::Instant;
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
 #[doc = "pkthere-allocation-evidence|allocation-drop-rejected-completed-control-request|drop"]
 fn rejected_actual_completed_reset_request_drops_without_heap_work() {
-    use crate::cli::SupportedProtocol;
-    use crate::endpoint::LogicalEndpoint;
-    use crate::flow_state::DeferredPeerControl;
-    use crate::net::framing_shim::ResetRequired;
-    use crate::net::icmp_sequence::{
-        DeferredDataControlOutcome, IcmpSequenceArenaOwnerV1, claim_prepared_outbound_session,
-        install_outbound_request_session,
-    };
-    use crate::net::packet_transaction::test_support::forwarding_handles;
-    use crate::worker_support::WorkerSendCapabilityV1;
-    use std::num::NonZeroU64;
-    use std::time::Instant;
-
     let zero = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let mut handles = forwarding_handles(SupportedProtocol::UDP, zero, zero);
     handles.route.upstream.upstream_local_filter =
