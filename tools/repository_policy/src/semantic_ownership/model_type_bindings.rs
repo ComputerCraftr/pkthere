@@ -256,6 +256,28 @@ impl ModeledTypeBindings {
         actual: &ModeledTypeShape,
         domain: &BTreeMap<String, bool>,
     ) -> Option<ModeledTraitImplementation> {
+        self.select_trait_impl(trait_identity, actual, domain, false)
+    }
+
+    /// Select a trait impl when every simple generic bound is independently
+    /// proven by a unique unbounded impl of an exact, bound-free trait.
+    /// Unsupported bounds, supertraits and where-clauses remain unproven.
+    pub fn unique_trait_impl_with_proven_bounds(
+        &self,
+        trait_identity: &ModeledTypeIdentity,
+        actual: &ModeledTypeShape,
+        domain: &BTreeMap<String, bool>,
+    ) -> Option<ModeledTraitImplementation> {
+        self.select_trait_impl(trait_identity, actual, domain, true)
+    }
+
+    fn select_trait_impl(
+        &self,
+        trait_identity: &ModeledTypeIdentity,
+        actual: &ModeledTypeShape,
+        domain: &BTreeMap<String, bool>,
+        prove_bounds: bool,
+    ) -> Option<ModeledTraitImplementation> {
         if trait_identity.target != self.target {
             return None;
         }
@@ -339,13 +361,37 @@ impl ModeledTypeBindings {
                 || candidate.item.modifiers.polarity.is_some()
                 || candidate.item.modifiers.defaultness.is_some()
                 || candidate.item.generics.where_clause.is_some()
-                || candidate
-                    .item
-                    .generics
-                    .type_params()
-                    .any(|parameter| !parameter.bounds.is_empty())
             {
                 return None;
+            }
+            for parameter in candidate.item.generics.type_params() {
+                if parameter.bounds.is_empty() {
+                    continue;
+                }
+                if !prove_bounds {
+                    return None;
+                }
+                let actual_parameter = substitutions.get(&parameter.ident.to_string())?;
+                for bound in &parameter.bounds {
+                    let syn::TypeParamBound::Trait(bound) = bound else {
+                        return None;
+                    };
+                    if bound.maybe.is_some() || bound.lifetimes.is_some() {
+                        return None;
+                    }
+                    let (bound_identity, declaration) =
+                        self.resolve(&candidate.module, &bound.path, domain)?;
+                    let syn::Item::Trait(declaration) = declaration else {
+                        return None;
+                    };
+                    if !declaration.generics.params.is_empty()
+                        || !declaration.supertraits.is_empty()
+                        || declaration.generics.where_clause.is_some()
+                    {
+                        return None;
+                    }
+                    self.unique_unbounded_trait_impl(&bound_identity, actual_parameter, domain)?;
+                }
             }
             if selected.is_some() {
                 return None;
@@ -985,5 +1031,143 @@ mod trait_impl_tests {
                     .is_none()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_impl_tests {
+    use super::ModeledTypeBindings;
+    use crate::lifecycle_policy::structural_query_tests::canonical_fixture;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn independently_proven_bound_selects_only_the_exact_concrete_owner() {
+        let fixture = canonical_fixture(&[
+            (
+                "Cargo.toml",
+                "[package]\nname='bounded-impl-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"
+                mod real {
+                    pub trait BoundV91 {} pub trait ActionV92 { fn act(&self); }
+                    pub struct WordV93; pub struct WrapperV94<T>(T);
+                    impl BoundV91 for WordV93 {}
+                    impl<T: BoundV91> ActionV92 for WrapperV94<T> { fn act(&self) {} }
+                }
+                mod decoy { pub struct WordV93; pub trait BoundV91 {} impl BoundV91 for WordV93 {} }
+                mod user { use crate::real::{ActionV92 as ActionV95, WordV93 as GoodV96, WrapperV94}; use crate::decoy::WordV93 as BadV97; }
+            "#,
+            ),
+        ]);
+        let source = fixture
+            .index
+            .sources()
+            .iter()
+            .find(|source| source.relative().ends_with("src/lib.rs"))
+            .unwrap();
+        let target = source
+            .owners()
+            .iter()
+            .find(|target| target.kinds.contains("lib"))
+            .unwrap();
+        let index = ModeledTypeBindings::new(&fixture.index, target).unwrap();
+        let domain = BTreeMap::from([
+            ("test".into(), true),
+            ("loom".into(), true),
+            ("miri".into(), false),
+        ]);
+        let module = ["user".into()];
+        let (trait_id, _) = index
+            .resolve(&module, &syn::parse_str("ActionV95").unwrap(), &domain)
+            .unwrap();
+        let good = index
+            .resolve_shape(
+                &module,
+                &syn::parse_str("WrapperV94<GoodV96>").unwrap(),
+                &domain,
+            )
+            .unwrap();
+        let bad = index
+            .resolve_shape(
+                &module,
+                &syn::parse_str("WrapperV94<BadV97>").unwrap(),
+                &domain,
+            )
+            .unwrap();
+        assert!(
+            index
+                .unique_unbounded_trait_impl(&trait_id, &good, &domain)
+                .is_none()
+        );
+        assert!(
+            index
+                .unique_trait_impl_with_proven_bounds(&trait_id, &good, &domain)
+                .is_some()
+        );
+        assert!(
+            index
+                .unique_trait_impl_with_proven_bounds(&trait_id, &bad, &domain)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn supertraits_and_unindexed_generated_tags_remain_unproven() {
+        let fixture = canonical_fixture(&[
+            (
+                "Cargo.toml",
+                "[package]\nname='unproved-bound-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"
+                trait ParentV91 {} trait BoundV92: ParentV91 {} trait ActionV93 {}
+                struct WordV94; struct WrapperV95<T>(T);
+                impl ParentV91 for WordV94 {} impl BoundV92 for WordV94 {}
+                impl<T: BoundV92> ActionV93 for WrapperV95<T> {}
+                macro_rules! generated { () => { struct HiddenV96; impl ParentV91 for HiddenV96 {} }; }
+                generated!();
+            "#,
+            ),
+        ]);
+        let source = fixture
+            .index
+            .sources()
+            .iter()
+            .find(|source| source.relative().ends_with("src/lib.rs"))
+            .unwrap();
+        let target = source
+            .owners()
+            .iter()
+            .find(|target| target.kinds.contains("lib"))
+            .unwrap();
+        let index = ModeledTypeBindings::new(&fixture.index, target).unwrap();
+        let domain = BTreeMap::from([
+            ("test".into(), true),
+            ("loom".into(), true),
+            ("miri".into(), false),
+        ]);
+        let (trait_id, _) = index
+            .resolve(&[], &syn::parse_str("ActionV93").unwrap(), &domain)
+            .unwrap();
+        let actual = index
+            .resolve_shape(
+                &[],
+                &syn::parse_str("WrapperV95<WordV94>").unwrap(),
+                &domain,
+            )
+            .unwrap();
+        assert!(
+            index
+                .unique_trait_impl_with_proven_bounds(&trait_id, &actual, &domain)
+                .is_none()
+        );
+        assert!(
+            index
+                .resolve_shape(&[], &syn::parse_str("HiddenV96").unwrap(), &domain)
+                .is_none()
+        );
     }
 }
