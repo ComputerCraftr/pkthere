@@ -359,6 +359,7 @@ fn cancelled_preparation_requires_prior_finality(weakened: bool, queued_reset: b
 #[cfg(not(loom))]
 #[test]
 #[doc = "pkthere-evidence|sync-cancelled-preparation-finality-admission|WORKER-PACKET-FINALITY-001|production-core|native"]
+#[doc = "pkthere-allocation-supplement|native-cancelled-preparation-predecessor-finality-v1"]
 fn cancelled_preparation_finalizes_old_packet_before_next_task() {
     for queued_reset in [false, true] {
         assert!(cancelled_preparation_requires_prior_finality(

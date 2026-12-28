@@ -944,6 +944,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
+    #[doc = "pkthere-allocation-supplement|native-retained-custody-ingress-progress-v1"]
     fn retained_iteration_services_real_reset_and_ingress_before_guard() {
         assert!(retained_iteration_composition(Scenario::Progress));
     }
@@ -1113,6 +1114,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
+    #[doc = "pkthere-allocation-supplement|native-retained-custody-invalidation-v1"]
     fn stale_prepared_generation_and_expired_slot_keep_exact_normal_finality() {
         for scenario in [Scenario::Reset, Scenario::ExpiredSlot] {
             assert!(retained_iteration_composition(scenario));
@@ -1121,6 +1123,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
+    #[doc = "pkthere-allocation-supplement|native-retained-custody-ready-publication-v1"]
     fn ready_reserve_publication_preserves_exact_active_prepared_send() {
         assert!(retained_iteration_composition(Scenario::ReadyPublication));
     }
@@ -1128,6 +1131,7 @@ mod tests {
     #[cfg(not(loom))]
     #[test]
     #[doc = "pkthere-evidence|persistent-tunneled-data-relay-finality-native|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
+    #[doc = "pkthere-allocation-supplement|native-retained-custody-relay-cancellation-v1"]
     fn persistent_tunneled_data_cancellation_consumes_its_bound_relay_once() {
         for scenario in [
             Scenario::RelayCancel,
