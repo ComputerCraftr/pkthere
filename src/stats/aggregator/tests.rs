@@ -1,9 +1,11 @@
-use super::StatsAggregator;
+use super::{StatsAggregator, StatsInitializationOwnerV1};
 use crate::allocation_test_support::{count_allocations, count_deallocations};
 use crate::control_plane::pending_control_wake_v1;
 use crate::deferred_observability::DiagnosticRuntimeV1;
+use crate::flow_state::FlowRuntimeStateV1;
 use crate::net::sock_mgr::SocketObservationLaneV1;
 use crate::net::sock_mgr::socket_observation_lane_v1;
+use crate::runtime_support::RuntimeFailure;
 use crate::stats::EWMA_LN_BETA;
 use crate::stats::ProducerSealResult;
 use crate::stats::STATS_LATENCY_QUEUE_CAPACITY_V1;
@@ -21,6 +23,7 @@ use crate::stats::test_support::record_send_at;
 use crate::stats::test_support::send_add;
 use crate::stats::{Stats, StatsRuntime};
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -198,6 +201,53 @@ fn stats_initialization_topology_failure_consumes_real_bootstrap_and_input_owner
     empty_stats.terminal_release();
     populated_recorders.terminal_release_for_test();
     populated_stats.terminal_release();
+}
+
+#[test]
+#[doc = "pkthere-allocation-evidence|allocation-drop-stats-aggregator-statsinitializationowner-drop|drop"]
+fn armed_stats_initialization_drop_retains_real_bootstrap_and_inputs_without_heap_work() {
+    let (stats, recorders, shared, bootstrap) = enabled_stats(1);
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let mut inputs = printer_inputs_for_test();
+    inputs.flow_states.push(Arc::clone(&flow));
+    let owner: StatsInitializationOwnerV1 =
+        StatsInitializationOwnerV1::new(ManuallyDrop::new(bootstrap), ManuallyDrop::new(inputs));
+    let retained = Arc::strong_count(&flow);
+    let (((), allocations), deallocations) =
+        count_deallocations(|| count_allocations(|| drop(owner)));
+    assert_eq!(allocations, 0, "armed initialization Drop allocated");
+    assert_eq!(
+        deallocations, 0,
+        "armed initialization Drop released owned storage"
+    );
+    assert_eq!(
+        Arc::strong_count(&flow),
+        retained,
+        "abandonment released its flow owner"
+    );
+    let _retained_outer_owners = ManuallyDrop::new((stats, recorders, shared, flow));
+}
+
+#[test]
+fn stats_initialization_failure_terminal_consumes_the_exact_real_input_owners() {
+    let (stats, recorders, shared, bootstrap) = enabled_stats(1);
+    let flow = Arc::new(FlowRuntimeStateV1::new());
+    let mut inputs = printer_inputs_for_test();
+    inputs.flow_states.push(Arc::clone(&flow));
+    let owner =
+        StatsInitializationOwnerV1::new(ManuallyDrop::new(bootstrap), ManuallyDrop::new(inputs));
+    let retained = Arc::strong_count(&flow);
+    let result = owner.fail(RuntimeFailure::fatal_static("test initialization failure"));
+    assert!(result.is_err());
+    assert_eq!(
+        Arc::strong_count(&flow),
+        retained - 1,
+        "failure terminal must release the exact input owner"
+    );
+    recorders.terminal_release_for_test();
+    drop(flow);
+    drop(shared);
+    stats.terminal_release();
 }
 
 #[test]
