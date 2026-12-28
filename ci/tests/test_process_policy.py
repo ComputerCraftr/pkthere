@@ -24,7 +24,6 @@ import pytest
 
 from ci.pkthere_ci import __main__ as runner_module
 from ci.pkthere_ci.candidate_plan import (
-    LocalExecutionOperation,
     candidate_plan_path,
     load_catalog,
     local_execution_operations,
@@ -46,7 +45,7 @@ from ci.pkthere_ci.miri_manifest import MiriBoundarySelection
 from ci.pkthere_ci.platform_result import verify_platform_ci_result
 from ci.pkthere_ci.platform_selection import NativePlatform, native_platform
 from ci.pkthere_ci.provenance import sha256_file
-from ci.pkthere_ci.runner import TestRunner, _validate_local_operations
+from ci.pkthere_ci.runner import TestRunner
 from ci.pkthere_ci.selection_arguments import CargoTestSelection, ExecutionIsolation
 from ci.pkthere_ci.test_manifest import (
     catalog_owned_test_names,
@@ -105,74 +104,93 @@ def local_commit_plan() -> dict[str, object]:
     return {"candidate_tree": "tree", "local_execution_operations": rows}
 
 
+def _public_local_plan_runner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plan: dict[str, object],
+    executor: str,
+) -> TestRunner:
+    plan_path = tmp_path / "candidate-plan.json"
+    plan_path.write_text("candidate-plan", encoding="utf-8")
+    runner = TestRunner(tmp_path / "local-plan.log", platform=NativePlatform.MACOS)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_execution_is_claimed", Mock(return_value=True)
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_plan_path", Mock(return_value=plan_path)
+    )
+    monkeypatch.setattr("ci.pkthere_ci.runner.load_catalog", Mock(return_value=plan))
+    monkeypatch.setattr("ci.pkthere_ci.runner.require_isolated_candidate_root", Mock())
+    monkeypatch.setattr(runner, "_local_execution_owner_report", Mock(return_value=[]))
+    monkeypatch.setattr(
+        runner,
+        "_local_commit_owner_projection",
+        Mock(
+            return_value=(
+                frozenset({("renamed-owner", "macos", executor)}),
+                frozenset(),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_guarded_commands",
+        Mock(side_effect=RuntimeError("selected operation reached")),
+    )
+    return runner
+
+
 @pytest.mark.parametrize("defect", ["none", "rename", "extra", "missing", "swap"])
 def test_local_operation_plan_binds_exact_callable_identities(
-    defect: str, tmp_path: Path
+    defect: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner = TestRunner(tmp_path / "plan.log", platform=NativePlatform.MACOS)
-    operations = (("one", runner.quality), ("two", runner.msrv))
-    planned: tuple[LocalExecutionOperation, ...] = (
-        LocalExecutionOperation(
-            "one", TestRunner.__module__, ("TestRunner", "quality")
-        ),
-        LocalExecutionOperation("two", TestRunner.__module__, ("TestRunner", "msrv")),
-    )
+    plan = local_commit_plan()
+    rows = cast(list[dict[str, object]], plan["local_execution_operations"])
     if defect == "rename":
-        planned = (
-            LocalExecutionOperation(
-                "renamed", TestRunner.__module__, ("TestRunner", "quality")
-            ),
-            planned[1],
-        )
+        rows[0]["operation_id"] = "renamed-operation"
     elif defect == "extra":
-        planned += (
-            LocalExecutionOperation(
-                "extra", TestRunner.__module__, ("TestRunner", "quality")
-            ),
+        rows.append(
+            {
+                "ordinal": len(rows),
+                "operation_id": "extra-operation",
+                "callable_module": TestRunner.__module__,
+                "callable_scope": [TestRunner.__qualname__, "extra_operation"],
+            }
         )
     elif defect == "missing":
-        planned = planned[:1]
+        rows.pop()
     elif defect == "swap":
-        planned = (
-            LocalExecutionOperation(
-                "one", TestRunner.__module__, ("TestRunner", "msrv")
-            ),
-            planned[1],
+        rows[0]["callable_scope"], rows[1]["callable_scope"] = (
+            rows[1]["callable_scope"],
+            rows[0]["callable_scope"],
         )
-    if defect == "none":
-        _validate_local_operations(operations, planned, frozenset())
-    else:
-        with pytest.raises(RuntimeError, match="differs from candidate plan"):
-            _validate_local_operations(operations, planned, frozenset())
+    runner = _public_local_plan_runner(tmp_path, monkeypatch, plan, "platform-native")
+    reason = (
+        "selected operation reached"
+        if defect == "none"
+        else "differs from candidate plan"
+    )
+    with pytest.raises(RuntimeError, match=reason):
+        runner.local_commit_ready()
 
 
 @pytest.mark.parametrize("missing", [False, True])
 def test_local_schedule_covers_independently_selected_workflow_owners(
-    tmp_path: Path, missing: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
 ) -> None:
-    runner = TestRunner(tmp_path / "plan.log", platform=NativePlatform.MACOS)
-    operations = (("renamed-executor", runner.quality),)
-    planned = (
-        LocalExecutionOperation(
-            "renamed-executor", TestRunner.__module__, ("TestRunner", "quality")
-        ),
+    runner = _public_local_plan_runner(
+        tmp_path,
+        monkeypatch,
+        local_commit_plan(),
+        "missing-executor" if missing else "platform-native",
     )
-    owners = frozenset(
-        {
-            (
-                "deep-renamed-owner",
-                "macos",
-                "missing-executor" if missing else "renamed-executor",
-            )
-        }
+    reason = (
+        "omits required evidence owners: missing-executor"
+        if missing
+        else "selected operation reached"
     )
-    if missing:
-        with pytest.raises(
-            RuntimeError, match="omits required evidence owners: missing-executor"
-        ):
-            _validate_local_operations(operations, planned, owners)
-    else:
-        _validate_local_operations(operations, planned, owners)
+    with pytest.raises(RuntimeError, match=reason):
+        runner.local_commit_ready()
 
 
 @pytest.mark.parametrize("fails", [False, True])
