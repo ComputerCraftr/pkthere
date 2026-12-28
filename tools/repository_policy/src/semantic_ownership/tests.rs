@@ -847,7 +847,7 @@ fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness
             ("three", "AmbiguousV77", vec!["RootV71"], vec![], None),
         ]
         .into_iter()
-        .map(|(module, name, dependencies, reasons, alias)| {
+        .map(|(module, name, dependencies, reasons, _alias)| {
             let identity = TypeIdentity {
                 source: "renamed.rs".into(),
                 module: module.into(),
@@ -860,7 +860,6 @@ fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness
                 dependencies: dependencies.into_iter().map(str::to_owned).collect(),
                 reasons: reasons.into_iter().map(str::to_owned).collect(),
                 declarations: Vec::new(),
-                alias_target: alias.map(str::to_owned),
             };
             (identity, record)
         })
@@ -868,7 +867,47 @@ fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness
     }
     let mut actual = build();
     let names = IdentityNameIndex::new(actual.keys());
-    let previous = propagate_authority_dependencies(&mut actual, &names);
+    let fields = actual
+        .iter()
+        .map(|(owner, record)| {
+            let targets = record
+                .dependencies
+                .iter()
+                .filter_map(|name| {
+                    resolve_type_identity(&actual, &names, &record.source, &record.module, name)
+                })
+                .collect();
+            (owner.clone(), targets)
+        })
+        .collect();
+    let id_for_alias = |module: &str, name: &str| TypeIdentity {
+        source: "renamed.rs".into(),
+        module: module.into(),
+        name: name.into(),
+    };
+    let aliases = BTreeMap::from([
+        (
+            id_for_alias("one", "FirstV72"),
+            id_for_alias("one", "RootV71"),
+        ),
+        (
+            id_for_alias("one", "SecondV73"),
+            id_for_alias("one", "FirstV72"),
+        ),
+        (
+            id_for_alias("one", "CycleV74"),
+            id_for_alias("one", "CycleV75"),
+        ),
+        (
+            id_for_alias("one", "CycleV75"),
+            id_for_alias("one", "CycleV74"),
+        ),
+        (
+            id_for_alias("two", "ShadowV76"),
+            id_for_alias("two", "RootV71"),
+        ),
+    ]);
+    let previous = propagate_authority_dependencies(&mut actual, &fields);
     let mut expected = build();
     let expected_names = IdentityNameIndex::new(expected.keys());
     loop {
@@ -925,7 +964,7 @@ fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness
     assert!(!previous.contains_key(&id("three", "AmbiguousV77")));
     let mut classifications =
         BTreeMap::from([(id("one", "RootV71"), "synchronization-owner".to_owned())]);
-    inherit_alias_classifications(&actual, &names, &mut classifications);
+    inherit_alias_classifications(&aliases, &mut classifications);
     assert_eq!(
         classifications
             .get(&id("one", "SecondV73"))
