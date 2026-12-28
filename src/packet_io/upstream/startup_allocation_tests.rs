@@ -149,6 +149,10 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
                 worker_control,
             )
         };
+        if !weakened {
+            assert!(!readiness.startup_failed_for_test());
+            assert!(shutdown.primary_fatal_outcome().is_none());
+        }
         let sealed = drained.seal_stats(recorder);
         if weakened {
             assert!(sealed.into_result().is_ok());
@@ -380,7 +384,7 @@ fn complete_upstream_shutdown_consumes_its_own_pending_packet_without_allocation
 }
 
 #[test]
-fn failed_upstream_initialization_consumes_every_startup_and_control_owner() {
+fn failed_bootstrap_is_published_before_its_readiness_is_invalidated() {
     complete_upstream_packet_finality(PacketFinalityScenario::InitializationFailure);
 }
 

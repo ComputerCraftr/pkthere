@@ -1,4 +1,5 @@
 //! Process finality remains armed while the supervisor joins or retires owners.
+use super::PendingThreadReturnV1;
 use super::{
     INVARIANT_EXIT_STATUS, PanicTerminalGuardV1, RUNTIME_SHUTDOWN_DEADLINE, RuntimeFailure,
     ShutdownControllerV1, ThreadOutcome, ThreadRole, ThreadSupervisorV1, ThreadTerminalEvidenceV1,
@@ -6,7 +7,6 @@ use super::{
 };
 #[cfg(test)]
 use crate::app_runtime::RetiredRuntimeEvidenceV1;
-use crate::app_runtime::ReturnedWorkerResourcesV1;
 use crate::authority::AtomicProtocolId::ProcessShutdownDeadlineV1;
 use crate::authority::OperationId::AllowedShutdownWait;
 use crate::authority::tags::RuntimeSupervisorV1;
@@ -226,7 +226,7 @@ fn run_deadline(shutdown: ManuallyDrop<Arc<ShutdownControllerV1>>, slot: usize) 
             outcome,
             cleanup: WorkerCleanup::none(),
             execution,
-            returned_resources: ReturnedWorkerResourcesV1::none(),
+            returned_resources: PendingThreadReturnV1::Empty,
         }
         .publish_for_process_exit();
         let status = if emergency_failure_code() != 0 {

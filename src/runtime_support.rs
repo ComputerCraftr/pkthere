@@ -250,13 +250,22 @@ pub(crate) enum ThreadOutcome {
     Panicked(BoundedFailureMessage),
 }
 
+/// The packet/stats seal and any failed bootstrap stay together until
+/// the started generation has published its causal outcome.
+#[must_use]
+enum PendingThreadReturnV1 {
+    Empty,
+    Cancelled(crate::app_runtime::ReturnedWorkerResourcesV1),
+    Worker(crate::app_runtime::ReturnedWorkerTaskV1),
+}
+
 #[must_use = "supervised-role terminal evidence must be consumed by its lexical guard"]
 #[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
 pub(crate) struct ThreadTerminalEvidenceV1<'shutdown> {
     outcome: ThreadOutcome,
     cleanup: WorkerCleanup,
     execution: ThreadExecutionPermitV1<'shutdown>,
-    returned_resources: crate::app_runtime::ReturnedWorkerResourcesV1,
+    returned_resources: PendingThreadReturnV1,
 }
 
 /// Unique capability minted with the exact lexical panic guard. Terminal
@@ -275,7 +284,7 @@ impl<'shutdown> ThreadTerminalEvidenceV1<'shutdown> {
             outcome: ThreadOutcome::Completed,
             cleanup: WorkerCleanup::none(),
             execution,
-            returned_resources: crate::app_runtime::ReturnedWorkerResourcesV1::none(),
+            returned_resources: PendingThreadReturnV1::Empty,
         }
     }
 

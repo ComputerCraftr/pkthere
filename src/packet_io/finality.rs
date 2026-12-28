@@ -8,7 +8,7 @@ use crate::authority::record_worker_phase;
 use crate::authority::runtime_fatal_emergency_failure_code;
 use crate::net::packet_transaction::client_loop::ClientPacketRunFailureV1;
 use crate::net::packet_transaction::upstream::UpstreamPacketRunFailureV1;
-use crate::runtime_support::{RuntimeFailure, WorkerBootstrapTokenV1};
+use crate::runtime_support::{RuntimeFailure, ThreadOutcome, WorkerBootstrapTokenV1};
 use crate::stats::ProducerSealResult::DeadlineExceeded;
 use crate::stats::ProducerSealResult::Failed;
 use crate::stats::ProducerSealResult::Sealed;
@@ -184,12 +184,17 @@ impl WorkerStatsSealedV1 {
         self.result
     }
 
-    pub(crate) fn into_supervised_result(
-        self,
-        resources: &mut crate::app_runtime::ReturnedWorkerResourcesV1,
-    ) -> Result<(), RuntimeFailure> {
-        resources.retain_failed_startup(ManuallyDrop::into_inner(self.startup_failure));
-        self.result
+    pub(crate) fn supervision_outcome(&self) -> ThreadOutcome {
+        match self.result {
+            Ok(()) => ThreadOutcome::Completed,
+            Err(error) => ThreadOutcome::Failed(error),
+        }
+    }
+
+    pub(crate) fn complete_after_publication(self) {
+        if let Some(token) = ManuallyDrop::into_inner(self.startup_failure) {
+            token.cancel_before_start();
+        }
     }
 }
 

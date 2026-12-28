@@ -1,11 +1,13 @@
-use super::{ShutdownControllerV1, ThreadRole, ThreadTerminalEvidenceV1};
+use super::{PendingThreadReturnV1, ShutdownControllerV1, ThreadRole, ThreadTerminalEvidenceV1};
+use crate::app_runtime::ReturnedWorkerResourcesV1;
 use crate::authority::SealedConsumingTransactionV1;
 use crate::shutdown_publication::WorkerStartedGenerationSourceV1;
 
 // The ordering transaction is private: implementations are the concrete
 // supervised terminal and returned resources, plus the Loom model below.
 trait DeferredReadinessResolutionV1: Sized {
-    fn resolve_readiness(self) -> Self;
+    type Resolved;
+    fn resolve_readiness(self) -> Self::Resolved;
 }
 
 trait SupervisedTerminalPublicationV1 {
@@ -16,28 +18,33 @@ trait SupervisedTerminalPublicationV1 {
 
 fn publish_terminal_then_resolve_readiness_v1<Publication>(
     publication: Publication,
-) -> Publication::Returned
+) -> <Publication::Returned as DeferredReadinessResolutionV1>::Resolved
 where
     Publication: SupervisedTerminalPublicationV1,
 {
     publication.publish().resolve_readiness()
 }
 
-impl DeferredReadinessResolutionV1 for crate::app_runtime::ReturnedWorkerResourcesV1 {
-    fn resolve_readiness(mut self) -> Self {
-        self.resolve_failed_startup();
-        self
+impl DeferredReadinessResolutionV1 for PendingThreadReturnV1 {
+    type Resolved = ReturnedWorkerResourcesV1;
+    fn resolve_readiness(self) -> Self::Resolved {
+        match self {
+            Self::Empty => ReturnedWorkerResourcesV1::none(),
+            Self::Cancelled(resources) => resources,
+            Self::Worker(worker) => {
+                worker.stats.complete_after_publication();
+                worker.resources
+            }
+        }
     }
 }
 
 impl SupervisedTerminalPublicationV1 for ThreadTerminalEvidenceV1<'_> {
-    type Returned = crate::app_runtime::ReturnedWorkerResourcesV1;
+    type Returned = PendingThreadReturnV1;
 
     fn publish(mut self) -> Self::Returned {
-        let returned = std::mem::replace(
-            &mut self.returned_resources,
-            crate::app_runtime::ReturnedWorkerResourcesV1::none(),
-        );
+        let returned =
+            std::mem::replace(&mut self.returned_resources, PendingThreadReturnV1::Empty);
         self.complete();
         returned
     }
@@ -236,9 +243,9 @@ mod ordering_loom {
     }
 
     impl DeferredReadinessResolutionV1 for ModeledReturnedV1 {
-        fn resolve_readiness(self) -> Self {
+        type Resolved = ();
+        fn resolve_readiness(self) {
             self.0.readiness.fail_worker();
-            self
         }
     }
 

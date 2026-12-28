@@ -273,7 +273,6 @@ impl ClientWorkerTaskV1 {
         stats_result?;
         Ok(ReturnedWorkerResourcesV1 {
             sequence_anchor: Some(sequence_anchor),
-            failed_startup: ManuallyDrop::new(None),
             #[cfg(all(test, not(loom)))]
             retirement_probe: None,
         })
@@ -314,7 +313,6 @@ impl ClientWorkerTaskV1 {
             stats: drained.seal_stats(*stats),
             resources: ReturnedWorkerResourcesV1 {
                 sequence_anchor: Some(body.sequence_anchor),
-                failed_startup: ManuallyDrop::new(None),
                 #[cfg(all(test, not(loom)))]
                 retirement_probe: None,
             },
@@ -420,7 +418,6 @@ pub(crate) struct ReturnedWorkerTaskV1 {
 #[doc = "pkthere-semantic-classification|consuming-transaction"]
 pub(crate) struct ReturnedWorkerResourcesV1 {
     sequence_anchor: Option<WorkerIcmpSequenceCapabilityV1>,
-    failed_startup: ManuallyDrop<Option<WorkerBootstrapTokenV1>>,
     #[cfg(all(test, not(loom)))]
     retirement_probe: Option<std::mem::ManuallyDrop<BlockingRetirementProbeV1>>,
 }
@@ -443,23 +440,8 @@ impl ReturnedWorkerResourcesV1 {
     pub(crate) const fn none() -> Self {
         Self {
             sequence_anchor: None,
-            failed_startup: ManuallyDrop::new(None),
             #[cfg(all(test, not(loom)))]
             retirement_probe: None,
-        }
-    }
-
-    pub(crate) fn retain_failed_startup(&mut self, token: Option<WorkerBootstrapTokenV1>) {
-        assert!(
-            self.failed_startup.is_none(),
-            "startup token transferred twice"
-        );
-        *self.failed_startup = token;
-    }
-
-    pub(crate) fn resolve_failed_startup(&mut self) {
-        if let Some(token) = self.failed_startup.take() {
-            token.cancel_before_start();
         }
     }
 
@@ -477,7 +459,6 @@ impl ReturnedWorkerResourcesV1 {
     pub(crate) const fn blocking_retirement_for_test() -> Self {
         Self {
             sequence_anchor: None,
-            failed_startup: ManuallyDrop::new(None),
             retirement_probe: Some(std::mem::ManuallyDrop::new(BlockingRetirementProbeV1)),
         }
     }
@@ -488,7 +469,6 @@ mod return_tests {
     use super::ReturnedWorkerResourcesV1;
     use crate::allocation_test_support::count_allocations;
     use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
-    use std::mem::ManuallyDrop;
 
     #[test]
     #[doc = "pkthere-miri|The exact bootstrap sequence anchor crosses normal worker join intact and is retired only by the supervisor"]
@@ -502,7 +482,6 @@ mod return_tests {
         let baseline = observer.physical_owner_strong_count_for_test();
         let resources = std::thread::spawn(move || ReturnedWorkerResourcesV1 {
             sequence_anchor: Some(anchor),
-            failed_startup: ManuallyDrop::new(None),
             retirement_probe: None,
         })
         .join()
@@ -524,7 +503,6 @@ mod return_tests {
         let observer = arena.worker_capability();
         let resources = ReturnedWorkerResourcesV1 {
             sequence_anchor: Some(arena.worker_capability()),
-            failed_startup: ManuallyDrop::new(None),
             retirement_probe: None,
         };
         let baseline = observer.physical_owner_strong_count_for_test();

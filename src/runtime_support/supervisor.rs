@@ -1,5 +1,6 @@
 use super::{
-    RuntimeFailure, ShutdownControllerV1, SupervisedThread, ThreadRole, ThreadSupervisorV1,
+    PendingThreadReturnV1, RuntimeFailure, ShutdownControllerV1, SupervisedThread, ThreadRole,
+    ThreadSupervisorV1,
 };
 #[cfg(test)]
 use crate::app_runtime::SupervisorInventoryDimensionV1;
@@ -497,7 +498,7 @@ fn terminalize_started_transfer_abort_v1(
         )),
         cleanup: WorkerCleanup::none(),
         execution,
-        returned_resources: ReturnedWorkerResourcesV1::none(),
+        returned_resources: PendingThreadReturnV1::Empty,
     }
 }
 
@@ -506,31 +507,39 @@ fn terminalize_started_transfer_abort_v1(
 enum ThreadBodyTerminalV1 {
     Completed,
     Failed(RuntimeFailure),
+    Worker(ReturnedWorkerTaskV1),
+    MissingDiagnostics(ReturnedWorkerTaskV1),
     ForwarderReturned {
         result: Result<(), RuntimeFailure>,
         resources: ReturnedWorkerResourcesV1,
     },
 }
 
-fn returned_worker_terminal_v1(mut returned: ReturnedWorkerTaskV1) -> ThreadBodyTerminalV1 {
-    ThreadBodyTerminalV1::ForwarderReturned {
-        result: returned
-            .stats
-            .into_supervised_result(&mut returned.resources),
-        resources: returned.resources,
-    }
-}
-
 fn bind_thread_body_terminal_v1<'shutdown>(
     execution: super::ThreadExecutionPermitV1<'shutdown>,
     terminal: ThreadBodyTerminalV1,
 ) -> super::ThreadTerminalEvidenceV1<'shutdown> {
-    let mut returned_resources = ReturnedWorkerResourcesV1::none();
+    let mut returned_resources = PendingThreadReturnV1::Empty;
     let outcome = match terminal {
         ThreadBodyTerminalV1::Completed => ThreadOutcome::Completed,
         ThreadBodyTerminalV1::Failed(error) => ThreadOutcome::Failed(error),
+        ThreadBodyTerminalV1::Worker(worker) => {
+            let outcome = worker.stats.supervision_outcome();
+            returned_resources = PendingThreadReturnV1::Worker(worker);
+            outcome
+        }
+        ThreadBodyTerminalV1::MissingDiagnostics(worker) => {
+            let outcome = worker.stats.supervision_outcome();
+            returned_resources = PendingThreadReturnV1::Worker(worker);
+            match outcome {
+                ThreadOutcome::Completed => ThreadOutcome::Failed(RuntimeFailure::fatal_static(
+                    "worker diagnostic ownership was missing at finality",
+                )),
+                failure => failure,
+            }
+        }
         ThreadBodyTerminalV1::ForwarderReturned { result, resources } => {
-            returned_resources = resources;
+            returned_resources = PendingThreadReturnV1::Cancelled(resources);
             match result {
                 Ok(()) => ThreadOutcome::Completed,
                 Err(error) => ThreadOutcome::Failed(error),
@@ -553,7 +562,7 @@ pub(crate) fn publish_upstream_startup_failure_for_test(
     let execution = PanicTerminalGuardV1::new(shutdown, 1, ThreadRole::UpstreamWorker).begin();
     let terminal = bind_thread_body_terminal_v1(
         execution,
-        returned_worker_terminal_v1(ReturnedWorkerTaskV1 {
+        ThreadBodyTerminalV1::Worker(ReturnedWorkerTaskV1 {
             stats,
             resources: ReturnedWorkerResourcesV1::none(),
         }),
@@ -570,7 +579,7 @@ pub(crate) fn terminalize_client_worker_stats_for_test(
     let execution = PanicTerminalGuardV1::new(shutdown, 1, ThreadRole::ClientWorker).begin();
     let terminal = bind_thread_body_terminal_v1(
         execution,
-        returned_worker_terminal_v1(ReturnedWorkerTaskV1 {
+        ThreadBodyTerminalV1::Worker(ReturnedWorkerTaskV1 {
             stats,
             resources: ReturnedWorkerResourcesV1::none(),
         }),
@@ -1462,7 +1471,7 @@ impl BoundForwarderTaskV1 {
                 };
             }
         };
-        let mut returned = task.execute();
+        let returned = task.execute();
         let deferred_observability = deferred_observability.finish();
         #[cfg(any(test, feature = "authority-audit"))]
         authority::record_worker_phase(authority::WorkerAuditPhase::WorkerEvidenceSealing);
@@ -1470,24 +1479,12 @@ impl BoundForwarderTaskV1 {
             let (losses, copies, bytes) = producer.evidence_snapshot();
             authority::record_diagnostic_evidence(losses, copies, bytes);
         }
-        let diagnostic_result = match deferred_observability {
+        match deferred_observability {
             Ok(deferred_observability) => {
                 deferred_observability.seal();
-                Ok(())
+                ThreadBodyTerminalV1::Worker(returned)
             }
-            Err(_) => Err(RuntimeFailure::fatal_static(
-                "worker diagnostic ownership was missing at finality",
-            )),
-        };
-        match diagnostic_result {
-            Ok(()) => returned_worker_terminal_v1(returned),
-            Err(diagnostic_error) => ThreadBodyTerminalV1::ForwarderReturned {
-                result: returned
-                    .stats
-                    .into_supervised_result(&mut returned.resources)
-                    .and(Err(diagnostic_error)),
-                resources: returned.resources,
-            },
+            Err(_) => ThreadBodyTerminalV1::MissingDiagnostics(returned),
         }
     }
 }
