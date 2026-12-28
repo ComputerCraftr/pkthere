@@ -165,8 +165,18 @@ mod tests {
     use crate::cli::IcmpReplyIdRequest;
     use crate::cli::SupportedProtocol;
     #[cfg(not(miri))]
+    use crate::control_plane::WorkerSyncPayloadClaimV1::Present;
+    #[cfg(not(miri))]
+    use crate::control_plane::{BoundRecoveryRetryV1, RecoveryBackendResourcesV1};
+    #[cfg(not(miri))]
     use crate::control_plane::{deferred_upstream_control_lanes_v1, sync_payload_lanes_v1};
     use crate::control_plane::{pending_control_wake_v1, recovery_payload_lanes_v1};
+    #[cfg(not(miri))]
+    use crate::endpoint::LogicalEndpoint;
+    #[cfg(not(miri))]
+    use crate::flow_key::ClientFlowKey;
+    #[cfg(not(miri))]
+    use crate::flow_state::FlowReaderLane;
     #[cfg(not(miri))]
     use crate::flow_state::send_transaction_core::recovery_send::{
         RecoverySendResourcesV1, service_upstream_recovery_payload_task,
@@ -179,6 +189,10 @@ mod tests {
     #[cfg(not(miri))]
     use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
     #[cfg(not(miri))]
+    use crate::net::icmp_sequence::install_outbound_request_session;
+    #[cfg(not(miri))]
+    use crate::net::packet_transaction::AdmittedPacketIdentityV1;
+    #[cfg(not(miri))]
     use crate::net::packet_transaction::admission_test_support::test_config;
     #[cfg(not(miri))]
     use crate::net::packet_transaction::test_support::{forwarding_handles, unused_manager};
@@ -186,11 +200,15 @@ mod tests {
     use crate::net::packet_transaction::{
         PacketContext, PacketReceiver, WorkerSendCapabilityV1, WorkerSyncPayloadFinalityV1,
     };
+    #[cfg(not(miri))]
+    use crate::net::payload::BufferedPayload;
     use crate::net::payload::PayloadEvent;
     #[cfg(not(miri))]
     use crate::net::sock_mgr::ReceiverRole;
     #[cfg(not(miri))]
     use crate::stats::{ProducerSealResult, Stats};
+    #[cfg(not(miri))]
+    use crate::worker_support::prepared_upstream_permit;
     #[cfg(not(miri))]
     use std::net::SocketAddr;
     use std::time::{Duration, Instant};
@@ -226,16 +244,6 @@ mod tests {
 
     #[cfg(not(miri))]
     fn measure_actual_bound_retry(measurement: RetryMeasurementV1) {
-        use crate::control_plane::WorkerSyncPayloadClaimV1::Present;
-        use crate::control_plane::{BoundRecoveryRetryV1, RecoveryBackendResourcesV1};
-        use crate::endpoint::LogicalEndpoint;
-        use crate::flow_key::ClientFlowKey;
-        use crate::flow_state::FlowReaderLane;
-        use crate::net::icmp_sequence::install_outbound_request_session;
-        use crate::net::packet_transaction::AdmittedPacketIdentityV1;
-        use crate::net::payload::BufferedPayload;
-        use crate::worker_support::prepared_upstream_permit;
-
         let state = FlowRuntimeStateV1::new();
         let source = SocketAddr::from(([127, 0, 0, 1], 41281));
         let flow_key = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(source));
