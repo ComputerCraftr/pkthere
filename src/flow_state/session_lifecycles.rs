@@ -6,6 +6,7 @@ use crate::atomic_core::SystemMonotonicClockV1;
 use crate::authority::control_send_emergency_failure_code;
 #[cfg(not(test))]
 use crate::authority::latch_emergency_failure_code;
+use crate::cli::MAX_FORWARDING_THREADS;
 use crate::flow_state::handshake::retry_backoff;
 use crate::flow_state::runtime::handshake_control_send::ControlSendTerminalEvidenceV1;
 use crate::flow_state::runtime::handshake_control_send::TerminalSequencedControlSendAttemptV1;
@@ -14,6 +15,7 @@ use crate::net::framing_shim::IcmpTunnelControl;
 use crate::runtime_support::fatal_invariant_or_shutdown_static;
 use crate::worker_support::SessionControlSendEvidenceV1;
 use std::mem::ManuallyDrop;
+use std::time::Instant;
 
 pub(crate) fn take_retained_owner_v1<T>(
     slot: &mut ManuallyDrop<Option<T>>,
@@ -22,8 +24,6 @@ pub(crate) fn take_retained_owner_v1<T>(
     slot.take()
         .unwrap_or_else(|| fatal_invariant_or_shutdown_static(message))
 }
-
-use std::time::Instant;
 
 pub(super) struct SentControlSequences {
     bitmap: Box<[u64]>,
@@ -117,7 +117,7 @@ struct AcknowledgedLeaseV1 {
 }
 
 pub(super) struct AcknowledgedLeaseLedgerV1 {
-    slots: [Option<AcknowledgedLeaseV1>; crate::cli::MAX_FORWARDING_THREADS],
+    slots: [Option<AcknowledgedLeaseV1>; MAX_FORWARDING_THREADS],
     outstanding: usize,
 }
 
@@ -130,7 +130,7 @@ pub(super) enum AcknowledgedLeaseResolutionV1 {
 impl AcknowledgedLeaseLedgerV1 {
     pub(super) const fn new() -> Self {
         Self {
-            slots: [const { None }; crate::cli::MAX_FORWARDING_THREADS],
+            slots: [const { None }; MAX_FORWARDING_THREADS],
             outstanding: 0,
         }
     }
@@ -981,6 +981,7 @@ mod invalidated_control_allocation_tests {
         InvalidatedControlSendV1,
     };
     use crate::allocation_test_support::count_allocations;
+    use crate::cli::MAX_FORWARDING_THREADS;
     use crate::flow_state::SessionPoolTxLifecycleV1;
     use crate::flow_state::runtime::handshake_control_send::ModeledControlSocketBackendV1;
     use std::time::{Duration, Instant};
@@ -990,8 +991,8 @@ mod invalidated_control_allocation_tests {
         let now = Instant::now();
         let mut ledger = AcknowledgedLeaseLedgerV1::new();
         let mut backend = ModeledControlSocketBackendV1::pass();
-        let mut completions = Vec::with_capacity(crate::cli::MAX_FORWARDING_THREADS);
-        for identity in 0..crate::cli::MAX_FORWARDING_THREADS {
+        let mut completions = Vec::with_capacity(MAX_FORWARDING_THREADS);
+        for identity in 0..MAX_FORWARDING_THREADS {
             let mut control =
                 ControlSendV1::new(identity as u64, now, now + Duration::from_secs(4));
             let lease = control

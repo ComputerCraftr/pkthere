@@ -6,7 +6,6 @@ use super::{
 };
 use crate::authority::ModeledAuthorityContextV1;
 use crate::cli::IcmpReplyIdRequest::Default;
-use crate::flow_state::FlowMutationError;
 use crate::flow_state::PreparedBufferedTxRolloverRequestV1;
 use crate::flow_state::PreparedTxSessionIdentityV1;
 use crate::flow_state::ReplyIdControlCompletionAuthorityV1;
@@ -22,6 +21,9 @@ use crate::flow_state::handshake::record_handshake_control_sequence;
 use crate::flow_state::runtime::handshake_control_send::ModeledControlSocketBackendV1;
 use crate::flow_state::session_authority::stage_reserve_candidate_for_test;
 use crate::flow_state::test_support::activate_upstream_session;
+use crate::flow_state::{
+    FlowMutationError, ReplyIdControlSendCompletion, SessionPoolTxLifecycleV1,
+};
 use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 use crate::net::icmp_sequence::IcmpSequenceTxLifecycleV1;
 use crate::net::icmp_sequence::ReserveControlSendPreparationV1::Installed;
@@ -86,7 +88,7 @@ fn production_ack_winner_terminalizes_exact_late_reserve_completion() {
                         _ => panic!("missing sequenced lease"),
                     };
                 let mut owner = state.session_pool_tx.try_lock().expect("accept exact ACK");
-                let crate::flow_state::SessionPoolTxLifecycleV1 {
+                let SessionPoolTxLifecycleV1 {
                     pool,
                     acknowledged_leases,
                     ..
@@ -110,7 +112,7 @@ fn production_ack_winner_terminalizes_exact_late_reserve_completion() {
                         .expect("terminalize exact completion");
                 assert!(matches!(
                     completed.into_parts().0,
-                    super::super::ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded
+                    ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded
                 ));
                 owner.terminal_release();
             })
@@ -398,7 +400,7 @@ fn production_tx_pool_retries_loss_without_replacing_active_data_session() {
                     if attempt < 2 {
                         assert_eq!(
                             exchange.completion(),
-                            super::super::ReplyIdControlSendCompletion::RetryScheduled
+                            ReplyIdControlSendCompletion::RetryScheduled
                         );
                         drop(exchange);
                     } else {
@@ -611,8 +613,8 @@ fn production_invalidated_control_storage_cannot_receive_a_stale_completion_afte
                 let completion = completion.join().expect("completion actor");
                 assert!(matches!(
                     completion,
-                    super::super::ReplyIdControlSendCompletion::RetryScheduled
-                        | super::super::ReplyIdControlSendCompletion::ResetWon
+                    ReplyIdControlSendCompletion::RetryScheduled
+                        | ReplyIdControlSendCompletion::ResetWon
                 ));
                 let context = ModeledAuthorityContextV1::new();
                 let owner = state

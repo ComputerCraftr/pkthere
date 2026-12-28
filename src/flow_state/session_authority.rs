@@ -8,6 +8,7 @@ use super::{
 use crate::atomic_core::IcmpTimingWriterCoreV1;
 use crate::flow_state::FlowTopologyError;
 use crate::flow_state::PendingIcmpClientLockSet;
+use crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1;
 pub(crate) use crate::flow_state::workspace::session_workspace_dimensions_v1;
 use crate::net::framing_shim::GenerationAdvance;
 use crate::runtime_support::fatal_invariant_or_shutdown;
@@ -177,8 +178,7 @@ pub(super) struct UpstreamRecoveryState {
 /// Physical transmit-pool owner moved behind its directional authority;
 /// receive-pool state is deliberately unreachable through this guard.
 pub(super) struct SessionPoolTxLifecycleV1 {
-    pub(super) acknowledged_leases:
-        crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1,
+    pub(super) acknowledged_leases: AcknowledgedLeaseLedgerV1,
     pub(super) activation_epoch: ActivationEpochV1,
     pub(super) active: TxActiveSessionV1,
     pub(super) control: SessionControlState,

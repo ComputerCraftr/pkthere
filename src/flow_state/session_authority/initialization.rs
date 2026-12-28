@@ -4,6 +4,7 @@ use super::{
     SessionPoolTxLifecycleV1, TxActiveSessionV1, UpstreamRecoveryState, UpstreamSessionPool,
 };
 use crate::app_runtime::{SessionPoolRxAllocationDimensionV1, SessionPoolTxAllocationDimensionV1};
+use crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1;
 use crate::flow_state::session_lifecycles::ControlSendV1;
 use crate::flow_state::{OrdinalRetirementWindow, ReplyIdHandshake, ResetResponseBudget};
 use std::collections::VecDeque;
@@ -87,8 +88,7 @@ impl SessionPoolTxLifecycleV1 {
             ));
         }
         Self {
-            acknowledged_leases:
-                crate::flow_state::session_lifecycles::AcknowledgedLeaseLedgerV1::new(),
+            acknowledged_leases: AcknowledgedLeaseLedgerV1::new(),
             activation_epoch: ActivationEpochV1::new(),
             active: TxActiveSessionV1::default(),
             control: SessionControlState {
