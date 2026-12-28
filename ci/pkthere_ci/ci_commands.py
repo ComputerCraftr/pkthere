@@ -6,6 +6,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from verified_tooling.process import python_process
+
 from .ci_tool_versions import load_ci_tool_versions
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
 
@@ -20,7 +22,6 @@ WORKSPACE_CHECK_COMMAND = (
 AUTHORITY_PROFILE_NAME = "release-debug"
 AUTHORITY_PROFILE = ("--profile", AUTHORITY_PROFILE_NAME, "-p", "pkthere")
 AUTHORITY_FEATURE = ("--features", "authority-audit")
-QUALITY_VENV_DIRECTORY = ".artifacts/quality-tools"
 
 
 @dataclass(frozen=True)
@@ -216,10 +217,9 @@ def release_stress_commands() -> tuple[CommandSpec, ...]:
 
 
 def quality_commands(
-    root: Path, inventory: QualityInventory
+    root: Path, inventory: QualityInventory, *, python: str
 ) -> tuple[CommandSpec, ...]:
     tools = load_ci_tool_versions(root)
-    pipx = (_quality_venv_python(root), "-m", "pipx", "run")
     strict = (
         "-D",
         "warnings",
@@ -287,27 +287,14 @@ def quality_commands(
     commands.extend(
         (
             CommandSpec(
-                "Check Python formatting",
+                "Check Python with pinned shared quality tools",
                 (
-                    *pipx,
-                    f"ruff=={tools.ruff}",
-                    "format",
-                    "--check",
+                    python,
+                    "-B",
+                    "-m",
+                    "ci.pkthere_ci.python_quality",
                     *inventory.python,
                 ),
-            ),
-            CommandSpec(
-                "Check Python lint",
-                (
-                    *pipx,
-                    f"ruff=={tools.ruff}",
-                    "check",
-                    *inventory.python,
-                ),
-            ),
-            CommandSpec(
-                "Check Python types",
-                (*pipx, f"mypy=={tools.mypy}", "--strict"),
             ),
             CommandSpec(
                 "Check TOML formatting",
@@ -358,8 +345,10 @@ def quality_commands(
             CommandSpec(
                 "Check workflow YAML style",
                 (
-                    *pipx,
-                    f"yamllint=={tools.yamllint}",
+                    python,
+                    "-B",
+                    "-m",
+                    "yamllint",
                     "-d",
                     "{extends: default, rules: {line-length: disable, truthy: disable, document-start: disable}}",
                     ".github/workflows",
@@ -379,18 +368,12 @@ def quality_commands(
                     "-color",
                 ),
             ),
-            CommandSpec(
-                "Run Alpine harness unit tests",
-                (
-                    sys.executable,
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "ci/tests",
-                    "docker/alpine/tests",
-                    "-v",
-                ),
+            *(
+                CommandSpec(
+                    f"Run {directory} unit tests",
+                    (python, "-B", "-m", "unittest", "discover", "-s", directory, "-v"),
+                )
+                for directory in ("ci/tests", "docker/alpine/tests")
             ),
             CommandSpec(
                 "Compile benchmarks without running them",
@@ -401,30 +384,17 @@ def quality_commands(
     return tuple(commands)
 
 
+def quality_yaml_install(root: Path, python: str) -> list[str]:
+    return python_process.pip_install_argv(
+        "--no-cache-dir",
+        f"yamllint=={load_ci_tool_versions(root).yamllint}",
+        executable=python,
+    )
+
+
 def quality_bootstrap_commands(root: Path) -> tuple[CommandSpec, ...]:
     tools = load_ci_tool_versions(root)
-    quality_python = _quality_venv_python(root)
     return (
-        CommandSpec(
-            "Create isolated Python quality environment",
-            (
-                sys.executable,
-                "-m",
-                "venv",
-                str(root / QUALITY_VENV_DIRECTORY),
-            ),
-        ),
-        CommandSpec(
-            "Install pinned Python check runner",
-            (
-                quality_python,
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                f"pipx=={tools.pipx}",
-            ),
-        ),
         CommandSpec(
             "Install pinned TOML formatter and validator",
             (
@@ -437,9 +407,3 @@ def quality_bootstrap_commands(root: Path) -> tuple[CommandSpec, ...]:
             ),
         ),
     )
-
-
-def _quality_venv_python(root: Path) -> str:
-    executable = "python.exe" if sys.platform == "win32" else "python"
-    directory = "Scripts" if sys.platform == "win32" else "bin"
-    return str(root / QUALITY_VENV_DIRECTORY / directory / executable)

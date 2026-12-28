@@ -79,6 +79,7 @@ impl LayoutViolation {
 }
 
 mod fixtures;
+mod tooling;
 pub(crate) use fixtures::assert_engine_fixtures;
 
 pub(super) fn repository_violations() -> Vec<LayoutViolation> {
@@ -296,23 +297,25 @@ fn tracked_inventory(root: &Path, violations: &mut Vec<LayoutViolation>) -> Trac
     let mut entries = Vec::new();
     let mut regular_paths = Vec::new();
     let mut folded = BTreeMap::<String, PathBuf>::new();
+    let mut tooling_seen = false;
     for record in output
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
     {
-        let (mode, path_bytes) = if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
-            let header = String::from_utf8_lossy(&record[..tab]);
-            let mut fields = header.split_ascii_whitespace();
-            let mode = fields
-                .next()
-                .and_then(|value| u32::from_str_radix(value, 8).ok())
-                .unwrap_or_default();
-            (mode, &record[tab + 1..])
-        } else {
-            // `--stage --others` emits index metadata for tracked entries and
-            // bare NUL-delimited paths for non-ignored untracked entries.
-            (0o100644, record)
-        };
+        let (mode, header, path_bytes) =
+            if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+                let header = String::from_utf8_lossy(&record[..tab]);
+                let mut fields = header.split_ascii_whitespace();
+                let mode = fields
+                    .next()
+                    .and_then(|value| u32::from_str_radix(value, 8).ok())
+                    .unwrap_or_default();
+                (mode, Some(header), &record[tab + 1..])
+            } else {
+                // `--stage --others` emits index metadata for tracked entries and
+                // bare NUL-delimited paths for non-ignored untracked entries.
+                (0o100644, None, record)
+            };
         let relative = match std::str::from_utf8(path_bytes) {
             Ok(path) => PathBuf::from(path),
             Err(error) => {
@@ -327,10 +330,14 @@ fn tracked_inventory(root: &Path, violations: &mut Vec<LayoutViolation>) -> Trac
             continue;
         }
         if mode == 0o160000 {
-            violations.push(violation(
-                &relative,
-                "gitlinks/submodules are prohibited".to_string(),
-            ));
+            if tooling_seen || !tooling::approved(root, &relative, header.as_deref()) {
+                violations.push(violation(
+                    &relative,
+                    "unverified or duplicate gitlink".to_string(),
+                ));
+            } else {
+                tooling_seen = true;
+            }
             continue;
         }
         let absolute = root.join(&relative);
@@ -402,6 +409,12 @@ fn tracked_inventory(root: &Path, violations: &mut Vec<LayoutViolation>) -> Trac
             kind,
             bytes,
         });
+    }
+    if !tooling_seen {
+        violations.push(violation(
+            Path::new("verified_tooling"),
+            "missing pinned tooling checkout".to_string(),
+        ));
     }
     entries.sort_by(|left, right| left.relative.cmp(&right.relative));
     for path in lfs_filter_paths(root, &entries) {

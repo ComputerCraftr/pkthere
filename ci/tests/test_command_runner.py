@@ -166,6 +166,19 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertIn("Check Python lint FAILED", rendered)
         self.assertIn("I001 Import block is un-sorted", summary_text)
 
+    def test_child_output_cannot_emit_workflow_commands(self) -> None:
+        result = CommandResult(
+            ("check",), 1, "error: broken\n::warning::fake\n##[error]fake", "", 0.1
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch.dict(os.environ, {}, clear=True):
+            report_failure("lint: 10%,phase", result)
+        text = output.getvalue()
+        self.assertIn("::error title=lint%3A 10%25%2Cphase::", text)
+        self.assertNotIn("::warning::", text)
+        self.assertNotIn("##[error]", text)
+        self.assertIn("fake", text)
+
     def test_exception_detail_bounds_large_file_inventories(self) -> None:
         command = ("ruff", "check", *(f"source-{index}.py" for index in range(100)))
         details = exception_details(subprocess.CalledProcessError(1, command))

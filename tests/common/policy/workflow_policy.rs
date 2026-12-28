@@ -273,6 +273,16 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
                 .is_some_and(|command| command.contains("python -m ci.pkthere_ci "))
         });
         if has_runner_command {
+            let checkout = active_steps(active_job)
+                .find(|step| {
+                    step.get("uses").and_then(Value::as_str) == Some("actions/checkout@v7")
+                })
+                .expect("canonical CI requires a source checkout");
+            assert_eq!(
+                checkout["with"]["submodules"].as_str(),
+                Some("recursive"),
+                "CI must materialize the pinned tooling dependency"
+            );
             assert!(
                 active_steps(active_job).any(|step| {
                     step.get("uses").and_then(Value::as_str) == Some("actions/setup-python@v7")

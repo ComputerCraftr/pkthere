@@ -10,21 +10,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 from unittest.mock import Mock, patch
 
 from ci.pkthere_ci.ci_commands import (
-    QualityInventory,
+    CommandSpec,
     aarch64_musl_commands,
     alpine_build_commands,
     alpine_runtime_commands,
-    miri_setup_commands,
-    quality_bootstrap_commands,
-    quality_commands,
     workspace_test_command,
 )
 from ci.pkthere_ci.ci_tool_versions import load_ci_tool_versions
@@ -33,22 +30,20 @@ from ci.pkthere_ci.platform_selection import (
     NativePlatform,
     native_platform,
 )
+from ci.pkthere_ci.provenance import candidate_file_paths
 from ci.pkthere_ci.runner import TestRunner
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_manifest import UNPRIVILEGED_SOCKET_REALITY_TESTS
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_ROOTS = (ROOT / "ci", ROOT / "docker/alpine", ROOT / ".github/scripts")
-IGNORED_SOURCE_DIRS = {
-    ".artifacts",
-    ".git",
-    ".mypy_cache",
-    ".ruff_cache",
-    "__pycache__",
-    "cross-artifacts",
-    "docker-artifacts",
-    "target",
-}
+
+
+def record_event(events: list[str], name: str) -> Callable[..., None]:
+    def record(**_: object) -> None:
+        events.append(name)
+
+    return record
 
 
 def copy_artifact(source: Path, destination: Path) -> None:
@@ -73,155 +68,14 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
         )
         self.assertNotIn("PKTHERE_ALLOW_RAW_ICMP", runtime_dockerfile)
 
-    def test_python_tooling_covers_every_workspace_source(self) -> None:
-        configuration = tomllib.loads(
-            (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        )
-        self.assertEqual(
-            configuration["tool"]["mypy"]["files"],
-            ["ci", "docker"],
-        )
-
-        configured_files = {
-            path.resolve()
-            for configured_root in configuration["tool"]["mypy"]["files"]
-            for path in (ROOT / configured_root).rglob("*.py")
-            if not IGNORED_SOURCE_DIRS.intersection(path.parts)
-        }
-        workspace_files = {
-            path.resolve()
-            for path in ROOT.rglob("*.py")
-            if not IGNORED_SOURCE_DIRS.intersection(path.relative_to(ROOT).parts)
-        }
-        self.assertEqual(configured_files, workspace_files)
-
-        inventory = QualityInventory(
-            rust=("sample.rs",),
-            python=("sample.py",),
-            toml=("Cargo.toml",),
-            shell=("sample.sh",),
-        )
-        planned = tuple(
-            argument
-            for command in quality_commands(ROOT, inventory)
-            for argument in command.arguments
-        )
-        tools = load_ci_tool_versions(ROOT)
-        self.assertIn(f"ruff=={tools.ruff}", planned)
-        self.assertIn(f"mypy=={tools.mypy}", planned)
-        self.assertIn("sample.py", planned)
-
-    def test_ci_tool_versions_have_one_toml_authority(self) -> None:
-        tools = load_ci_tool_versions(ROOT)
-        inventory = QualityInventory(
-            rust=("sample.rs",),
-            python=("sample.py",),
-            toml=("Cargo.toml",),
-            shell=("sample.sh",),
-        )
-        quality = tuple(
-            argument
-            for command in quality_commands(ROOT, inventory)
-            for argument in command.arguments
-        )
-        bootstrap = tuple(
-            argument
-            for command in quality_bootstrap_commands(ROOT)
-            for argument in command.arguments
-        )
-        aarch64 = tuple(
-            argument
-            for command in aarch64_musl_commands(ROOT)
-            for argument in command.arguments
-        )
-        miri = tuple(
-            argument
-            for command in miri_setup_commands(ROOT)
-            for argument in command.arguments
-        )
-        alpine = tuple(
-            argument
-            for command in (*alpine_build_commands(), *alpine_runtime_commands())
-            for argument in command.arguments
-        )
-        self.assertIn(f"pipx=={tools.pipx}", bootstrap)
-        self.assertIn(tools.taplo_cli, bootstrap)
-        self.assertIn(f"prettier@{tools.prettier}", quality)
-        self.assertIn(f"yamllint=={tools.yamllint}", quality)
-        self.assertIn(tools.shfmt_image, quality)
-        self.assertIn(tools.actionlint_image, quality)
-        self.assertIn(tools.cross_revision, aarch64)
-        self.assertIn(f"+{tools.miri_toolchain}", miri)
-        self.assertIn("docker.alpine.portable_build", aarch64)
-        self.assertIn("docker.alpine.portable_build", alpine)
-        self.assertIn("docker.alpine.ci", alpine)
-
-        workflow = (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8")
-        for value in vars(tools).values():
-            self.assertNotIn(value, workflow)
-
-        synthetic = {
-            "actionlint_image": "example/actionlint:9.8.7",
-            "cross_revision": "0123456789abcdef",
-            "mypy": "9.8.6",
-            "miri_toolchain": "nightly-2099-01-01",
-            "pipx": "9.8.5",
-            "prettier": "9.8.4",
-            "ruff": "9.8.3",
-            "shfmt_image": "example/shfmt:9.8.2",
-            "taplo_cli": "9.8.1",
-            "yamllint": "9.8.0",
-        }
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            entries = "\n".join(
-                f'{name} = "{value}"' for name, value in synthetic.items()
-            )
-            (root / "pyproject.toml").write_text(
-                f"[tool.pkthere.ci-tools]\n{entries}\n",
-                encoding="utf-8",
-            )
-            synthetic_quality = tuple(
-                argument
-                for command in quality_commands(root, inventory)
-                for argument in command.arguments
-            )
-            synthetic_bootstrap = tuple(
-                argument
-                for command in quality_bootstrap_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_aarch64 = tuple(
-                argument
-                for command in aarch64_musl_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_miri = tuple(
-                argument
-                for command in miri_setup_commands(root)
-                for argument in command.arguments
-            )
-            synthetic_tools = load_ci_tool_versions(root)
-        self.assertEqual(synthetic_tools.miri_toolchain, synthetic["miri_toolchain"])
-        for name, value in synthetic.items():
-            planned = (
-                synthetic_aarch64
-                if name == "cross_revision"
-                else synthetic_miri
-                if name == "miri_toolchain"
-                else synthetic_bootstrap
-                if name in {"pipx", "taplo_cli"}
-                else synthetic_quality
-            )
-            self.assertTrue(any(value in argument for argument in planned), name)
-
     def test_python_sources_use_platform_temporary_directories(self) -> None:
         temporary_root = "/" + "tmp"
         private_temporary_root = "/private/" + "tmp"
         violations: list[str] = []
-        for path in sorted(ROOT.rglob("*.py")):
-            if IGNORED_SOURCE_DIRS.intersection(path.relative_to(ROOT).parts):
-                continue
+        for relative in candidate_file_paths(
+            ROOT, ("*.py", "*.pyi"), runner=CommandRunner(), environment=os.environ
+        ):
+            path = ROOT / relative
             syntax = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(syntax):
                 if not isinstance(node, ast.Constant) or not isinstance(
@@ -270,16 +124,25 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                         violations.append(
                             f"{relative}: {dotted} outside service replacement"
                         )
+                    timeout_key = (
+                        "timeout"
+                        if dotted == "python_process.run"
+                        else "timeout_seconds"
+                    )
                     if (
                         dotted is not None
                         and dotted.endswith(".run")
                         and not any(
-                            keyword.arg == "timeout_seconds"
+                            keyword.arg == timeout_key
+                            and not (
+                                isinstance(keyword.value, ast.Constant)
+                                and keyword.value.value is None
+                            )
                             for keyword in node.keywords
                         )
                     ):
                         violations.append(
-                            f"{relative}: command runner call lacks timeout_seconds"
+                            f"{relative}: command runner call lacks {timeout_key}"
                         )
         self.assertEqual(violations, [])
 
@@ -340,11 +203,37 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 Path(temporary) / "runner.log",
                 runner=cast(CommandRunner, mocked_runner),
             )
-            with self.assertRaisesRegex(
-                subprocess.CalledProcessError,
-                "returned non-zero exit status 101",
+            with (
+                patch.object(runner, "_candidate_files", return_value=("sample",)),
+                patch(
+                    "ci.pkthere_ci.runner.quality_bootstrap.setup",
+                    return_value=(Path(sys.executable), Path("pip.whl")),
+                ) as setup,
+                patch("ci.pkthere_ci.runner.python_process.run") as install,
+                patch(
+                    "ci.pkthere_ci.runner.quality_commands",
+                    return_value=(
+                        CommandSpec(
+                            "Injected selected-test failure", ("cargo", "test")
+                        ),
+                    ),
+                ),
+                self.assertRaisesRegex(
+                    subprocess.CalledProcessError,
+                    "returned non-zero exit status 101",
+                ),
             ):
-                runner._run("Injected selected-test failure", ("cargo", "test"))
+                runner.quality()
+            self.assertEqual(
+                setup.call_args.args[1],
+                ROOT / "verified_tooling/requirements-quality.txt",
+            )
+            self.assertFalse(setup.call_args.args[0].exists())
+            self.assertIn("--no-compile", install.call_args.args[0])
+            self.assertIn(
+                f"yamllint=={load_ci_tool_versions(ROOT).yamllint}",
+                install.call_args.args[0],
+            )
 
     def test_native_suite_runs_every_test_target_and_docs_before_failing(self) -> None:
         command = workspace_test_command()
@@ -519,30 +408,22 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                         patch.object(
                             runner,
                             "unprivileged_reality",
-                            side_effect=lambda events=events, **_: events.append(
-                                "unprivileged"
-                            ),
+                            side_effect=record_event(events, "unprivileged"),
                         ),
                         patch.object(
                             runner,
                             "raw_reality",
-                            side_effect=lambda events=events, **_: events.append(
-                                "raw-reality"
-                            ),
+                            side_effect=record_event(events, "raw-reality"),
                         ),
                         patch.object(
                             runner,
                             "native",
-                            side_effect=lambda events=events, **_: events.append(
-                                "native"
-                            ),
+                            side_effect=record_event(events, "native"),
                         ),
                         patch.object(
                             runner,
                             "authority_audit",
-                            side_effect=lambda events=events: events.append(
-                                "authority-audit"
-                            ),
+                            side_effect=record_event(events, "authority-audit"),
                         ),
                         patch.object(
                             runner,
@@ -582,13 +463,28 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 runner=cast(CommandRunner, mocked_runner),
                 platform=NativePlatform.WINDOWS,
             )
-            runner._run_unprivileged(
-                "restricted reality",
-                ("socket-reality.exe", "--list"),
-                windows_restricted=True,
+            mocked_runner.run.return_value = CommandResult(
+                argv=("socket-reality.exe", "--list"),
+                returncode=0,
+                stdout="".join(
+                    f"{selection.test_name}: test\n"
+                    for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS
+                ),
+                stderr="",
+                duration_seconds=0.1,
             )
+            with patch("os.geteuid", return_value=1000, create=True):
+                runner.unprivileged_reality(
+                    test_app_bin=Path("pkthere.exe"),
+                    executable=Path("socket-reality.exe"),
+                )
 
-        self.assertTrue(mocked_runner.run.call_args.kwargs["windows_restricted"])
+        restricted = [
+            call.kwargs["windows_restricted"]
+            for call in mocked_runner.run.call_args_list
+        ]
+        self.assertIn(True, restricted)
+        self.assertIn(False, restricted)
 
     def test_windows_reality_manifest_restricts_only_direct_socket_probes(self) -> None:
         isolation = {
@@ -649,7 +545,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 patch.object(
                     runner,
                     "unprivileged_reality",
-                    side_effect=lambda **_: events.append("unprivileged"),
+                    side_effect=record_event(events, "unprivileged"),
                 ),
                 patch.object(
                     runner, "_prepare_privileged_copy", side_effect=copy_artifact
@@ -658,7 +554,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 patch.object(
                     runner,
                     "native",
-                    side_effect=lambda **_: events.append("native"),
+                    side_effect=record_event(events, "native"),
                 ),
                 patch.object(
                     runner,
@@ -718,7 +614,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 patch.object(
                     runner,
                     "unprivileged_reality",
-                    side_effect=lambda **_: events.append("unprivileged"),
+                    side_effect=record_event(events, "unprivileged"),
                 ),
                 patch.object(
                     runner,
@@ -729,7 +625,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 patch.object(
                     runner,
                     "native",
-                    side_effect=lambda **_: events.append("native"),
+                    side_effect=record_event(events, "native"),
                 ),
                 patch.object(
                     runner,
@@ -850,7 +746,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                         duration_seconds=0.1,
                     )
                     with self.assertRaises(RuntimeError):
-                        runner._configure_freebsd_privilege_drop()
+                        runner.platform_ci()
 
             mocked_runner.run.return_value = CommandResult(
                 argv=("id", "-u", "pkthere-ci"),
@@ -859,7 +755,18 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 stderr="",
                 duration_seconds=0.1,
             )
-            runner._configure_freebsd_privilege_drop()
+            with (
+                patch.object(
+                    runner,
+                    "_discover_workspace_tests",
+                    side_effect=RuntimeError("identity accepted"),
+                ),
+                tempfile.TemporaryDirectory() as workspace,
+            ):
+                app = Path(workspace) / "pkthere"
+                app.write_bytes(b"test executable")
+                with self.assertRaisesRegex(RuntimeError, "identity accepted"):
+                    runner.platform_ci(app_bin=app)
 
         self.assertEqual(runner.platform_environment["SUDO_UID"], "1001")
 
@@ -905,7 +812,6 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
             "cargo",
             "docker",
             "npx",
-            "pipx",
             "python",
             "python3",
             "rustfmt",

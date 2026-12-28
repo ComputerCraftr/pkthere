@@ -1,0 +1,3 @@
+[submodule "verified_tooling"]
+	path = verified_tooling
+	url = https://github.com/ComputerCraftr/verified-tooling.git

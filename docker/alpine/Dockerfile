@@ -13,6 +13,8 @@ RUN apk add --no-cache \
 
 COPY .artifacts/alpine/ /usr/local/libexec/pkthere/
 COPY ci/ /opt/pkthere/ci/
+COPY verified_tooling/process/__init__.py verified_tooling/process/reporting.py /opt/pkthere/verified_tooling/process/
+COPY verified_tooling/LICENSE /opt/pkthere/verified_tooling/LICENSE
 COPY docker/__init__.py /opt/pkthere/docker/__init__.py
 COPY docker/alpine/__init__.py /opt/pkthere/docker/alpine/__init__.py
 COPY docker/alpine/harness.py /opt/pkthere/docker/alpine/harness.py

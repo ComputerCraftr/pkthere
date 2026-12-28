@@ -11,6 +11,7 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.cargo import (
     cargo_executables,
@@ -30,6 +31,7 @@ from ci.pkthere_ci.ci_commands import (
     msrv_commands,
     quality_bootstrap_commands,
     quality_commands,
+    quality_yaml_install,
     release_stress_commands,
     workspace_test_command,
 )
@@ -84,6 +86,7 @@ from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
+from verified_tooling.process import python_process, quality_bootstrap, reporting
 
 ROOT = Path(__file__).resolve().parents[2]
 CI_PHASE_FAILURES = (
@@ -133,28 +136,22 @@ class TestRunner:
                 "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh")
             ),
         )
-        for command in quality_commands(ROOT, inventory):
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
+        with tempfile.TemporaryDirectory(prefix="pkthere-quality-") as scratch:
+            python, _ = quality_bootstrap.setup(
+                Path(scratch), ROOT / "verified_tooling/requirements-quality.txt"
             )
+            python_process.run(
+                quality_yaml_install(ROOT, str(python)),
+                check=True,
+                timeout=ARTIFACT_BUILD_TIMEOUT_SECONDS,
+            )
+            self._run_commands(quality_commands(ROOT, inventory, python=str(python)))
 
     def quality_bootstrap(self) -> None:
-        for command in quality_bootstrap_commands(ROOT):
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-            )
+        self._run_commands(quality_bootstrap_commands(ROOT))
 
     def msrv(self) -> None:
-        for command in msrv_commands():
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-            )
+        self._run_commands(msrv_commands())
 
     def release_stress(self) -> None:
         executable_name = self.platform.executable_name("pkthere")
@@ -172,10 +169,8 @@ class TestRunner:
         if output_name is None:
             raise RuntimeError("ci-tool-outputs requires GITHUB_OUTPUT")
         tools = load_ci_tool_versions(ROOT)
-        with Path(output_name).open("a", encoding="utf-8") as output:
-            output.writelines(
-                f"{name}={value}\n" for name, value in vars(tools).items()
-            )
+        for name, value in vars(tools).items():
+            reporting.append_action_file("GITHUB_OUTPUT", f"{name}={value}")
         self.log_file.write_text(
             "Published non-secret CI tool versions to GITHUB_OUTPUT\n",
             encoding="utf-8",
@@ -334,6 +329,7 @@ class TestRunner:
         privileged_app_bin: Path | None = None,
     ) -> None:
         """Preserve expected VM suite failures for host-side verification."""
+        payload: dict[str, object]
         try:
             self.platform_ci(
                 app_bin=app_bin,
@@ -363,15 +359,15 @@ class TestRunner:
     def verify_platform_ci_result(result_file: Path) -> None:
         result_file = _workspace_path(result_file)
         try:
-            payload = json.loads(result_file.read_text(encoding="utf-8"))
+            raw: object = json.loads(result_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             raise RuntimeError(
                 f"platform CI result is missing or invalid: {result_file}"
             ) from error
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema") != PLATFORM_RESULT_SCHEMA
-        ):
+        if not isinstance(raw, dict):
+            raise RuntimeError("platform CI result has an unsupported schema")
+        payload = cast(dict[str, object], raw)
+        if payload.get("schema") != PLATFORM_RESULT_SCHEMA:
             raise RuntimeError("platform CI result has an unsupported schema")
         if payload.get("success") is True:
             return
@@ -382,10 +378,12 @@ class TestRunner:
             not isinstance(failure_type, str)
             or not isinstance(message, str)
             or not isinstance(failures, list)
-            or not all(isinstance(failure, str) for failure in failures)
+            or not all(
+                isinstance(failure, str) for failure in cast(list[object], failures)
+            )
         ):
             raise TypeError("platform CI failure result is malformed")
-        detail = " | ".join(failures) if failures else message
+        detail = " | ".join(cast(list[str], failures)) if failures else message
         raise RuntimeError(f"FreeBSD platform CI failed ({failure_type}): {detail}")
 
     def _configure_freebsd_privilege_drop(self) -> None:
@@ -934,27 +932,22 @@ class TestRunner:
         command_environment.update(self.platform_environment)
         if environment_overrides is not None:
             command_environment.update(environment_overrides)
-        print(f"::group::{label}", flush=True)
-        try:
-            completed = self.runner.run(
-                command,
-                timeout_seconds=timeout_seconds,
-                cwd=ROOT,
-                env=command_environment,
-                check=False,
-                capture_output=True,
-                windows_restricted=windows_restricted,
-            )
-        except CommandTimeoutError as error:
-            self._record(label, error.result)
-            print("::endgroup::", flush=True)
-            report_failure(label, error.result)
-            raise
-        except BaseException:
-            print("::endgroup::", flush=True)
-            raise
-        self._record(label, completed)
-        print("::endgroup::", flush=True)
+        with reporting.group(label):
+            try:
+                completed = self.runner.run(
+                    command,
+                    timeout_seconds=timeout_seconds,
+                    cwd=ROOT,
+                    env=command_environment,
+                    check=False,
+                    capture_output=True,
+                    windows_restricted=windows_restricted,
+                )
+            except CommandTimeoutError as error:
+                self._record(label, error.result)
+                report_failure(label, error.result)
+                raise
+            self._record(label, completed)
         if completed.returncode != 0:
             report_failure(label, completed)
             raise subprocess.CalledProcessError(
@@ -979,10 +972,8 @@ class TestRunner:
         if completed.returncode != 0:
             return
         console_stdout, console_stderr = console_output(label, completed)
-        sys.stdout.write(console_stdout)
-        sys.stderr.write(console_stderr)
-        sys.stdout.flush()
-        sys.stderr.flush()
+        reporting.excerpt(console_stdout)
+        reporting.excerpt(console_stderr)
 
     def _record_bindings(self, label: str, bindings: tuple[object, ...]) -> None:
         lines = [f"\n=== {label} bindings ===\n"]

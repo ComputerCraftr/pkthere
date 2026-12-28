@@ -7,12 +7,14 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
+
+from verified_tooling.process import reporting
 
 from .timing import COMMAND_TERMINATION_GRACE_SECONDS
 
@@ -186,12 +188,13 @@ def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
 
 def exception_details(error: BaseException) -> list[str]:
     if isinstance(error, BaseExceptionGroup):
+        group = cast(BaseExceptionGroup[BaseException], error)
         details = [
             detail
-            for nested in error.exceptions
+            for nested in group.exceptions
             for detail in exception_details(nested)
         ]
-        return details or [f"{type(error).__name__}: {error}"]
+        return details or [f"{type(group).__name__}: {group}"]
     if isinstance(error, subprocess.CalledProcessError):
         command = _bounded_command(tuple(str(argument) for argument in error.cmd))
         return [f"CalledProcessError exit={error.returncode} command={command}"]
@@ -205,7 +208,8 @@ def exception_details(error: BaseException) -> list[str]:
 
 def exception_exit_code(error: BaseException) -> int:
     if isinstance(error, BaseExceptionGroup):
-        codes = [exception_exit_code(nested) for nested in error.exceptions]
+        group = cast(BaseExceptionGroup[BaseException], error)
+        codes = [exception_exit_code(nested) for nested in group.exceptions]
         return max(codes, default=1)
     if isinstance(error, subprocess.CalledProcessError):
         return error.returncode if error.returncode > 0 else 1
@@ -331,25 +335,17 @@ def report_failure(label: str, completed: CommandResult) -> None:
     console_stdout, console_stderr = console_output(label, completed)
     excerpt = "".join((console_stdout, console_stderr)).strip()
     headline = failure_headline(completed)
-    title = _github_command_property(label)
-    message = _github_command_message(headline)
-    print(f"::error title={title}::{message}", file=sys.stdout, flush=True)
-    print(
-        f"=== {label} FAILED (exit {completed.returncode}) ===",
-        file=sys.stdout,
-    )
-    if excerpt:
-        print(excerpt, file=sys.stdout)
-    sys.stdout.flush()
-    summary_name = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_name is None:
-        return
-    with Path(summary_name).open("a", encoding="utf-8") as summary:
-        summary.write(
+    reporting.error(label, headline)
+    reporting.excerpt(f"=== {label} FAILED (exit {completed.returncode}) ===")
+    reporting.excerpt(excerpt)
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        summary = (
             f"### Failed: {html.escape(label)}\n\n"
             f"Exit code: `{completed.returncode}`\n\n"
             f"<pre>{html.escape(excerpt or headline)}</pre>\n\n"
         )
+        for line in summary.splitlines():
+            reporting.append_action_file("GITHUB_STEP_SUMMARY", line)
 
 
 def _bounded_command(arguments: tuple[str, ...]) -> str:
@@ -358,14 +354,6 @@ def _bounded_command(arguments: tuple[str, ...]) -> str:
         return " ".join(arguments)
     shown = " ".join(arguments[:maximum_arguments])
     return f"{shown} … ({len(arguments) - maximum_arguments} more arguments)"
-
-
-def _github_command_message(value: str) -> str:
-    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
-def _github_command_property(value: str) -> str:
-    return _github_command_message(value).replace(":", "%3A").replace(",", "%2C")
 
 
 def _text(value: str | bytes | None) -> str:
