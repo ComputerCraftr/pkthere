@@ -517,7 +517,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
         configuration
             .get(Value::from("envs"))
             .and_then(Value::as_str),
-        Some("CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR")
+        Some("CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR PYTHONDONTWRITEBYTECODE")
     );
     let prepare = configuration
         .get(Value::from("prepare"))
@@ -538,7 +538,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     assert!(
         command
             .trim()
-            .starts_with("python3.14 -m ci.pkthere_ci platform-ci-vm")
+            .starts_with("python3.14 -B -m ci.pkthere_ci platform-ci-vm")
     );
     assert!(command.contains("--result freebsd-${{ matrix.release }}.result.json"));
     for forbidden in [

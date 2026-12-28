@@ -255,7 +255,7 @@ fn runner_module_from_workflow(workflow: &Value) -> Result<String, String> {
         .flat_map(guaranteed_steps)
         .flat_map(executable_lines)
     {
-        let Ok(words) = shell_words(line) else {
+        let Ok(words) = runner_words(line) else {
             continue;
         };
         if words.len() < 4
@@ -403,7 +403,7 @@ fn command_needle_count(line: &str, needle: &str) -> usize {
     let Ok(command) = direct_runner_words(line) else {
         return 0;
     };
-    let Ok(expected) = shell_words(needle) else {
+    let Ok(expected) = runner_words(needle) else {
         return 0;
     };
     let offset = match expected.first().map(String::as_str) {
@@ -419,8 +419,18 @@ fn is_canonical_runner_process(command: &str) -> bool {
     direct_runner_words(command).is_ok()
 }
 
+fn runner_words(command: &str) -> Result<Vec<String>, String> {
+    let mut words = shell_words(command)?;
+    // Only the bytecode switch immediately before module invocation is
+    // transparent. Never skip arbitrary interpreter or shell arguments.
+    if matches!(words.as_slice(), [_, flag, module, ..] if flag == "-B" && module == "-m") {
+        words.remove(1);
+    }
+    Ok(words)
+}
+
 fn direct_runner_words(command: &str) -> Result<Vec<String>, String> {
-    let words = shell_words(command)?;
+    let words = runner_words(command)?;
     if words.len() < 4
         || !matches!(words[0].as_str(), "python" | "python3" | "python3.14")
         || words[1] != "-m"
@@ -991,6 +1001,15 @@ jobs:
                 WorkflowExecutionGraphV1::parse(&workflow).is_err(),
                 "{matrix}"
             );
+        }
+    }
+
+    #[test]
+    fn bytecode_control_preserves_only_direct_module_execution() {
+        let operation = "python3.14 -B -m ci.pkthere_ci platform-ci-vm";
+        assert!(super::direct_runner_words(operation).is_ok());
+        for invalid in ["-B -B", "-c", "-B -c", "-B ; python", "-I -B"] {
+            assert!(super::direct_runner_words(&operation.replace("-B", invalid)).is_err());
         }
     }
 
