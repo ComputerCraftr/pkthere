@@ -13,7 +13,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from ci.pkthere_ci.timing import COMMAND_TERMINATION_GRACE_SECONDS
 from verified_tooling.process.python_process import Popen
@@ -126,6 +126,10 @@ class CommandRunner:
         )
         try:
             process_start_ticks = linux_process_start_ticks(process.pid)
+        except BaseException:
+            self._stop_and_reap(process)
+            raise
+        try:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as timeout:
             timeout_stdout, timeout_stderr = self._stop_and_reap(process)
@@ -219,12 +223,13 @@ def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
 
 def exception_details(error: BaseException) -> list[str]:
     if isinstance(error, BaseExceptionGroup):
+        group = cast(BaseExceptionGroup[BaseException], error)
         details = [
             detail
-            for nested in error.exceptions
+            for nested in group.exceptions
             for detail in exception_details(nested)
         ]
-        return details or [f"{type(error).__name__}: {error}"]
+        return details or [f"{type(group).__name__}: {group}"]
     if isinstance(error, subprocess.CalledProcessError):
         command = _bounded_command(tuple(str(argument) for argument in error.cmd))
         return [f"CalledProcessError exit={error.returncode} command={command}"]
@@ -238,7 +243,8 @@ def exception_details(error: BaseException) -> list[str]:
 
 def exception_exit_code(error: BaseException) -> int:
     if isinstance(error, BaseExceptionGroup):
-        codes = [exception_exit_code(nested) for nested in error.exceptions]
+        group = cast(BaseExceptionGroup[BaseException], error)
+        codes = [exception_exit_code(nested) for nested in group.exceptions]
         return max(codes, default=1)
     if isinstance(error, subprocess.CalledProcessError):
         return error.returncode if error.returncode > 0 else 1

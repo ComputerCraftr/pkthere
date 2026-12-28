@@ -241,6 +241,23 @@ def test_exception_group_exit_code_preserves_child_failure() -> None:
     assert exception_exit_code(error) == 101
 
 
+def test_nested_base_exception_group_preserves_details_and_exit_code() -> None:
+    error = BaseExceptionGroup(
+        "outer",
+        [
+            KeyboardInterrupt(),
+            ExceptionGroup(
+                "inner", [subprocess.CalledProcessError(23, ("cargo", "test"))]
+            ),
+        ],
+    )
+    assert exception_exit_code(error) == 23
+    details = exception_details(error)
+    assert len(details) == 2
+    assert details[0].startswith("KeyboardInterrupt:")
+    assert details[1] == "CalledProcessError exit=23 command=cargo test"
+
+
 def test_timeout_preserves_partial_output_and_returns_boundedly() -> None:
     runner = CommandRunner()
     with pytest.raises(CommandTimeoutError) as raised:
@@ -260,16 +277,20 @@ def test_timeout_preserves_partial_output_and_returns_boundedly() -> None:
     assert raised.value.result.duration_seconds < TEST_COMMAND_BOUND_SECONDS
 
 
-def test_process_identity_failure_terminates_started_child() -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("invalid identity"), subprocess.TimeoutExpired("identity", 1)],
+)
+def test_process_identity_failure_terminates_started_child(failure: Exception) -> None:
     observer = ChildObserver()
     previous = set_process_observer(observer)
     try:
         with (
             patch(
                 "ci.pkthere_ci.command_runner.linux_process_start_ticks",
-                side_effect=RuntimeError("invalid identity"),
+                side_effect=failure,
             ),
-            pytest.raises(RuntimeError, match="invalid identity"),
+            pytest.raises(type(failure)) as raised,
         ):
             CommandRunner().run(
                 [
@@ -282,6 +303,7 @@ def test_process_identity_failure_terminates_started_child() -> None:
             )
     finally:
         set_process_observer(previous)
+    assert raised.value is failure
     assert observer.child is not None
     assert observer.child.poll() is not None
 
