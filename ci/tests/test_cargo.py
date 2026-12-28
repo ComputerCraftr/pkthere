@@ -19,6 +19,7 @@ from ci.pkthere_ci.cargo import (
 )
 from ci.pkthere_ci.ci_commands import QualityInventory, quality_commands
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
+from ci.pkthere_ci.runner import TestRunner
 
 
 def test_build_telemetry_uses_cargo_freshness_not_candidate_cache_labels(
@@ -283,3 +284,16 @@ def test_production_lints_cover_each_shipped_target_with_shared_strict_policy() 
         ("pkthere-socket-policy", None),
         ("pkthere-wire", None),
     }
+
+
+@pytest.mark.parametrize(
+    "override", ["CLIPPY_ARGS", "CARGO_TARGET_FAKE_RUSTFLAGS", "RUSTC_WRAPPER"]
+)
+def test_quality_rejects_inherited_lint_bypass_before_discovery(
+    override: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(override, "--cap-lints=allow")
+    process = Mock(spec=CommandRunner)
+    with pytest.raises(ValueError, match="unreviewed inherited Rust lint override"):
+        TestRunner(tmp_path / "quality.log", process).quality()
+    process.run.assert_not_called()

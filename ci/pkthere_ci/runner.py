@@ -94,6 +94,7 @@ from ci.pkthere_ci.timing import (
     load_ci_tool_versions,
 )
 from docker.alpine.ci import Orchestrator
+from verified_tooling.build_policy import rust_quality
 
 
 def _bind_allocation_evidence_selections(
@@ -200,6 +201,7 @@ class TestRunner(RealityRunnerMixin):
         )
 
     def quality(self) -> None:
+        rust_quality.check_environment(os.environ)
         metadata_command = (
             "cargo",
             "metadata",
