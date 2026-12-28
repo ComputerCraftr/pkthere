@@ -998,9 +998,16 @@ impl OutputSinkAudit {
     }
 }
 impl<'ast> Visit<'ast> for OutputSinkAudit {
-    fn visit_item(&mut self, _: &'ast syn::Item) {
-        // Nested definitions are emitted separately by the canonical scoped
-        // item inventory with their own cfg and lexical identity.
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        // A standalone syntax audit may start at a file/module. Once inside a
+        // function, nested definitions belong to separate canonical items.
+        if self.function.is_empty() {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        self.visit_function(&function.sig, &function.block);
     }
 
     fn visit_expr(&mut self, expression: &'ast syn::Expr) {
@@ -1493,6 +1500,27 @@ mod tests {
         let mut polling = CorrectnessPollingVisitor::default();
         polling.visit_file(&syntax);
         assert_eq!(polling.violations.len(), 1);
+    }
+
+    #[test]
+    fn standalone_sink_visit_scans_roots_but_does_not_absorb_nested_functions() {
+        let syntax = syn::parse_file(
+            "fn outer() { fn hidden() { eprintln!(\"x\"); } } fn sibling() { println!(\"y\"); }",
+        )
+        .unwrap();
+        let mut audit = OutputSinkAudit::new("renamed/deep.rs", false, false);
+        audit.visit_file(&syntax);
+        assert_eq!(audit.violations.len(), 1);
+        assert!(audit.violations[0].contains("sibling"));
+        let syn::Item::Fn(outer) = &syntax.items[0] else {
+            panic!("outer function")
+        };
+        let syn::Stmt::Item(syn::Item::Fn(hidden)) = &outer.block.stmts[0] else {
+            panic!("nested function")
+        };
+        audit.visit_function(&hidden.sig, &hidden.block);
+        assert_eq!(audit.violations.len(), 2);
+        assert!(audit.violations[1].contains("hidden"));
     }
 
     #[test]
