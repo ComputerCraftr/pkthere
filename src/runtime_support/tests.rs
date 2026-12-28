@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 enum AuditSealFailureProbe {
-    WorkerFailure,
-    WorkerPanic,
-    WorkerSuccess,
+    Failure,
+    Panic,
+    Success,
 }
 
 fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailureProbe) {
@@ -38,11 +38,11 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
                     .seal(1)
                     .expect("first actual audit seal");
                 match probe {
-                    AuditSealFailureProbe::WorkerFailure => {
+                    AuditSealFailureProbe::Failure => {
                         Err(RuntimeFailure::fatal(format_args!("exact worker failure")))
                     }
-                    AuditSealFailureProbe::WorkerPanic => panic!("exact worker panic"),
-                    AuditSealFailureProbe::WorkerSuccess => Ok(()),
+                    AuditSealFailureProbe::Panic => panic!("exact worker panic"),
+                    AuditSealFailureProbe::Success => Ok(()),
                 }
             },
         )
@@ -52,18 +52,18 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
     assert!(supervisor.finish(Instant::now() + Duration::from_secs(2)));
     let outcome = shutdown.outcome(1).expect("worker outcome");
     match probe {
-        AuditSealFailureProbe::WorkerFailure => assert!(
+        AuditSealFailureProbe::Failure => assert!(
             matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str() == "exact worker failure")
         ),
-        AuditSealFailureProbe::WorkerPanic => assert!(
+        AuditSealFailureProbe::Panic => assert!(
             matches!(outcome, ThreadOutcome::Panicked(message) if message.as_str() == "exact worker panic")
         ),
-        AuditSealFailureProbe::WorkerSuccess => assert!(
+        AuditSealFailureProbe::Success => assert!(
             matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str() == "ClientWorker worker audit publication failed: worker audit thread was not registered")
         ),
     }
     assert_eq!(shutdown.primary_fatal_outcome(), Some(outcome));
-    if matches!(probe, AuditSealFailureProbe::WorkerSuccess) {
+    if matches!(probe, AuditSealFailureProbe::Success) {
         assert_eq!(shutdown.secondary_failure_count(), 0);
     } else {
         let secondary = shutdown
@@ -80,17 +80,17 @@ fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailurePr
 
 #[test]
 fn audit_seal_failure_preserves_worker_failure() {
-    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerFailure);
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::Failure);
 }
 
 #[test]
 fn audit_seal_failure_preserves_worker_panic() {
-    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerPanic);
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::Panic);
 }
 
 #[test]
 fn audit_seal_failure_after_success_is_fatal() {
-    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerSuccess);
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::Success);
 }
 
 #[test]
