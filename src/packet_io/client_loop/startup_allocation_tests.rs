@@ -81,6 +81,8 @@ fn armed_client_startup_assembly_retains_actual_resources_without_heap_work() {
     let (wake, _consumer) = pending_control_wake_v1();
     let client = IcmpSequenceArenaOwnerV1::new();
     let upstream = IcmpSequenceArenaOwnerV1::new();
+    let client_before = client.strong_owner_count_for_test();
+    let upstream_before = upstream.strong_owner_count_for_test();
     let owner: ClientStartupAssemblyCoreV1 = ClientStartupAssemblyCoreV1::new(
         handles,
         receiver,
@@ -93,6 +95,7 @@ fn armed_client_startup_assembly_retains_actual_resources_without_heap_work() {
         crate::allocation_test_support::count_deallocations(|| count_allocations(|| drop(owner)));
     assert_eq!(allocations, 0);
     assert_eq!(deallocations, 0);
-    assert_eq!(client.strong_owner_count_for_test(), 2);
-    assert_eq!(upstream.strong_owner_count_for_test(), 2);
+    // Each retained capability owns one Tx and one Rx reference.
+    assert_eq!(client.strong_owner_count_for_test(), client_before + 2);
+    assert_eq!(upstream.strong_owner_count_for_test(), upstream_before + 2);
 }
