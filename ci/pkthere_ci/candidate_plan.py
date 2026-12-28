@@ -165,34 +165,60 @@ def _repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-_phase_plan: ContextVar[tuple[Path, Path, bytes] | None] = ContextVar(
+@dataclass
+class _PlanPhase:
+    repository: Path
+    snapshot: tuple[Path, bytes] | None = None
+
+    def read(self) -> Path:
+        if self.snapshot is None:
+            path = _capture_plan(self.repository).resolve()
+            self.snapshot = path, path.read_bytes()
+        path, original = self.snapshot
+        if path.read_bytes() != original:
+            raise RuntimeError("candidate plan changed during phase")
+        return path
+
+    def verify(self) -> None:
+        if os.environ.get("PKTHERE_CANDIDATE_PLAN") is not None:
+            raise RuntimeError("candidate plan mode changed during phase")
+        if self.snapshot is None:
+            return
+        path = self.read()
+        final = _capture_plan(self.repository).resolve()
+        if final != path or final.read_bytes() != self.snapshot[1]:
+            raise RuntimeError("candidate tree changed during phase")
+
+
+_phase_plan: ContextVar[_PlanPhase | None] = ContextVar(
     "pkthere_phase_plan", default=None
 )
 
 
 @contextmanager
-def candidate_plan_phase(repository: Path) -> Generator[None]:
+def candidate_plan_phase(repository: Path, *, lazy: bool = False) -> Generator[None]:
     """Reuse one mutable-checkout plan only within a recaptured phase."""
+    if _phase_plan.get() is not None:
+        raise RuntimeError("candidate plan phases cannot overlap")
     if candidate_execution_is_claimed():
         yield
         return
-    if _phase_plan.get() is not None:
-        raise RuntimeError("candidate plan phases cannot overlap")
-    repository = repository.resolve()
-    path = candidate_plan_path(repository).resolve()
-    original = path.read_bytes()
-    token = _phase_plan.set((repository, path, original))
+    phase = _PlanPhase(repository.resolve())
+    if not lazy:
+        phase.read()
+    token = _phase_plan.set(phase)
     try:
         yield
     finally:
         _phase_plan.reset(token)
-        if os.environ.get("PKTHERE_CANDIDATE_PLAN") is not None:
-            raise RuntimeError("candidate plan mode changed during phase")
-        if path.read_bytes() != original:
-            raise RuntimeError("candidate plan changed during phase")
-        final = candidate_plan_path(repository).resolve()
-        if final != path or final.read_bytes() != original:
-            raise RuntimeError("candidate tree changed during phase")
+        phase.verify()
+
+
+def _capture_plan(repository: Path) -> Path:
+    generated, failure = _generated_candidate_plan_result(repository)
+    if generated is None:
+        raise RuntimeError(failure)
+    return generated
 
 
 def candidate_plan_path(root: Path | None = None) -> Path:
@@ -200,17 +226,11 @@ def candidate_plan_path(root: Path | None = None) -> Path:
     configured = os.environ.get("PKTHERE_CANDIDATE_PLAN")
     active = _phase_plan.get()
     if active is not None:
-        scoped_repository, path, original = active
-        if configured is not None or repository != scoped_repository:
+        if configured is not None or repository != active.repository:
             raise RuntimeError("candidate plan phase identity changed")
-        if path.read_bytes() != original:
-            raise RuntimeError("candidate plan changed during phase")
-        return path
+        return active.read()
     if configured is None:
-        generated, failure = _generated_candidate_plan_result(repository)
-        if generated is None:
-            raise RuntimeError(failure)
-        return generated
+        return _capture_plan(repository)
     return _configured_candidate_plan_path(repository, configured)
 
 

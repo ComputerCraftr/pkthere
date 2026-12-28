@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
@@ -11,6 +12,7 @@ from typing import Any, cast
 import pytest
 
 from ci.pkthere_ci import miri_manifest, test_manifest
+from ci.pkthere_ci.candidate_plan import candidate_plan_phase
 from ci.pkthere_ci.command_runner import CommandResult
 from ci.pkthere_ci.evidence.registry import (
     authority_evidence_records,
@@ -66,6 +68,13 @@ from ci.pkthere_ci.test_manifest import (
     structural_authority_tests,
     validate_release_test_manifest,
 )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def manifest_query_phase() -> Iterator[None]:
+    """Pure parser selectors need no Cargo. Real queries share one verified tree."""
+    with candidate_plan_phase(Path(__file__).resolve().parents[2], lazy=True):
+        yield
 
 
 def test_release_evidence_contracts_are_complete_and_unique() -> None:

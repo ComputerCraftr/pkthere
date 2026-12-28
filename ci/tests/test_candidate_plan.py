@@ -198,8 +198,9 @@ def test_mutable_plan_query_observes_a_new_tree_in_the_same_process(
     assert current_plan(tmp_path)["candidate_tree"] == "sha1-second"
 
 
+@pytest.mark.parametrize("lazy", [False, True])
 def test_mutable_phase_reuses_plan_only_between_exact_recaptures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lazy: bool
 ) -> None:
     plan = tmp_path / "sha1-tree/candidate-plan.json"
     plan.parent.mkdir()
@@ -214,7 +215,11 @@ def test_mutable_phase_reuses_plan_only_between_exact_recaptures(
     monkeypatch.setattr(
         candidate_plan_module, "_generated_candidate_plan_result", capture
     )
-    with candidate_plan_phase(tmp_path):
+    with candidate_plan_phase(tmp_path, lazy=True):
+        pass
+    assert not captures
+    with candidate_plan_phase(tmp_path, lazy=lazy):
+        assert len(captures) == (0 if lazy else 1)
         for _ in range(12):
             assert candidate_plan_path(tmp_path) == plan
         assert captures == [tmp_path.resolve()]
@@ -384,6 +389,11 @@ def test_plan_failure_is_preserved_when_diagnostic_storage_is_unavailable(
 
 
 def test_current_candidate_plan_is_semantic_and_non_inventory() -> None:
+    with candidate_plan_phase(Path.cwd()):
+        _assert_semantic_plan()
+
+
+def _assert_semantic_plan() -> None:
     plan = load_catalog(candidate_plan_path())
     assert plan["evidence"]
     assert plan["candidate_tree"]
