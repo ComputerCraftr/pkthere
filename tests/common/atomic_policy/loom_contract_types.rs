@@ -317,6 +317,9 @@ impl CoreContractId {
 
     pub(super) const fn negative_tests(self) -> &'static [&'static str] {
         match self {
+            Self::AuditSlotPublication => {
+                &["weakened_audit_slot_relaxed_terminal_publication_exposes_no_record"]
+            }
             Self::ReresolvePublication => {
                 &["weakened_split_reresolution_publication_exposes_mixed_state"]
             }

@@ -10,6 +10,12 @@ from .negative_control_specs import NEGATIVE_AUTHORITY_SMOKE_SPECS
 
 ADDITIONAL_AUTHORITY_CONTRACTS: Mapping[str, EvidenceContract] = MappingProxyType(
     {
+        "audit-slot-terminal-record": EvidenceContract(
+            "AUDIT-SLOT-PUBLICATION-001", "production-core"
+        ),
+        "audit-slot-terminal-record-weakened": EvidenceContract(
+            "AUDIT-SLOT-PUBLICATION-001", "negative-control"
+        ),
         "fifo-lease-explicit-completion": EvidenceContract(
             "FIFO-RESERVATION-001", "production-core"
         ),
@@ -41,6 +47,10 @@ ADDITIONAL_AUTHORITY_CONTRACTS: Mapping[str, EvidenceContract] = MappingProxyTyp
 )
 
 ADDITIONAL_CORE_AUTHORITY_TEST_SPECS = (
+    (
+        "audit-slot-terminal-record",
+        "authority::worker_audit_core_loom::audit_slot_publication_never_exposes_terminal_without_its_record",
+    ),
     (
         "fifo-lease-explicit-completion",
         "net::sock_mgr::fifo_core_loom::production_fifo_lease_explicit_completion_cannot_double_release",

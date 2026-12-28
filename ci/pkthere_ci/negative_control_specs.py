@@ -4,6 +4,10 @@ from __future__ import annotations
 
 NEGATIVE_AUTHORITY_SMOKE_SPECS = (
     (
+        "audit-slot-terminal-record-weakened",
+        "authority::worker_audit_core_loom::weakened_audit_slot_relaxed_terminal_publication_exposes_no_record",
+    ),
+    (
         "atomic-publication-weakened-release",
         "atomic_core::loom_tests::production_core_model_detects_weakened_release_publication",
     ),

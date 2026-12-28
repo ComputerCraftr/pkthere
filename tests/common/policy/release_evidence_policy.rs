@@ -604,6 +604,18 @@ const TEST_CONTRACTS: &[TestContract] = &[
 
 const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
     TestContract::new(
+        "src/authority/worker_audit_core_loom.rs",
+        "weakened_audit_slot_relaxed_terminal_publication_exposes_no_record",
+        &[
+            "AuditSlotPublicationCore",
+            "WeakState",
+            "spawn",
+            "seal",
+            "terminal_record",
+            "join",
+        ],
+    ),
+    TestContract::new(
         "src/worker_support/reresolve_publication_loom.rs",
         "weakened_split_reresolution_publication_exposes_mixed_state",
         &["AtomicBool", "spawn", "load", "store", "Acquire", "Release"],

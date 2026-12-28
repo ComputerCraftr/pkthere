@@ -51,6 +51,7 @@ class TestManifestTests(unittest.TestCase):
 
     def test_core_authority_manifest_covers_required_invariant_classes(self) -> None:
         required_invariants = {
+            "AUDIT-SLOT-PUBLICATION-001",
             "ATOMIC-PUB-001",
             "BARRIER-ICMP-001",
             "BARRIER-UDP-001",
@@ -91,6 +92,7 @@ class TestManifestTests(unittest.TestCase):
     ) -> None:
         expected = {
             "atomic-publication-weakened-release",
+            "audit-slot-terminal-record-weakened",
             "lane-admission-weakened-store-scan",
             "send-completion-weakened-stranding",
             "stats-finality-weakened-order",
