@@ -229,7 +229,10 @@ mod tests {
                 || self.publishes_ready()
                 || matches!(
                     self,
-                    Self::ExpiredSlot | Self::RelayExpiredSlot | Self::ControlExecute
+                    Self::Progress
+                        | Self::ExpiredSlot
+                        | Self::RelayExpiredSlot
+                        | Self::ControlExecute
                 )
         }
         fn publishes_ready(self) -> bool {

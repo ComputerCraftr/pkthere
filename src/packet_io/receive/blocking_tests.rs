@@ -286,8 +286,9 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
             required_capture_bytes: MAX_RECEIVE_CAPTURE,
         },
     );
-    let (allocations, terminal_allocations) = {
+    {
         let (outcome, allocations) = count_allocations(|| transaction.execute());
+        assert_eq!(allocations, 0);
         let receive = match outcome {
             Received(receive) => receive,
             _ => panic!("queued datagram did not produce bound receive evidence"),
@@ -295,10 +296,8 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
         let (_, terminal_allocations) = count_allocations(|| {
             receive.bind_no_send(&mut recorder).terminalize();
         });
-        (allocations, terminal_allocations)
-    };
-    assert_eq!(allocations, 0);
-    assert_eq!(terminal_allocations, 0);
+        assert_eq!(terminal_allocations, 0);
+    }
     assert_eq!(pool.len(), 1);
     pool.pop()
         .expect("returned receive owner")
@@ -336,7 +335,7 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
         Received(receive) => receive,
         _ => panic!("pre-classification datagram did not produce receive evidence"),
     };
-    let pre_rejection: BoundPreClassificationReceiveRejectionV1 = pre_receive
+    let pre_rejection: BoundPreClassificationReceiveRejectionV1<'_, '_, '_> = pre_receive
         .without_control::<'static>()
         .bind_reject_before_classification(&mut recorder);
     let (_, pre_drop_allocations) = count_allocations(|| drop(pre_rejection));
@@ -374,7 +373,7 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
         Received(receive) => receive,
         _ => panic!("classified datagram did not produce receive evidence"),
     };
-    let classified_rejection: BoundClassifiedReceiveRejectionV1 = classified_receive
+    let classified_rejection: BoundClassifiedReceiveRejectionV1<'_, '_, '_> = classified_receive
         .without_control::<'static>()
         .classify_unadmitted()
         .bind_rejection(&mut recorder);
@@ -394,7 +393,7 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
     let mut abandoned_pool = ReceiveBufferPoolV1::new(1).expect("abandoned fixed receive pool");
     let abandoned_lease = ReceiveBufferLeaseV1::new(abandoned_owner, &mut abandoned_pool)
         .expect("begin abandoned bound receive lease");
-    let abandoned: BoundReceiveSyscallV1 = abandoned_lease.bind_syscall(
+    let abandoned: BoundReceiveSyscallV1<'_, '_, '_> = abandoned_lease.bind_syscall(
         readiness
             .revalidate()
             .expect("revalidate exact receive owner"),
@@ -406,6 +405,10 @@ fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
             required_capture_bytes: MAX_RECEIVE_CAPTURE,
         },
     );
-    let (_, abandonment_allocations) = count_allocations(|| drop(abandoned));
+    let (((), abandonment_allocations), abandonment_deallocations) =
+        crate::allocation_test_support::count_deallocations(|| {
+            count_allocations(|| drop(abandoned))
+        });
     assert_eq!(abandonment_allocations, 0);
+    assert_eq!(abandonment_deallocations, 0);
 }

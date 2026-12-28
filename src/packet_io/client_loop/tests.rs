@@ -80,13 +80,34 @@ fn worker_shutdown_excludes_the_actual_locally_retained_transition_packet() {
     let mut abandonment_bootstrap =
         client_flow_transition_lanes_v1(std::slice::from_ref(&flow), &abandonment_wake)
             .expect("abandonment client-flow lanes");
-    let abandoned: super::ClientFlowWorkerTransitionV1 = ClientFlowWorkerTransitionV1::new(
+    let ready = ClientFlowWorkerTransitionV1::new(
         abandonment_bootstrap
             .take_worker(0)
             .expect("abandonment worker endpoint"),
     );
-    let ((), abandonment_allocations) = count_allocations(|| drop(abandoned));
+    let payload = BufferedPayload::from_event(&event, None);
+    let candidate = pending_icmp_lock_candidate();
+    let identity = AdmittedPacketIdentityV1::for_test(
+        candidate.flow_key,
+        event.icmp_meta().map(|meta| meta.session_id()),
+    );
+    let request = ClientFlowTransitionRequestV1::new(
+        LogicalEndpoint::from_socket_addr("127.0.0.1:43211".parse().expect("source endpoint")),
+        candidate,
+        0,
+        &payload,
+        identity,
+    );
+    let abandoned: ClientFlowWorkerTransitionV1 = match ready.begin(request, payload) {
+        Published { transition, .. } => transition,
+        Rejected { .. } => panic!("publish transition containing the retained packet"),
+    };
+    let (((), abandonment_allocations), abandonment_deallocations) =
+        crate::allocation_test_support::count_deallocations(|| {
+            count_allocations(|| drop(abandoned))
+        });
     assert_eq!(abandonment_allocations, 0);
+    assert_eq!(abandonment_deallocations, 0);
 }
 
 #[test]

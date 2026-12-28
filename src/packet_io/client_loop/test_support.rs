@@ -308,8 +308,9 @@ impl<'runtime> CompleteClientIterationFixtureV1<'runtime> {
 
     #[cfg(not(loom))]
     pub(in crate::net::packet_transaction) fn execute(&mut self) {
+        let owner: &mut CompleteClientWorkerV1<'_> = &mut self.owner;
         let (action, allocations) =
-            crate::allocation_test_support::count_allocations(|| self.owner.run_iteration());
+            crate::allocation_test_support::count_allocations(|| owner.run_iteration());
         assert!(matches!(action, Ok(super::LoopAction::Continue)));
         assert_eq!(
             allocations, 0,
@@ -402,8 +403,10 @@ impl<'runtime> CompleteClientIterationFixtureV1<'runtime> {
             mut rx,
             wake_consumer,
         } = self;
-        let (shutdown, allocations) =
-            crate::allocation_test_support::count_allocations(|| owner.into_shutdown());
+        let (shutdown, allocations): (
+            super::packet_finality::ShutdownPacketFinalityOwnersV1<'_>,
+            usize,
+        ) = crate::allocation_test_support::count_allocations(|| owner.into_shutdown());
         assert_eq!(
             allocations, 0,
             "whole-worker shutdown preparation allocated"
