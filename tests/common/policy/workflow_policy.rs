@@ -2,7 +2,7 @@ use crate::common::policy::portable_policy::DockerfilePolicy;
 use crate::common::source_layout_policy::tracked_repository_paths;
 use pkthere_repository_policy::{
     FREEBSD_VM_ACTION, active_workflow_job_command_count, possible_workflow_command_count,
-    workflow_step_is_active,
+    workflow_job_produces_log, workflow_step_is_active,
 };
 pub(super) use pkthere_repository_policy::{
     active_workflow_command_count as active_command_count,
@@ -365,21 +365,7 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
                 .all(|step| !env_contains_key(step, "PKTHERE_ALLOW_RAW_ICMP"))
     }));
 
-    let uploads: Vec<_> = jobs(&workflow)
-        .values()
-        .flat_map(active_steps)
-        .filter(|step| {
-            step.get("uses")
-                .and_then(Value::as_str)
-                .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
-        })
-        .collect();
-    assert_eq!(uploads.len(), 5);
-    assert!(
-        uploads
-            .iter()
-            .all(|step| step.get("if").and_then(Value::as_str) == Some("always()"))
-    );
+    validate_uploads(&workflow).expect("one exact upload per evidence or diagnostic owner");
 
     assert_eq!(
         active_job_command_count(&workflow, "quality", "ci.pkthere_ci quality"),
@@ -406,6 +392,47 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
     assert!(!dockerfile.contains("PKTHERE_ALLOW_RAW_ICMP"));
 
     assert_freebsd_workflow(&workflow);
+}
+
+pub(super) fn validate_uploads(workflow: &Value) -> Result<(), &'static str> {
+    let mut evidence = 0;
+    let mut diagnostics = 0;
+    for owner in jobs(workflow).values() {
+        let mut seen = false;
+        for step in active_steps(owner).filter(|step| {
+            step.get("uses").and_then(Value::as_str) == Some("actions/upload-artifact@v7")
+        }) {
+            if seen {
+                return Err("duplicate upload owner");
+            }
+            seen = true;
+            match step.get("if").and_then(Value::as_str) {
+                Some("always()") => evidence += 1,
+                Some("failure()") => {
+                    let config = step.get("with").ok_or("missing diagnostic settings")?;
+                    let path = config
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or("missing log")?;
+                    if config.get("retention-days").and_then(Value::as_u64) != Some(7)
+                        || !path.ends_with(".log")
+                        || !path
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte))
+                        || !workflow_job_produces_log(owner, path)
+                    {
+                        return Err("diagnostics must retain only the owning job's bounded log");
+                    }
+                    diagnostics += 1;
+                }
+                _ => return Err("unsupported upload condition"),
+            }
+        }
+    }
+    if (evidence, diagnostics) != (5, 3) {
+        return Err("missing evidence or failure diagnostic upload");
+    }
+    Ok(())
 }
 
 fn assert_freebsd_workflow(workflow: &Value) {

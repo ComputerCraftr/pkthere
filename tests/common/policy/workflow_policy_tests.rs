@@ -1,7 +1,7 @@
 use serde_yaml_ng::Value;
 
 use crate::common::policy::workflow_policy::{
-    active_command_count, canonical_workflow_paths, unauthorized_process_count,
+    active_command_count, canonical_workflow_paths, unauthorized_process_count, validate_uploads,
 };
 
 #[test]
@@ -68,4 +68,26 @@ jobs:
     .expect("parse action-run fixture");
     assert_eq!(active_command_count(&fixture, "cargo test"), 1);
     assert_eq!(unauthorized_process_count(&fixture), 2);
+}
+
+#[test]
+fn failure_diagnostics_are_bound_to_their_unique_live_log_producer() {
+    let mut owners = serde_yaml_ng::Mapping::new();
+    for ordinal in 0..8 {
+        let condition = if ordinal < 5 { "always()" } else { "failure()" };
+        let owner: Value = serde_yaml_ng::from_str(&format!(
+            "steps:\n - run: python -B -m ci.pkthere_ci quality --log scope-{ordinal}.log\n - uses: actions/upload-artifact@v7\n   if: {condition}\n   with: {{path: scope-{ordinal}.log, retention-days: 7}}"
+        )).unwrap();
+        owners.insert(Value::from(format!("renamed-{ordinal}")), owner);
+    }
+    let mut workflow = Value::Mapping(serde_yaml_ng::Mapping::new());
+    workflow["jobs"] = Value::Mapping(owners);
+    assert_eq!(validate_uploads(&workflow), Ok(()));
+    for path in ["scope-6.log", "target/**", "../private.log"] {
+        let mut wrong = workflow.clone();
+        wrong["jobs"]["renamed-7"]["steps"][1]["with"]["path"] = Value::from(path);
+        assert!(validate_uploads(&wrong).is_err());
+    }
+    workflow["jobs"]["renamed-7"]["steps"][0]["if"] = Value::from(false);
+    assert!(validate_uploads(&workflow).is_err());
 }

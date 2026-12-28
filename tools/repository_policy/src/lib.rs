@@ -120,5 +120,6 @@ pub use socket_authority::{
 };
 pub use workflow_semantics::{
     FREEBSD_VM_ACTION, active_workflow_command_count, active_workflow_job_command_count,
-    possible_workflow_command_count, unauthorized_workflow_process_count, workflow_step_is_active,
+    possible_workflow_command_count, unauthorized_workflow_process_count,
+    workflow_job_produces_log, workflow_step_is_active,
 };

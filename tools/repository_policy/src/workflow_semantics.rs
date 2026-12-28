@@ -415,6 +415,21 @@ fn command_needle_count(line: &str, needle: &str) -> usize {
     usize::from(command.get(offset..offset + expected.len()) == Some(expected.as_slice()))
 }
 
+/// A diagnostic upload must refer to one log actually produced in this job.
+#[must_use]
+pub fn workflow_job_produces_log(job: &Value, path: &str) -> bool {
+    let mut logs = guaranteed_steps(job)
+        .flat_map(executable_lines)
+        .filter_map(|line| direct_runner_words(line).ok())
+        .filter(|words| words.iter().any(|word| word == "--log"));
+    let Some(words) = logs.next() else {
+        return false;
+    };
+    logs.next().is_none()
+        && words.iter().filter(|word| *word == "--log").count() == 1
+        && words.windows(2).any(|pair| pair == ["--log", path])
+}
+
 fn is_canonical_runner_process(command: &str) -> bool {
     direct_runner_words(command).is_ok()
 }
