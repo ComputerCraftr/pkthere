@@ -9,6 +9,7 @@ use crate::authority::latch_emergency_failure_code;
 use crate::flow_state::handshake::retry_backoff;
 use crate::flow_state::runtime::handshake_control_send::ControlSendTerminalEvidenceV1;
 use crate::flow_state::runtime::handshake_control_send::TerminalSequencedControlSendAttemptV1;
+use crate::flow_state::runtime::handshake_control_send::TerminalizedReplyIdControlSendV1;
 use crate::net::framing_shim::IcmpTunnelControl;
 use crate::runtime_support::fatal_invariant_or_shutdown_static;
 use crate::worker_support::SessionControlSendEvidenceV1;
@@ -22,91 +23,6 @@ pub(crate) fn take_retained_owner_v1<T>(
         .unwrap_or_else(|| fatal_invariant_or_shutdown_static(message))
 }
 
-#[cfg(all(test, not(loom), not(miri)))]
-mod invalidated_control_allocation_tests {
-    use super::{
-        AcknowledgedLeaseLedgerV1, ControlSendV1, InvalidatedControlLeasesV1,
-        InvalidatedControlSendV1,
-    };
-    use crate::allocation_test_support::count_allocations;
-    use crate::flow_state::SessionPoolTxLifecycleV1;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn full_ack_ledger_rejects_without_releasing_the_live_control_lease() {
-        let now = Instant::now();
-        let mut ledger = AcknowledgedLeaseLedgerV1::new();
-        for identity in 0..crate::cli::MAX_FORWARDING_THREADS {
-            let mut control =
-                ControlSendV1::new(identity as u64, now, now + Duration::from_secs(4));
-            let lease = control
-                .lease_due(now, 1)
-                .expect("lease state")
-                .expect("lease due");
-            let _sequenced = control.record_sequence(lease, 7).expect("sequence");
-            assert!(
-                control
-                    .accept_acknowledged_sequence_with_ledger(7, &mut ledger, 0)
-                    .expect("ACK receipt")
-            );
-        }
-        let mut overflow = ControlSendV1::new(u64::MAX, now, now + Duration::from_secs(4));
-        let lease = overflow
-            .lease_due(now, 1)
-            .expect("overflow lease state")
-            .expect("overflow lease due");
-        let _sequenced = overflow
-            .record_sequence(lease, 9)
-            .expect("overflow sequence");
-        assert!(
-            overflow
-                .accept_acknowledged_sequence_with_ledger(9, &mut ledger, 0)
-                .is_err()
-        );
-        assert!(overflow.in_flight());
-        assert!(overflow.sequence_in_flight(9));
-    }
-
-    #[test]
-    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-session-lifecycles-invalidatedcontrolsend-drop|drop"]
-    fn armed_invalidated_control_drop_is_fixed_and_allocation_free() {
-        let now = Instant::now();
-        let control = ControlSendV1::new(91, now, now + Duration::from_secs(1));
-        let mut owner = SessionPoolTxLifecycleV1::new(1);
-        let proof = InvalidatedControlLeasesV1::advance(&mut owner);
-        let invalidated: InvalidatedControlSendV1 = control.invalidate_leases(&proof);
-        let ((), allocations) = count_allocations(|| drop(invalidated));
-        assert_eq!(allocations, 0);
-    }
-}
-#[cfg(all(test, miri))]
-mod invalidated_control_miri_tests {
-    use super::{ControlSendV1, InvalidatedControlLeasesV1};
-    use crate::flow_state::SessionPoolTxLifecycleV1;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    #[doc = "pkthere-miri|Invalidated control-send ownership transfers exactly once through rearm and retirement"]
-    fn invalidated_control_terminals_transfer_the_exact_owner_once() {
-        let now = Instant::now();
-        let mut pool = SessionPoolTxLifecycleV1::new(1);
-        let first = ControlSendV1::new(71, now, now + Duration::from_secs(1));
-        let first_proof = InvalidatedControlLeasesV1::advance(&mut pool);
-        let first = first
-            .invalidate_leases_for_rearm(
-                &first_proof,
-                now + Duration::from_millis(10),
-                now + Duration::from_secs(2),
-            )
-            .rearm();
-        assert!(first.is_quiescent());
-
-        let second = ControlSendV1::new(72, now, now + Duration::from_secs(1));
-        let second_proof = InvalidatedControlLeasesV1::advance(&mut pool);
-        let second = second.invalidate_leases(&second_proof).retire();
-        assert!(second.is_quiescent());
-    }
-}
 use std::time::Instant;
 
 pub(super) struct SentControlSequences {
@@ -202,12 +118,20 @@ struct AcknowledgedLeaseV1 {
 
 pub(super) struct AcknowledgedLeaseLedgerV1 {
     slots: [Option<AcknowledgedLeaseV1>; crate::cli::MAX_FORWARDING_THREADS],
+    outstanding: usize,
+}
+
+#[must_use = "the exact completion must remain bound to its ACK resolution"]
+pub(super) enum AcknowledgedLeaseResolutionV1 {
+    Matched(ControlSendTerminalEvidenceV1),
+    Unmatched(TerminalizedReplyIdControlSendV1),
 }
 
 impl AcknowledgedLeaseLedgerV1 {
     pub(super) const fn new() -> Self {
         Self {
             slots: [const { None }; crate::cli::MAX_FORWARDING_THREADS],
+            outstanding: 0,
         }
     }
 
@@ -221,10 +145,11 @@ impl AcknowledgedLeaseLedgerV1 {
             .find(|slot| slot.is_none())
             .ok_or(ReplyIdHandshakeInvariantError)?;
         *slot = Some(evidence);
+        self.outstanding += 1;
         Ok(())
     }
 
-    pub(super) fn consume_exact(
+    fn consume_exact(
         &mut self,
         attempt: &TerminalSequencedControlSendAttemptV1,
         flow_lease_epoch: u64,
@@ -238,7 +163,37 @@ impl AcknowledgedLeaseLedgerV1 {
                     && evidence.flow_lease_epoch == flow_lease_epoch
             })
         });
-        slot.is_some_and(|slot| slot.take().is_some())
+        if let Some(slot) = slot {
+            let _evidence = slot.take();
+            self.outstanding -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        self.outstanding == 0
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        transaction: TerminalizedReplyIdControlSendV1,
+    ) -> AcknowledgedLeaseResolutionV1 {
+        if self.consume_exact(&transaction.attempt, transaction.control_lease_epoch()) {
+            AcknowledgedLeaseResolutionV1::Matched(transaction.into_terminal())
+        } else {
+            AcknowledgedLeaseResolutionV1::Unmatched(transaction)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn consume_exact_for_model(
+        &mut self,
+        attempt: &TerminalSequencedControlSendAttemptV1,
+        flow_lease_epoch: u64,
+    ) -> bool {
+        self.consume_exact(attempt, flow_lease_epoch)
     }
 }
 
@@ -1016,5 +971,107 @@ pub(super) mod loom_test_support {
         core.state = ReceiveCandidateState::NegotiatedReady {
             installation_order: permit.installation_order,
         };
+    }
+}
+
+#[cfg(all(test, not(loom), not(miri)))]
+mod invalidated_control_allocation_tests {
+    use super::{
+        AcknowledgedLeaseLedgerV1, ControlSendV1, InvalidatedControlLeasesV1,
+        InvalidatedControlSendV1,
+    };
+    use crate::allocation_test_support::count_allocations;
+    use crate::flow_state::SessionPoolTxLifecycleV1;
+    use crate::flow_state::runtime::handshake_control_send::ModeledControlSocketBackendV1;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn full_ack_ledger_rejects_without_releasing_the_live_control_lease() {
+        let now = Instant::now();
+        let mut ledger = AcknowledgedLeaseLedgerV1::new();
+        let mut backend = ModeledControlSocketBackendV1::pass();
+        let mut completions = Vec::with_capacity(crate::cli::MAX_FORWARDING_THREADS);
+        for identity in 0..crate::cli::MAX_FORWARDING_THREADS {
+            let mut control =
+                ControlSendV1::new(identity as u64, now, now + Duration::from_secs(4));
+            let lease = control
+                .lease_due(now, 1)
+                .expect("lease state")
+                .expect("lease due");
+            let sequenced = control.record_sequence(lease, 7).expect("sequence");
+            assert!(
+                control
+                    .accept_acknowledged_sequence_with_ledger(7, &mut ledger, 0)
+                    .expect("ACK receipt")
+            );
+            completions.push(backend.execute(sequenced, now));
+        }
+        let mut overflow = ControlSendV1::new(u64::MAX, now, now + Duration::from_secs(4));
+        let lease = overflow
+            .lease_due(now, 1)
+            .expect("overflow lease state")
+            .expect("overflow lease due");
+        let sequenced = overflow
+            .record_sequence(lease, 9)
+            .expect("overflow sequence");
+        assert!(
+            overflow
+                .accept_acknowledged_sequence_with_ledger(9, &mut ledger, 0)
+                .is_err()
+        );
+        assert!(overflow.in_flight());
+        assert!(overflow.sequence_in_flight(9));
+        assert!(
+            overflow
+                .bind_terminal(backend.execute(sequenced, now))
+                .terminalize()
+                .expect("complete overflow lease")
+                .applied()
+        );
+        for completion in completions {
+            assert!(ledger.consume_exact(&completion, 0));
+            let _terminal = completion.into_terminal();
+        }
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-session-lifecycles-invalidatedcontrolsend-drop|drop"]
+    fn armed_invalidated_control_drop_is_fixed_and_allocation_free() {
+        let now = Instant::now();
+        let control = ControlSendV1::new(91, now, now + Duration::from_secs(1));
+        let mut owner = SessionPoolTxLifecycleV1::new(1);
+        let proof = InvalidatedControlLeasesV1::advance(&mut owner);
+        let invalidated: InvalidatedControlSendV1 = control.invalidate_leases(&proof);
+        let ((), allocations) = count_allocations(|| drop(invalidated));
+        assert_eq!(allocations, 0);
+    }
+}
+#[cfg(all(test, miri))]
+mod invalidated_control_miri_tests {
+    use super::{ControlSendV1, InvalidatedControlLeasesV1};
+    use crate::flow_state::SessionPoolTxLifecycleV1;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[doc = "pkthere-miri|Invalidated control-send ownership transfers exactly once through rearm and retirement"]
+    fn invalidated_control_terminals_transfer_the_exact_owner_once() {
+        let now = Instant::now();
+        let mut pool = SessionPoolTxLifecycleV1::new(1);
+        let first = ControlSendV1::new(71, now, now + Duration::from_secs(1));
+        let first_proof = InvalidatedControlLeasesV1::advance(&mut pool);
+        let first = first
+            .invalidate_leases_for_rearm(
+                &first_proof,
+                now + Duration::from_millis(10),
+                now + Duration::from_secs(2),
+            )
+            .rearm();
+        assert!(first.is_quiescent());
+
+        let second = ControlSendV1::new(72, now, now + Duration::from_secs(1));
+        let second_proof = InvalidatedControlLeasesV1::advance(&mut pool);
+        let second = second.invalidate_leases(&second_proof).retire();
+        assert!(second.is_quiescent());
     }
 }

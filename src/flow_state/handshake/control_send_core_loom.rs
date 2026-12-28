@@ -46,11 +46,11 @@ fn production_old_ack_mints_receipt_for_the_newer_in_flight_lease() {
         );
         let terminal = submitted(second, now + Duration::from_secs(1));
         assert!(
-            ledger.consume_exact(&terminal, 2),
+            ledger.consume_exact_for_model(&terminal, 2),
             "old ACK must bind the displaced current lease, not its own sequence"
         );
         assert!(
-            !ledger.consume_exact(&terminal, 2),
+            !ledger.consume_exact_for_model(&terminal, 2),
             "receipt must be consumed once"
         );
         assert!(
@@ -94,7 +94,7 @@ fn production_ack_winner_receipt_rejects_foreign_completion_and_is_consumed_once
             .reset_for_new_transaction(now, now + Duration::from_secs(4))
             .expect("ACK-winning storage may be rearmed");
         let foreign_terminal = submitted(foreign_attempt, now);
-        assert!(!ledger.consume_exact(&foreign_terminal, 3));
+        assert!(!ledger.consume_exact_for_model(&foreign_terminal, 3));
         assert!(
             foreign
                 .bind_terminal(foreign_terminal)
@@ -104,11 +104,11 @@ fn production_ack_winner_receipt_rejects_foreign_completion_and_is_consumed_once
         );
         let exact = submitted(first_attempt, now);
         assert!(
-            !ledger.consume_exact(&exact, 4),
+            !ledger.consume_exact_for_model(&exact, 4),
             "foreign flow epoch cannot consume receipt"
         );
-        assert!(ledger.consume_exact(&exact, 3));
-        assert!(!ledger.consume_exact(&exact, 3));
+        assert!(ledger.consume_exact_for_model(&exact, 3));
+        assert!(!ledger.consume_exact_for_model(&exact, 3));
         assert!(
             !first
                 .bind_terminal(exact)

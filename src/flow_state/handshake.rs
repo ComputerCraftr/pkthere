@@ -13,6 +13,7 @@ use crate::deferred_observability::publish_worker_reason;
 use crate::flow_state::ReplyIdControlCompletionAuthorityV1;
 use crate::flow_state::runtime::handshake_control_send::ControlSendTerminalEvidenceV1;
 use crate::flow_state::runtime::handshake_control_send::TerminalizedReplyIdControlSendV1;
+use crate::flow_state::session_lifecycles::AcknowledgedLeaseResolutionV1;
 use crate::flow_state::session_lifecycles::ReplyIdControlSendOwnerV1;
 use crate::net::framing_shim::GenerationAdvance;
 use crate::net::framing_shim::IcmpTunnelControl::ChallengeNegotiate;
@@ -616,24 +617,25 @@ impl BoundHandshakeControlSendCoreV1<'_> {
                 terminal!(ReplyIdControlSendCompletion::Stale, $evidence)
             }};
         }
-        if sessions.control.control_lease_epoch_exhausted
-            || transaction.control_lease_epoch() != sessions.control.control_lease_epoch
-        {
-            sessions
-                .acknowledged_leases
-                .consume_exact(&transaction.attempt, transaction.control_lease_epoch());
+        let reset_won = sessions.control.control_lease_epoch_exhausted
+            || transaction.control_lease_epoch() != sessions.control.control_lease_epoch;
+        let transaction = match sessions.acknowledged_leases.resolve(transaction) {
+            AcknowledgedLeaseResolutionV1::Matched(evidence) => {
+                return Ok(terminal!(
+                    if reset_won {
+                        ReplyIdControlSendCompletion::ResetWon
+                    } else {
+                        ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded
+                    },
+                    evidence,
+                ));
+            }
+            AcknowledgedLeaseResolutionV1::Unmatched(transaction) => transaction,
+        };
+        if reset_won {
             return Ok(terminal!(
                 ReplyIdControlSendCompletion::ResetWon,
-                transaction.into_terminal(),
-            ));
-        }
-        if sessions
-            .acknowledged_leases
-            .consume_exact(&transaction.attempt, transaction.control_lease_epoch())
-        {
-            return Ok(terminal!(
-                ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded,
-                transaction.into_terminal(),
+                transaction.into_terminal()
             ));
         }
         if transaction.is_generation_advance() {

@@ -226,6 +226,7 @@ impl FlowRuntimeStateV1 {
                 },
                 None => (None, false),
             };
+        let awaiting_acknowledged_completion = !sessions.acknowledged_leases.is_empty();
         sessions.terminal_release();
         if let Some(payload) = handshake.payload {
             payload.finish();
@@ -233,7 +234,9 @@ impl FlowRuntimeStateV1 {
         if let Some(payload) = recovery_payload {
             payload.finish_terminal();
         }
-        !handshake.awaiting_send_completion && !awaiting_recovery
+        !handshake.awaiting_send_completion
+            && !awaiting_recovery
+            && !awaiting_acknowledged_completion
     }
 
     pub(crate) fn install_control_wake(
