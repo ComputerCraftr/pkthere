@@ -185,7 +185,7 @@ pub(crate) const fn runtime_workspace_bytes_v1(
 mod tests;
 #[cfg(test)]
 mod workspace_tests {
-    use crate::allocation_test_support::count_allocation_bytes;
+    use crate::allocation_test_support::{count_allocation_bytes, count_allocations};
     use crate::app_runtime::ControlManagerWorkspaceDimensionV1;
     use crate::net::sock_mgr::SocketManager;
     use crate::net::sock_mgr::manager_types::ClientFlowWorkspaceV1;
@@ -202,6 +202,10 @@ mod workspace_tests {
                 ClientFlowWorkspaceV1::from_workspace(dimension).unwrap()
             });
             assert_eq!(workspace.manager_capacity_for_test(), capacity);
+            let (ready, allocations) =
+                count_allocations(|| workspace.can_prepare_client_flow_group(capacity));
+            assert!(ready);
+            assert_eq!(allocations, 0, "admission may not grow the planned storage");
             assert_eq!(
                 bytes,
                 runtime_workspace_bytes_v1(capacity)

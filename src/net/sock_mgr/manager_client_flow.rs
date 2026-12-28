@@ -67,10 +67,13 @@ mod clear_preflight_tests {
     #[doc = "pkthere-allocation-supplement|clear-preflight-owner-slots-v1"]
     fn clear_preflight_initializes_every_indexed_destination_before_gate_closure() {
         for count in [1, 3] {
-            let mut managers = (0..count).map(make_mgr_with_slot).collect::<Vec<_>>();
-            for manager in &mut managers {
-                manager.manager_capacity = RuntimeWorkspaceCapacityV1::for_test(count as usize);
-            }
+            let mut managers = (0..count)
+                .map(|slot| {
+                    let mut manager = make_mgr_with_slot(slot);
+                    manager.manager_capacity = RuntimeWorkspaceCapacityV1::for_test(count as usize);
+                    manager
+                })
+                .collect::<Vec<_>>();
             let preflight =
                 SocketManager::preflight_client_flow_clear(&mut managers, 0..count as usize)
                     .expect("prepare exact manager group");

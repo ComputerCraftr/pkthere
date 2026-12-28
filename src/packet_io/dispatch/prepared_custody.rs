@@ -47,30 +47,6 @@ impl<'anchor> PersistentSyncSendV1<'anchor> {
         }
     }
 
-    #[cfg(all(test, not(loom), not(miri)))]
-    pub(super) fn abandon_actual_data_owner_for_allocation_test(self) {
-        match self.inner {
-            PreparedVariantV1::Data(owner) => drop(owner),
-            PreparedVariantV1::Control(_) => {
-                crate::runtime_support::fatal_invariant_or_shutdown_static(
-                    "data abandonment evidence received control custody",
-                );
-            }
-        }
-    }
-
-    #[cfg(all(test, not(loom), not(miri)))]
-    pub(super) fn abandon_actual_control_owner_for_allocation_test(self) {
-        match self.inner {
-            PreparedVariantV1::Control(owner) => drop(owner),
-            PreparedVariantV1::Data(_) => {
-                crate::runtime_support::fatal_invariant_or_shutdown_static(
-                    "control abandonment evidence received data custody",
-                );
-            }
-        }
-    }
-
     pub(in crate::net::packet_transaction) fn cancel(self) -> PersistentSyncTerminalV1 {
         match self.inner {
             PreparedVariantV1::Data(owner) => owner.cancel(),

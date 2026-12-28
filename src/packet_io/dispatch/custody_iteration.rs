@@ -63,6 +63,8 @@ mod tests {
     use super::SyncIterationServiceV1;
     #[cfg(not(loom))]
     use super::SyncWorkerCustodyV1;
+    #[cfg(not(loom))]
+    use crate::allocation_test_support::{count_allocations, count_deallocations};
     use crate::app_runtime::ReceiveWorkspaceDimensionV1;
     use crate::authority::{
         AuditDirection, AuditThreadRecord, IcmpRealtimeAuditEvidenceV1, WorkerAuditIdentity,
@@ -95,6 +97,8 @@ mod tests {
     use crate::net::packet_transaction::client_loop::test_support::RetainedTerminalModelV1;
     use crate::net::packet_transaction::client_loop::test_support::retained_test_execution_context as execution_context;
     use crate::net::packet_transaction::dispatch::persistent_control::PersistentControlSendV1;
+    #[cfg(not(loom))]
+    use crate::net::packet_transaction::dispatch::persistent_sync::PersistentDataSendV1;
     use crate::net::packet_transaction::dispatch::sync_custody::PersistentSyncTerminalV1;
     #[cfg(not(loom))]
     use crate::net::packet_transaction::dispatch::sync_custody::prepared_owner_test_support::MiriCustodyGraphV1;
@@ -663,8 +667,7 @@ mod tests {
         #[cfg(loom)]
         let prepared = prepare();
         #[cfg(not(loom))]
-        let (prepared, preparation_allocations) =
-            crate::allocation_test_support::count_allocations(prepare);
+        let (prepared, preparation_allocations) = count_allocations(prepare);
         #[cfg(not(loom))]
         assert_eq!(
             preparation_allocations, 0,
@@ -869,7 +872,7 @@ mod tests {
     }
 
     #[cfg(not(loom))]
-    fn actual_prepared_control_owner_for_allocation_test() -> PersistentSyncSendV1<'static> {
+    fn actual_prepared_control_owner_for_allocation_test() -> PersistentControlSendV1 {
         let stop = ShutdownControllerV1::new(1).expect("bounded test stop core");
         let client = SocketAddr::from(([127, 0, 0, 1], 41291));
         let handles = forwarding_handles(
@@ -939,7 +942,7 @@ mod tests {
             handles,
             send,
         ));
-        PersistentSyncSendV1::<'static>::control(owner)
+        owner
     }
 
     #[cfg(not(loom))]
@@ -966,8 +969,10 @@ mod tests {
         .unwrap();
         *idle.schedule_slot() = Some(with_forced_realtime_poll_failure(schedule));
         let mut custody = SyncWorkerCustodyV1::Idle(idle);
+        let (poll, allocations) = count_allocations(|| custody.begin_loop_iteration(origin));
+        assert_eq!(allocations, 0, "poll failure must use fixed evidence");
         assert!(
-            custody.begin_loop_iteration(origin).is_err(),
+            poll.is_err(),
             "fatal schedule failure was converted into a background iteration"
         );
         let SyncWorkerCustodyV1::Idle(idle) = custody else {
@@ -1063,7 +1068,7 @@ mod tests {
             .unwrap()
             .for_packet(None);
         let permit = StableForwardPermitV1::for_upstream_packet(read, &snapshot, &handles);
-        let prepared = PersistentSyncSendV1::prepare(
+        let prepared: PersistentDataSendV1<'_> = PersistentDataSendV1::prepare(
             idle,
             PersistentPreparationResourcesV1 {
                 anchor: &anchor,
@@ -1082,11 +1087,7 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("actual persistent data preparation failed"));
         let (((), deallocations), allocations) =
-            crate::allocation_test_support::count_allocations(|| {
-                crate::allocation_test_support::count_deallocations(|| {
-                    prepared.abandon_actual_data_owner_for_allocation_test();
-                })
-            });
+            count_allocations(|| count_deallocations(|| drop(prepared)));
         assert_eq!(allocations, 0, "armed persistent-send Drop allocated");
         assert_eq!(
             deallocations, 0,
@@ -1098,13 +1099,9 @@ mod tests {
     #[test]
     #[doc = "pkthere-allocation-evidence|allocation-drop-persistent-control-send|drop"]
     fn actual_prepared_control_abandonment_is_fixed_and_retains_all_resources() {
-        let owner = actual_prepared_control_owner_for_allocation_test();
+        let owner: PersistentControlSendV1 = actual_prepared_control_owner_for_allocation_test();
         let (((), deallocations), allocations) =
-            crate::allocation_test_support::count_allocations(|| {
-                crate::allocation_test_support::count_deallocations(|| {
-                    owner.abandon_actual_control_owner_for_allocation_test();
-                })
-            });
+            count_allocations(|| count_deallocations(|| drop(owner)));
         assert_eq!(allocations, 0, "armed persistent-control Drop allocated");
         assert_eq!(
             deallocations, 0,
