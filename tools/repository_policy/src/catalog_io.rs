@@ -30,7 +30,11 @@ pub(crate) fn atomic_write(path: &Path, payload: &[u8]) -> std::io::Result<()> {
         drop(output);
         fs::rename(&temporary, path)?;
         published = true;
-        sync_directory(parent)
+        // The file is already synced. Unix also supports syncing the
+        // directory entry through a standard File handle after rename.
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        Ok(())
     })();
     if result.is_err()
         && !published
@@ -40,18 +44,6 @@ pub(crate) fn atomic_write(path: &Path, payload: &[u8]) -> std::io::Result<()> {
         return Err(error);
     }
     result
-}
-
-#[cfg(unix)]
-fn sync_directory(directory: &Path) -> std::io::Result<()> {
-    File::open(directory)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_directory: &Path) -> std::io::Result<()> {
-    // Opening directories with std::fs::File is not supported on Windows.
-    // The file itself is synced before the atomic rename.
-    Ok(())
 }
 
 #[cfg(test)]
