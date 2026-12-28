@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -184,7 +185,20 @@ class TestRunner(RealityRunnerMixin):
             benchmarks=cargo_benchmark_targets(metadata.stdout),
         )
         commands = quality_commands(ROOT, inventory)
-        self._guarded_commands("quality", commands)
+        with tempfile.TemporaryDirectory(prefix="pkthere-pipx-") as temporary:
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.upper().startswith("PIPX_")
+            }
+            environment.update(
+                {
+                    "PIPX_HOME": str(Path(temporary) / "home"),
+                    "PIPX_BIN_DIR": str(Path(temporary) / "bin"),
+                    "PIPX_SHARED_LIBS": str(Path(temporary) / "shared"),
+                }
+            )
+            self._guarded_commands("quality", commands, environment=environment)
 
     def local_commit_ready(self) -> None:
         """Run every pre-commit owner available on macOS and local Colima.
@@ -709,7 +723,13 @@ class TestRunner(RealityRunnerMixin):
     def alpine_runtime(self) -> None:
         self._guarded_commands("alpine-runtime", alpine_runtime_commands())
 
-    def _guarded_commands(self, phase: str, commands: tuple[CommandSpec, ...]) -> None:
+    def _guarded_commands(
+        self,
+        phase: str,
+        commands: tuple[CommandSpec, ...],
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
         cargo_invocations = tuple(
             command.arguments
             for command in commands
@@ -718,12 +738,17 @@ class TestRunner(RealityRunnerMixin):
         candidate_claimed = self._begin_behavioral_phase(phase, cargo_invocations)
         succeeded = False
         try:
-            self._run_commands(commands)
+            self._run_commands(commands, environment=environment)
             succeeded = True
         finally:
             self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
-    def _run_commands(self, commands: tuple[CommandSpec, ...]) -> None:
+    def _run_commands(
+        self,
+        commands: tuple[CommandSpec, ...],
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
         for command in commands:
             if command.arguments and command.arguments[0] == "cargo":
                 self._record_candidate_cargo_invocation(command.arguments)
@@ -731,6 +756,7 @@ class TestRunner(RealityRunnerMixin):
                 command.label,
                 command.arguments,
                 timeout_seconds=command.timeout_seconds,
+                environment=environment,
             )
 
     def native(

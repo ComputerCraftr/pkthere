@@ -77,6 +77,48 @@ def local_commit_plan() -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_quality_uses_private_pipx_environment_despite_inherited_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    runner = TestRunner(tmp_path / "quality.log", platform=NativePlatform.MACOS)
+    monkeypatch.setenv("PIPX_HOME", str(tmp_path / "foreign-home"))
+    monkeypatch.setenv("PIPX_SHARED_LIBS", str(tmp_path / "foreign-shared"))
+    monkeypatch.setenv("PIPX_GLOBAL_HOME", str(tmp_path / "foreign-global"))
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", lambda *_: False)
+    monkeypatch.setattr(runner, "_finish_behavioral_phase", lambda *_, **__: None)
+    monkeypatch.setattr(runner, "_record_candidate_cargo_invocation", lambda *_: None)
+    monkeypatch.setattr(
+        runner,
+        "_run",
+        lambda *_args, **_kwargs: CommandResult(("cargo",), 0, "{}", "", 0.0),
+    )
+    monkeypatch.setattr(runner, "_candidate_files", lambda *_args: ())
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.cargo_benchmark_targets", lambda _value: ()
+    )
+    captured: list[Path] = []
+
+    def inspect(_phase: str, _commands: object, *, environment: dict[str, str]) -> None:
+        home = Path(environment["PIPX_HOME"])
+        assert home.parent.is_dir()
+        assert environment["PIPX_SHARED_LIBS"] == str(home.parent / "shared")
+        assert environment["PIPX_BIN_DIR"] == str(home.parent / "bin")
+        assert "PIPX_GLOBAL_HOME" not in environment
+        captured.append(home.parent)
+        if fails:
+            raise RuntimeError("controlled quality failure")
+
+    monkeypatch.setattr(runner, "_guarded_commands", inspect)
+    if fails:
+        with pytest.raises(RuntimeError, match="controlled quality failure"):
+            runner.quality()
+    else:
+        runner.quality()
+    assert len(captured) == 1
+    assert not captured[0].exists()
+
+
 @pytest.fixture
 def local_commit_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
