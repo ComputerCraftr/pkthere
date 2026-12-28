@@ -10,7 +10,7 @@ use crate::worker_support::StableProtocolReservationV1;
 use std::time::Instant;
 
 #[test]
-#[doc = "pkthere-evidence|completion-caller-activation-retry|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native|net::flow_state::icmp_sequence::transmit_completion_window::caller_tests::maintenance_and_activation_retry_preserve_the_actual_completion_incarnation"]
+#[doc = "pkthere-evidence|completion-caller-activation-retry|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|completion-caller-activation-retry"]
 fn maintenance_and_activation_retry_preserve_the_actual_completion_incarnation() {
     let (flow, arena) = replay_owner_pair_for_test();

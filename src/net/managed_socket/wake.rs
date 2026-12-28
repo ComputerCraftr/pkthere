@@ -132,7 +132,7 @@ mod wake_unit_tests {
     use std::sync::atomic::Ordering;
 
     #[test]
-    #[doc = "pkthere-evidence|managed-wake-notify-no-allocation|HOTPATH-ALLOC-001|production-core|native|net::managed_socket::wake::wake_unit_tests::serving_wake_notification_allocates_nothing"]
+    #[doc = "pkthere-evidence|managed-wake-notify-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|managed-wake-notification-v1"]
     fn serving_wake_notification_allocates_nothing() {
         let wake = ManagedWakePair::new().expect("create wake pair");

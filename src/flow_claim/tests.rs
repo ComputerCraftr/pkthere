@@ -178,7 +178,7 @@ fn manager_unwind_poison_closes_fifo_before_claim_emergency_disposition() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-manager-armed-drop-no-allocation|FLOW-CLAIM-OWNERSHIP-001|production-core|native|flow_claim::tests::manager_claim_transaction_armed_drop_is_fixed_evidence_only"]
+#[doc = "pkthere-evidence|flow-claim-manager-armed-drop-no-allocation|FLOW-CLAIM-OWNERSHIP-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-claim-flowclaimmanagertransaction-drop|drop"]
 fn manager_claim_transaction_armed_drop_is_fixed_evidence_only() {
     let mut claims = FlowClaimTableV1::new();
@@ -206,7 +206,7 @@ fn manager_claim_transaction_armed_drop_is_fixed_evidence_only() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-publication-permit-armed-drop-no-allocation|FLOW-CLAIM-OWNERSHIP-001|production-core|native|flow_claim::tests::publication_permit_and_published_evidence_drop_without_cleanup"]
+#[doc = "pkthere-evidence|flow-claim-publication-permit-armed-drop-no-allocation|FLOW-CLAIM-OWNERSHIP-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-claim-flowclaimpublicationpermit-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-claim-flowclaimpublicationbundle-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-claim-publishedflowclaimmanagertransaction-drop|drop"]

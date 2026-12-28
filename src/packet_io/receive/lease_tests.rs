@@ -150,7 +150,7 @@ fn admitted_buffer_normal_terminal_releases_exact_composite_owner() {
 #[test]
 #[cfg(not(loom))]
 #[doc = "pkthere-allocation-supplement|composite-receive-finality-v1"]
-#[doc = "pkthere-evidence|receive-no-send-composite-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::receive::lease_tests::composite_receive_stats_and_storage_finality_allocates_nothing"]
+#[doc = "pkthere-evidence|receive-no-send-composite-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn composite_receive_stats_and_storage_finality_allocates_nothing() {
     let owner = ReceiveBufferOwnerV1::create();
     let mut pool = ReceiveBufferPoolV1::new(1).expect("fixed receive pool");
@@ -239,7 +239,7 @@ fn receive_owner_off_loom_coroutine_stack() -> ReceiveBufferOwnerV1 {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|receive-no-send-exact-storage-binding|WORKER-PACKET-FINALITY-001|production-core|loom|net::packet_transaction::receive::lease_tests::production_no_send_finality_consumes_exact_receive_storage"]
+#[doc = "pkthere-evidence|receive-no-send-exact-storage-binding|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_no_send_finality_consumes_exact_receive_storage() {
     loom::model(|| {
         let owner = receive_owner_off_loom_coroutine_stack();
@@ -265,7 +265,7 @@ fn production_no_send_finality_consumes_exact_receive_storage() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|receive-two-packet-composite-cross-pair|WORKER-PACKET-FINALITY-001|production-core|loom|net::packet_transaction::receive::lease_tests::production_two_packet_receive_owners_keep_storage_and_stats_composite"]
+#[doc = "pkthere-evidence|receive-two-packet-composite-cross-pair|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_two_packet_receive_owners_keep_storage_and_stats_composite() {
     loom::model(|| {
         let first = loom::thread::spawn(|| {
@@ -308,7 +308,7 @@ fn production_two_packet_receive_owners_keep_storage_and_stats_composite() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "detached finality permits cross-packet storage pairing")]
-#[doc = "pkthere-evidence|receive-two-packet-missing-binding-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::packet_transaction::receive::lease_tests::weakened_detached_receive_finality_can_cross_pair_two_packets"]
+#[doc = "pkthere-evidence|receive-two-packet-missing-binding-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_detached_receive_finality_can_cross_pair_two_packets() {
     loom::model(|| {
         let first_stats_owner = 1_u8;
@@ -323,7 +323,7 @@ fn weakened_detached_receive_finality_can_cross_pair_two_packets() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "borrowed-slice finality split stats from physical storage")]
-#[doc = "pkthere-evidence|receive-no-send-borrowed-slice-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::packet_transaction::receive::lease_tests::weakened_borrowed_slice_can_terminalize_stats_without_storage"]
+#[doc = "pkthere-evidence|receive-no-send-borrowed-slice-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_borrowed_slice_can_terminalize_stats_without_storage() {
     loom::model(|| {
         let borrowed_packet: &[u8] = b"not an owner";
@@ -337,7 +337,7 @@ fn weakened_borrowed_slice_can_terminalize_stats_without_storage() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|receive-return-before-retirement-race|WORKER-RESOURCE-RETURN-001|production-core|loom|net::packet_transaction::receive::lease_tests::production_bound_receive_return_precedes_physical_pool_retirement"]
+#[doc = "pkthere-evidence|receive-return-before-retirement-race|WORKER-RESOURCE-RETURN-001|production-core|loom"]
 fn production_bound_receive_return_precedes_physical_pool_retirement() {
     loom::model(|| {
         let retirement_requested = Arc::new(AtomicBool::new(false));
@@ -384,7 +384,7 @@ fn production_bound_receive_return_precedes_physical_pool_retirement() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "weakened retirement consumed an occupied receive owner before return")]
-#[doc = "pkthere-evidence|receive-return-retirement-detached-weakened|WORKER-RESOURCE-RETURN-001|negative-control|loom|net::packet_transaction::receive::lease_tests::weakened_detached_retirement_can_precede_receive_return"]
+#[doc = "pkthere-evidence|receive-return-retirement-detached-weakened|WORKER-RESOURCE-RETURN-001|negative-control|loom"]
 fn weakened_detached_retirement_can_precede_receive_return() {
     loom::model(|| {
         let phase = Arc::new(AtomicUsize::new(0));

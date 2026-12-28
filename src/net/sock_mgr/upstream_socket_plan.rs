@@ -195,7 +195,7 @@ mod upstream_socket_plan_tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     #[test]
-    #[doc = "pkthere-evidence|resolved-upstream-socket-plan-exact-identity|LIFECYCLE-API-SURFACE-001|production-core|native|net::sock_mgr::upstream_socket_plan::upstream_socket_plan_tests::multihop_icmp_plan_binds_reply_socket_identity_once"]
+    #[doc = "pkthere-evidence|resolved-upstream-socket-plan-exact-identity|LIFECYCLE-API-SURFACE-001|production-core|native"]
     fn multihop_icmp_plan_binds_reply_socket_identity_once() {
         let remote = LogicalEndpoint::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1_101);
         let plan = ResolvedUpstreamSocketPlanV1::resolve(

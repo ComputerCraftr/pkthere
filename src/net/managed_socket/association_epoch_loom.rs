@@ -15,7 +15,7 @@ fn wait_for(stage: &AtomicUsize, expected: usize) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-socket-post-claim-epoch-binding|FLOW-LANE-ADMISSION-001|production-core|loom|net::managed_socket::association_epoch_loom::post_claim_publication_epoch_replaces_stale_optimistic_epoch_after_writer_handoff"]
+#[doc = "pkthere-evidence|managed-socket-post-claim-epoch-binding|FLOW-LANE-ADMISSION-001|production-core|loom"]
 fn post_claim_publication_epoch_replaces_stale_optimistic_epoch_after_writer_handoff() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -89,7 +89,7 @@ fn post_claim_publication_epoch_replaces_stale_optimistic_epoch_after_writer_han
 #[should_panic(
     expected = "stale pre-claim epoch falsely classified a current idle lane as corrupt"
 )]
-#[doc = "pkthere-evidence|managed-socket-preclaim-epoch-weakened|FLOW-LANE-ADMISSION-001|negative-control|loom|net::managed_socket::association_epoch_loom::weakened_preclaim_epoch_falsely_rejects_current_idle_lane_after_writer_handoff"]
+#[doc = "pkthere-evidence|managed-socket-preclaim-epoch-weakened|FLOW-LANE-ADMISSION-001|negative-control|loom"]
 fn weakened_preclaim_epoch_falsely_rejects_current_idle_lane_after_writer_handoff() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));

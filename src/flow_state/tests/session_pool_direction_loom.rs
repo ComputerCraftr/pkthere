@@ -27,7 +27,7 @@ enum DirectionalAttemptV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-direction-independence|SESSION-POOL-DATA-INDEPENDENCE-001|production-core|loom|net::flow_state::tests::session_pool_direction_loom::production_tx_ack_and_rx_admission_use_independent_blocking_owners"]
+#[doc = "pkthere-evidence|session-pool-direction-independence|SESSION-POOL-DATA-INDEPENDENCE-001|production-core|loom"]
 fn production_tx_ack_and_rx_admission_use_independent_blocking_owners() {
     loom::model(|| {
         thread::Builder::new()
@@ -76,7 +76,7 @@ fn production_tx_ack_and_rx_admission_use_independent_blocking_owners() {
 
 #[test]
 #[should_panic(expected = "weakened Rx path acquired the Tx lifecycle owner")]
-#[doc = "pkthere-evidence|session-pool-direction-shared-owner-weakened|SESSION-POOL-DATA-INDEPENDENCE-001|negative-control|loom|net::flow_state::tests::session_pool_direction_loom::weakened_rx_path_acquires_tx_lifecycle_owner"]
+#[doc = "pkthere-evidence|session-pool-direction-shared-owner-weakened|SESSION-POOL-DATA-INDEPENDENCE-001|negative-control|loom"]
 fn weakened_rx_path_acquires_tx_lifecycle_owner() {
     loom::model(|| {
         let acquired = thread::Builder::new()

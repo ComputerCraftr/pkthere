@@ -91,7 +91,7 @@ mod loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|process-deadline-first-arm-core|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom|runtime_support::process_deadline::core::loom_tests::late_publisher_and_observer_cannot_rearm_the_first_deadline"]
+    #[doc = "pkthere-evidence|process-deadline-first-arm-core|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom"]
     #[doc = "pkthere-exercises-transition|PROCESS-SHUTDOWN-FINALITY-001|first-deadline-origin"]
     fn late_publisher_and_observer_cannot_rearm_the_first_deadline() {
         loom::model(|| {
@@ -120,7 +120,7 @@ mod loom_tests {
 
     #[test]
     #[should_panic(expected = "later publication reset the absolute process deadline")]
-    #[doc = "pkthere-evidence|process-deadline-rearm-weakened|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom|runtime_support::process_deadline::core::loom_tests::weakened_later_publication_rearms_the_deadline"]
+    #[doc = "pkthere-evidence|process-deadline-rearm-weakened|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom"]
     fn weakened_later_publication_rearms_the_deadline() {
         loom::model(|| {
             let core = core();

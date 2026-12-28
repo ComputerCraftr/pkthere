@@ -113,7 +113,7 @@ impl AtomicU8Authority for WeakState {
 }
 
 #[test]
-#[doc = "pkthere-evidence|audit-slot-terminal-record|AUDIT-SLOT-PUBLICATION-001|production-core|loom|authority::worker_audit_core_loom::audit_slot_publication_never_exposes_terminal_without_its_record"]
+#[doc = "pkthere-evidence|audit-slot-terminal-record|AUDIT-SLOT-PUBLICATION-001|production-core|loom"]
 fn audit_slot_publication_never_exposes_terminal_without_its_record() {
     loom::model(|| {
         let core = Arc::new(Core::new(
@@ -138,7 +138,7 @@ fn audit_slot_publication_never_exposes_terminal_without_its_record() {
 
 #[test]
 #[should_panic(expected = "weakened terminal publication exposed no audit record")]
-#[doc = "pkthere-evidence|audit-slot-terminal-record-weakened|AUDIT-SLOT-PUBLICATION-001|negative-control|loom|authority::worker_audit_core_loom::weakened_audit_slot_relaxed_terminal_publication_exposes_no_record"]
+#[doc = "pkthere-evidence|audit-slot-terminal-record-weakened|AUDIT-SLOT-PUBLICATION-001|negative-control|loom"]
 fn weakened_audit_slot_relaxed_terminal_publication_exposes_no_record() {
     loom::model(|| {
         let core = Arc::new(AuditSlotPublicationV1::new(

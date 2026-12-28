@@ -44,7 +44,7 @@ impl WeakenedExpiredCandidateV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-candidate-success-failure|RECEIVE-CANDIDATE-ACK-001|production-core|loom|net::flow_state::tests::receive_candidate_ack_loom::production_candidate_core_concurrent_success_and_failure_have_one_ready_state"]
+#[doc = "pkthere-evidence|receive-candidate-success-failure|RECEIVE-CANDIDATE-ACK-001|production-core|loom"]
 fn production_candidate_core_concurrent_success_and_failure_have_one_ready_state() {
     loom::model(|| {
         let now = Instant::now();
@@ -89,7 +89,7 @@ fn production_candidate_core_concurrent_success_and_failure_have_one_ready_state
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-candidate-failed-leases|RECEIVE-CANDIDATE-ACK-001|production-core|loom|net::flow_state::tests::receive_candidate_ack_loom::production_candidate_core_all_failed_leases_return_to_negotiating"]
+#[doc = "pkthere-evidence|receive-candidate-failed-leases|RECEIVE-CANDIDATE-ACK-001|production-core|loom"]
 fn production_candidate_core_all_failed_leases_return_to_negotiating() {
     loom::model(|| {
         let now = Instant::now();
@@ -142,7 +142,7 @@ fn production_candidate_core_all_failed_leases_return_to_negotiating() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-candidate-inflight-promotion|RECEIVE-CANDIDATE-ACK-001|production-core|loom|net::flow_state::tests::receive_candidate_ack_loom::production_candidate_core_exposes_promotion_while_ack_send_is_in_flight"]
+#[doc = "pkthere-evidence|receive-candidate-inflight-promotion|RECEIVE-CANDIDATE-ACK-001|production-core|loom"]
 fn production_candidate_core_exposes_promotion_while_ack_send_is_in_flight() {
     loom::model(|| {
         let now = Instant::now();
@@ -159,7 +159,7 @@ fn production_candidate_core_exposes_promotion_while_ack_send_is_in_flight() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-candidate-expired-stale|RECEIVE-CANDIDATE-ACK-001|production-core|loom|net::flow_state::tests::receive_candidate_ack_loom::production_candidate_core_rejects_expired_and_stale_send_authority"]
+#[doc = "pkthere-evidence|receive-candidate-expired-stale|RECEIVE-CANDIDATE-ACK-001|production-core|loom"]
 fn production_candidate_core_rejects_expired_and_stale_send_authority() {
     loom::model(|| {
         let now = Instant::now();
@@ -185,7 +185,7 @@ fn production_candidate_core_rejects_expired_and_stale_send_authority() {
 
 #[test]
 #[should_panic(expected = "weakened receive ACK resurrected an expired candidate")]
-#[doc = "pkthere-evidence|receive-candidate-expired-ack-weakened|RECEIVE-CANDIDATE-ACK-001|negative-control|loom|net::flow_state::tests::receive_candidate_ack_loom::weakened_receive_ack_completion_resurrects_expired_candidate"]
+#[doc = "pkthere-evidence|receive-candidate-expired-ack-weakened|RECEIVE-CANDIDATE-ACK-001|negative-control|loom"]
 fn weakened_receive_ack_completion_resurrects_expired_candidate() {
     loom::model(|| {
         let now = Instant::now();
@@ -205,7 +205,7 @@ fn weakened_receive_ack_completion_resurrects_expired_candidate() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-ack-expiry|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::receive_candidate_ack_loom::production_rx_ack_racing_expiry_has_one_terminal_candidate_owner"]
+#[doc = "pkthere-evidence|session-pool-rx-ack-expiry|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom"]
 fn production_rx_ack_racing_expiry_has_one_terminal_candidate_owner() {
     loom::model(|| {
         let now = Instant::now();
@@ -249,7 +249,7 @@ fn production_rx_ack_racing_expiry_has_one_terminal_candidate_owner() {
 
 #[test]
 #[should_panic(expected = "weakened ACK-after-expiry resurrected a retired candidate")]
-#[doc = "pkthere-evidence|session-pool-rx-ack-expiry-weakened-resurrection|SESSION-POOL-RX-LIFECYCLE-001|negative-control|loom|net::flow_state::tests::receive_candidate_ack_loom::weakened_rx_ack_after_expiry_resurrects_a_retired_candidate"]
+#[doc = "pkthere-evidence|session-pool-rx-ack-expiry-weakened-resurrection|SESSION-POOL-RX-LIFECYCLE-001|negative-control|loom"]
 fn weakened_rx_ack_after_expiry_resurrects_a_retired_candidate() {
     loom::model(|| {
         let now = Instant::now();

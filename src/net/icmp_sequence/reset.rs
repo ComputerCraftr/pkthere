@@ -261,7 +261,7 @@ mod reset_loom {
     const RESET_MODEL_STACK_BYTES: usize = 7 * 1024 * 1024;
 
     #[test]
-    #[doc = "pkthere-evidence|sequence-pair-reset-publication|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|production-core|loom|net::flow_state::icmp_sequence::reset::reset_loom::production_sequence_pair_reset_is_all_old_or_all_new_under_flow_admission"]
+    #[doc = "pkthere-evidence|sequence-pair-reset-publication|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|production-core|loom"]
     fn production_sequence_pair_reset_is_all_old_or_all_new_under_flow_admission() {
         loom::model(|| {
             thread::Builder::new()
@@ -337,7 +337,7 @@ mod reset_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|sequence-pair-reset-rejects-foreign-flow-owner|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|production-core|loom|net::flow_state::icmp_sequence::reset::reset_loom::production_sequence_pair_reset_rejects_foreign_flow_owner_without_mutation"]
+    #[doc = "pkthere-evidence|sequence-pair-reset-rejects-foreign-flow-owner|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|production-core|loom"]
     fn production_sequence_pair_reset_rejects_foreign_flow_owner_without_mutation() {
         loom::model(|| {
             thread::Builder::new()
@@ -391,7 +391,7 @@ mod reset_loom {
 
     #[test]
     #[should_panic(expected = "weakened directional reset exposed a split generation")]
-    #[doc = "pkthere-evidence|sequence-pair-reset-publication-weakened|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|negative-control|loom|net::flow_state::icmp_sequence::reset::reset_loom::weakened_directional_reset_without_flow_gate_exposes_split_generations"]
+    #[doc = "pkthere-evidence|sequence-pair-reset-publication-weakened|ICMP-SEQUENCE-DIRECTIONAL-OWNERSHIP-001|negative-control|loom"]
     fn weakened_directional_reset_without_flow_gate_exposes_split_generations() {
         loom::model(|| {
             let client_generation = Arc::new(AtomicU64::new(1));

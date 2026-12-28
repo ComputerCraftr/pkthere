@@ -77,7 +77,7 @@ impl super::PacketSendOwnerV1 for ModeledExactPacketStatsOwnerV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-stats-exact-owner-no-cross|WORKER-PACKET-FINALITY-001|production-core|loom|net::payload::finality_loom::production_packet_stats_obligation_cannot_cross_equal_identity_physical_owners"]
+#[doc = "pkthere-evidence|packet-stats-exact-owner-no-cross|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_packet_stats_obligation_cannot_cross_equal_identity_physical_owners() {
     check_armed_stats_model(|| {
         let run = |physical_owner| {
@@ -133,7 +133,7 @@ fn production_packet_stats_obligation_cannot_cross_equal_identity_physical_owner
 #[should_panic(
     expected = "detached caller-provided stats frontier crossed equal packet identities"
 )]
-#[doc = "pkthere-evidence|packet-stats-detached-frontier-swap-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::payload::finality_loom::weakened_detached_packet_stats_frontier_can_cross_equal_packet_identities"]
+#[doc = "pkthere-evidence|packet-stats-detached-frontier-swap-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_detached_packet_stats_frontier_can_cross_equal_packet_identities() {
     check_bounded_negative_armed_stats_model(|| {
         let first_visible_identity = 7_u64;
@@ -149,7 +149,7 @@ fn weakened_detached_packet_stats_frontier_can_cross_equal_packet_identities() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-stats-send-transaction-armed|WORKER-PACKET-FINALITY-001|production-core|loom|net::payload::finality_loom::production_packet_send_transaction_consumes_the_armed_stats_frontier"]
+#[doc = "pkthere-evidence|packet-stats-send-transaction-armed|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_packet_send_transaction_consumes_the_armed_stats_frontier() {
     check_armed_stats_model(|| {
         loom::thread::Builder::new()
@@ -228,7 +228,7 @@ fn production_packet_send_transaction_consumes_the_armed_stats_frontier() {
 
 #[test]
 #[should_panic(expected = "weakened split finality left the tracked receive frontier armed")]
-#[doc = "pkthere-evidence|packet-stats-send-transaction-split-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::payload::finality_loom::weakened_split_packet_and_stats_finality_leaves_the_frontier_armed"]
+#[doc = "pkthere-evidence|packet-stats-send-transaction-split-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_split_packet_and_stats_finality_leaves_the_frontier_armed() {
     check_bounded_negative_armed_stats_model(|| {
         loom::thread::Builder::new()
@@ -256,7 +256,7 @@ fn weakened_split_packet_and_stats_finality_leaves_the_frontier_armed() {
 
 #[test]
 #[should_panic(expected = "fabricated caller send result minted packet terminal evidence")]
-#[doc = "pkthere-evidence|packet-send-fabricated-result-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::payload::finality_loom::weakened_caller_send_outcome_can_mint_terminal_evidence"]
+#[doc = "pkthere-evidence|packet-send-fabricated-result-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_caller_send_outcome_can_mint_terminal_evidence() {
     check_bounded_negative_armed_stats_model(|| {
         let backend_operation_was_consumed = false;
@@ -269,7 +269,7 @@ fn weakened_caller_send_outcome_can_mint_terminal_evidence() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-backend-two-owner-cross-pair|WORKER-PACKET-FINALITY-001|production-core|loom|net::payload::finality_loom::production_packet_backend_completion_rejects_two_owner_cross_pairing_before_mutation"]
+#[doc = "pkthere-evidence|packet-backend-two-owner-cross-pair|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_packet_backend_completion_rejects_two_owner_cross_pairing_before_mutation() {
     check_armed_stats_model(|| {
         let packet_a =
@@ -304,7 +304,7 @@ fn production_packet_backend_completion_rejects_two_owner_cross_pairing_before_m
 
 #[test]
 #[should_panic(expected = "weakened backend evidence permitted a two-owner completion swap")]
-#[doc = "pkthere-evidence|packet-backend-missing-identity-swap-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::payload::finality_loom::weakened_backend_completion_without_packet_identity_accepts_a_two_owner_swap"]
+#[doc = "pkthere-evidence|packet-backend-missing-identity-swap-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_backend_completion_without_packet_identity_accepts_a_two_owner_swap() {
     check_bounded_negative_armed_stats_model(|| {
         let first_packet_identity = 1_u64;

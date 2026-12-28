@@ -73,7 +73,7 @@ mod topology_contention;
 mod session_activation_visibility;
 
 #[test]
-#[doc = "pkthere-evidence|reserve-after-primary-publication-loom|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_reserve_starts_after_primary_publication_before_payload_terminal"]
+#[doc = "pkthere-evidence|reserve-after-primary-publication-loom|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_reserve_starts_after_primary_publication_before_payload_terminal() {
     loom::model(|| {
         thread::Builder::new()
@@ -135,7 +135,7 @@ fn production_reserve_starts_after_primary_publication_before_payload_terminal()
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-maintenance-bound-transaction-loom|LIFECYCLE-API-SURFACE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_bound_tx_maintenance_consumes_exact_sequence_owner_and_serializes_reserve_publication"]
+#[doc = "pkthere-evidence|tx-maintenance-bound-transaction-loom|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_bound_tx_maintenance_consumes_exact_sequence_owner_and_serializes_reserve_publication()
  {
     loom::model(|| {
@@ -211,7 +211,7 @@ fn production_bound_tx_maintenance_consumes_exact_sequence_owner_and_serializes_
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-tx-observation-expiry|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_tx_reserve_ack_and_expiry_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|session-pool-tx-observation-expiry|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_tx_reserve_ack_and_expiry_have_one_terminal_owner() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -308,7 +308,7 @@ fn production_tx_reserve_ack_and_expiry_have_one_terminal_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-primary-reserve-mutual-exclusion|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_primary_rekey_and_reserve_ack_never_overlap_publication_owners"]
+#[doc = "pkthere-evidence|session-pool-primary-reserve-mutual-exclusion|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_primary_rekey_and_reserve_ack_never_overlap_publication_owners() {
     loom::model(|| {
         thread::Builder::new()
@@ -431,7 +431,7 @@ fn production_primary_rekey_and_reserve_ack_never_overlap_publication_owners() {
 
 #[test]
 #[should_panic(expected = "weakened primary admission ignored the live reserve owner")]
-#[doc = "pkthere-evidence|session-pool-primary-reserve-mutual-exclusion-weakened|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::weakened_primary_rekey_admission_ignores_live_reserve_owner"]
+#[doc = "pkthere-evidence|session-pool-primary-reserve-mutual-exclusion-weakened|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_primary_rekey_admission_ignores_live_reserve_owner() {
     loom::model(|| {
         let mut owner = SessionPoolTxLifecycleV1::new(2);
@@ -452,7 +452,7 @@ fn weakened_primary_rekey_admission_ignores_live_reserve_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-unique-reserve-ack-race-bounded|SESSION-POOL-TX-LIFECYCLE-001|bounded-model|loom|net::flow_state::session_pool_lifecycle_loom::bounded_unique_reserve_candidate_orders_ack_a_ack_b_and_expiry_without_duplicate_publication"]
+#[doc = "pkthere-evidence|session-pool-unique-reserve-ack-race-bounded|SESSION-POOL-TX-LIFECYCLE-001|bounded-model|loom"]
 fn bounded_unique_reserve_candidate_orders_ack_a_ack_b_and_expiry_without_duplicate_publication() {
     let mut model = loom::model::Builder::new();
     model.max_branches = 100_000;
@@ -632,7 +632,7 @@ fn bounded_unique_reserve_candidate_orders_ack_a_ack_b_and_expiry_without_duplic
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-unique-reserve-ack-race-deep|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_unique_reserve_candidate_core_checks_every_ack_and_expiry_order_uncapped"]
+#[doc = "pkthere-evidence|session-pool-unique-reserve-ack-race-deep|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_unique_reserve_candidate_core_checks_every_ack_and_expiry_order_uncapped() {
     for order in [
         [AckB, LateAckA, Expiry],
@@ -663,7 +663,7 @@ fn production_unique_reserve_candidate_core_checks_every_ack_and_expiry_order_un
 
 #[test]
 #[should_panic(expected = "weakened reserve core overwrote an occupied candidate owner")]
-#[doc = "pkthere-evidence|session-pool-weakened-reserve-overwrite|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::weakened_reserve_core_overwrites_an_occupied_candidate_owner"]
+#[doc = "pkthere-evidence|session-pool-weakened-reserve-overwrite|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_reserve_core_overwrites_an_occupied_candidate_owner() {
     loom::model(|| {
         thread::Builder::new()
@@ -712,7 +712,7 @@ fn weakened_reserve_core_overwrites_an_occupied_candidate_owner() {
 
 #[test]
 #[should_panic(expected = "weakened released observation lost pre-deadline ACK to expiry")]
-#[doc = "pkthere-evidence|session-pool-weakened-observation-expiry|SESSION-POOL-TX-LIFECYCLE-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::weakened_released_observation_loses_predeadline_ack_to_expiry"]
+#[doc = "pkthere-evidence|session-pool-weakened-observation-expiry|SESSION-POOL-TX-LIFECYCLE-001|negative-control|loom"]
 fn weakened_released_observation_loses_predeadline_ack_to_expiry() {
     loom::model(|| {
         let observation_active = Arc::new(AtomicBool::new(true));
@@ -754,7 +754,7 @@ fn weakened_released_observation_loses_predeadline_ack_to_expiry() {
 
 #[test]
 #[should_panic(expected = "weakened split activation exposed mixed directional IDs")]
-#[doc = "pkthere-evidence|session-activation-weakened-split|SESSION-POOL-GROUP-PUBLICATION-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::weakened_split_session_activation_exposes_mixed_directional_ids"]
+#[doc = "pkthere-evidence|session-activation-weakened-split|SESSION-POOL-GROUP-PUBLICATION-001|negative-control|loom"]
 fn weakened_split_session_activation_exposes_mixed_directional_ids() {
     loom::model(|| {
         let tx = Arc::new(AtomicU64::new(17));
@@ -787,7 +787,7 @@ fn weakened_split_session_activation_exposes_mixed_directional_ids() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-concurrent-exhaustion|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_tx_pool_control_owner_consumes_concurrent_exhaustion_evidence_without_duplicate_ready_ownership"]
+#[doc = "pkthere-evidence|session-pool-concurrent-exhaustion|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_tx_pool_control_owner_consumes_concurrent_exhaustion_evidence_without_duplicate_ready_ownership()
  {
     loom::model(|| {
@@ -834,7 +834,7 @@ fn production_tx_pool_control_owner_consumes_concurrent_exhaustion_evidence_with
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-depletion|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_tx_pool_depletion_never_retires_or_replaces_the_active_session"]
+#[doc = "pkthere-evidence|session-pool-depletion|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom"]
 fn production_tx_pool_depletion_never_retires_or_replaces_the_active_session() {
     loom::model(|| {
         thread::Builder::new()
@@ -857,7 +857,7 @@ fn production_tx_pool_depletion_never_retires_or_replaces_the_active_session() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-late-ready-ack|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::production_tx_exhaustion_racing_late_ready_ack_preserves_exact_ownership"]
+#[doc = "pkthere-evidence|session-pool-late-ready-ack|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom"]
 fn production_tx_exhaustion_racing_late_ready_ack_preserves_exact_ownership() {
     loom::model(|| {
         let model = thread::Builder::new()

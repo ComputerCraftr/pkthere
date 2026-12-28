@@ -223,7 +223,7 @@ fn armed_terminal_sync_payload_drop_is_allocation_free() {
 #[test]
 #[cfg(not(loom))]
 #[doc = "pkthere-allocation-supplement|terminal-sync-worker-context-finality-v1"]
-#[doc = "pkthere-evidence|terminal-sync-composite-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::receive::sync_buffer_tests::terminal_sync_worker_context_finality_allocates_nothing"]
+#[doc = "pkthere-evidence|terminal-sync-composite-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn terminal_sync_worker_context_finality_allocates_nothing() {
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"terminal");
     let terminal = TerminalSyncPayloadV1::new(BufferedPayload::from_event(&event, None));
@@ -241,7 +241,7 @@ fn terminal_sync_worker_context_finality_allocates_nothing() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|terminal-sync-two-packet-context|WORKER-PACKET-FINALITY-001|production-core|loom|net::packet_transaction::receive::sync_buffer_tests::production_two_terminal_sync_packets_keep_exact_worker_contexts"]
+#[doc = "pkthere-evidence|terminal-sync-two-packet-context|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_two_terminal_sync_packets_keep_exact_worker_contexts() {
     loom::model(|| {
         let first = loom::thread::spawn(|| {
@@ -274,7 +274,7 @@ fn production_two_terminal_sync_packets_keep_exact_worker_contexts() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "terminal packet without a bound worker context")]
-#[doc = "pkthere-evidence|terminal-sync-missing-context-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::packet_transaction::receive::sync_buffer_tests::weakened_terminal_sync_packet_can_exist_without_worker_context"]
+#[doc = "pkthere-evidence|terminal-sync-missing-context-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_terminal_sync_packet_can_exist_without_worker_context() {
     loom::model(|| {
         let packet_owned = true;

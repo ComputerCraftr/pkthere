@@ -10,7 +10,7 @@ use crate::flow_state::FlowReaderLane;
 use crate::flow_state::test_support;
 
 #[test]
-#[doc = "pkthere-evidence|session-activation-paired-visibility|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::session_activation_visibility::production_session_activation_commits_both_directional_owners_before_visibility"]
+#[doc = "pkthere-evidence|session-activation-paired-visibility|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom"]
 fn production_session_activation_commits_both_directional_owners_before_visibility() {
     loom::model(|| {
         let model_operations = ModeledAuthorityContextV1::new();

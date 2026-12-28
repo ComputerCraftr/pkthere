@@ -46,7 +46,7 @@ impl IdleTransitionBackend for WeakenedIdleBackendV1 {
 
 #[test]
 #[should_panic(expected = "weakened watchdog ignored activity published before reader drain")]
-#[doc = "pkthere-evidence|watchdog-idle-revalidation-weakened|WATCHDOG-IDLE-DEADLINE-001|negative-control|loom|net::flow_state::tests::watchdog_negative_loom::weakened_watchdog_skips_post_drain_activity_revalidation"]
+#[doc = "pkthere-evidence|watchdog-idle-revalidation-weakened|WATCHDOG-IDLE-DEADLINE-001|negative-control|loom"]
 fn weakened_watchdog_skips_post_drain_activity_revalidation() {
     loom::model(|| {
         let result = attempt_idle_transition(

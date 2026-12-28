@@ -9,7 +9,7 @@ use crate::endpoint::LogicalEndpoint;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 #[test]
-#[doc = "pkthere-evidence|icmp-sync-owner-runway-arithmetic|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|runtime_domains::cli::tests::default_and_requested_sync_reserve_use_the_certified_owner_rate"]
+#[doc = "pkthere-evidence|icmp-sync-owner-runway-arithmetic|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn default_and_requested_sync_reserve_use_the_certified_owner_rate() {
     let certified_pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     assert_eq!(crate::cli::default_icmp_ready_session_target(), 4);

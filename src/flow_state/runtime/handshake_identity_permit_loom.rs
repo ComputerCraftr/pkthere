@@ -12,7 +12,7 @@ fn permit(replaces: u64, replacement: u64) -> Result<PreparedTxSessionIdentityV1
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-identity-permit-exact-owner|ATOMIC-RMW-HOTPATH-001|production-core|loom|net::flow_state::runtime::handshake_identity_permit_loom::production_tx_identity_permits_reject_crossed_replacement_owners"]
+#[doc = "pkthere-evidence|tx-identity-permit-exact-owner|ATOMIC-RMW-HOTPATH-001|production-core|loom"]
 fn production_tx_identity_permits_reject_crossed_replacement_owners() {
     loom::model(|| {
         let first = loom::thread::spawn(|| {
@@ -34,7 +34,7 @@ fn production_tx_identity_permits_reject_crossed_replacement_owners() {
 
 #[test]
 #[should_panic(expected = "duplicated Tx identity permit authorized two replacements")]
-#[doc = "pkthere-evidence|tx-identity-permit-duplicate-weakened|ATOMIC-RMW-HOTPATH-001|negative-control|loom|net::flow_state::runtime::handshake_identity_permit_loom::weakened_duplicate_tx_identity_permit_authorizes_two_replacements"]
+#[doc = "pkthere-evidence|tx-identity-permit-duplicate-weakened|ATOMIC-RMW-HOTPATH-001|negative-control|loom"]
 fn weakened_duplicate_tx_identity_permit_authorizes_two_replacements() {
     loom::model(|| {
         let permit = permit(11, 21).expect("valid modeled permit");

@@ -49,7 +49,7 @@ fn tx_observation<'a>(
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-tx-observation-binding|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::control_observation_transaction_loom::production_tx_observation_binds_exact_identity_time_and_flow_epoch"]
+#[doc = "pkthere-evidence|session-pool-tx-observation-binding|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_tx_observation_binds_exact_identity_time_and_flow_epoch() {
     loom::model(|| {
         modeled_observation_actor(|| {
@@ -80,7 +80,7 @@ fn production_tx_observation_binds_exact_identity_time_and_flow_epoch() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-tx-observation-stale|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::control_observation_transaction_loom::production_tx_observation_rejects_stale_epoch_and_wrong_transaction"]
+#[doc = "pkthere-evidence|session-pool-tx-observation-stale|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_tx_observation_rejects_stale_epoch_and_wrong_transaction() {
     loom::model(|| {
         modeled_observation_actor(|| {

@@ -76,7 +76,7 @@ fn replacement_observed_socket() -> RelayTransportObservationPublicationV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-reply-immediate-response-versus-backend-success|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::immediate_response_and_backend_success_free_only_after_both_terminals"]
+#[doc = "pkthere-evidence|relay-reply-immediate-response-versus-backend-success|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn immediate_response_and_backend_success_free_only_after_both_terminals() {
     loom::model(|| {
         let core = Arc::new(Core::with_keyed_capacity(1));
@@ -118,7 +118,7 @@ fn immediate_response_and_backend_success_free_only_after_both_terminals() {
 
 #[test]
 #[should_panic(expected = "weakened one-shot response claim accepted a transient CAS loss")]
-#[doc = "pkthere-evidence|relay-reply-backend-success-cas-retry-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_one_shot_response_claim_accepts_backend_success_cas_loss"]
+#[doc = "pkthere-evidence|relay-reply-backend-success-cas-retry-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_one_shot_response_claim_accepts_backend_success_cas_loss() {
     loom::model(|| {
         const PREBACKEND: u64 = (1 << 3) | 2;
@@ -170,7 +170,7 @@ fn weakened_one_shot_response_claim_accepts_backend_success_cas_loss() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-reply-response-versus-backend-failure|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::response_and_backend_failure_have_one_linearized_outcome"]
+#[doc = "pkthere-evidence|relay-reply-response-versus-backend-failure|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn response_and_backend_failure_have_one_linearized_outcome() {
     loom::model(|| {
         let core = Arc::new(Core::with_keyed_capacity(1));
@@ -212,7 +212,7 @@ fn response_and_backend_failure_have_one_linearized_outcome() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-keyed-reserve-publication-independent|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::keyed_response_and_backend_terminal_survive_reserve_only_publication"]
+#[doc = "pkthere-evidence|relay-keyed-reserve-publication-independent|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn keyed_response_and_backend_terminal_survive_reserve_only_publication() {
     loom::model(|| {
         thread::Builder::new()
@@ -282,7 +282,7 @@ fn keyed_response_and_backend_terminal_survive_reserve_only_publication() {
 #[should_panic(
     expected = "weakened keyed correlation rejected its exact packet-bound reply after reserve publication"
 )]
-#[doc = "pkthere-evidence|relay-keyed-topology-generation-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_keyed_lookup_uses_current_topology_generation"]
+#[doc = "pkthere-evidence|relay-keyed-topology-generation-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_keyed_lookup_uses_current_topology_generation() {
     loom::model(|| {
         let response = thread::Builder::new()
@@ -333,7 +333,7 @@ fn weakened_keyed_lookup_uses_current_topology_generation() {
 #[should_panic(
     expected = "weakened keyed correlation used the transmit request session for a directional response"
 )]
-#[doc = "pkthere-evidence|relay-keyed-request-session-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_keyed_arm_uses_request_instead_of_response_session"]
+#[doc = "pkthere-evidence|relay-keyed-request-session-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_keyed_arm_uses_request_instead_of_response_session() {
     loom::model(|| {
         let core = Core::with_keyed_capacity(1);
@@ -358,7 +358,7 @@ fn weakened_keyed_arm_uses_request_instead_of_response_session() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-reply-session-reuse-no-overwrite|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::old_session_response_cannot_consume_reused_modulo_slot"]
+#[doc = "pkthere-evidence|relay-reply-session-reuse-no-overwrite|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn old_session_response_cannot_consume_reused_modulo_slot() {
     loom::model(|| {
         let core = Arc::new(Core::with_keyed_capacity(1));
@@ -411,7 +411,7 @@ fn old_session_response_cannot_consume_reused_modulo_slot() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-transport-single-flight|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::transport_rejects_second_send_until_exact_terminal"]
+#[doc = "pkthere-evidence|relay-transport-single-flight|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn transport_rejects_second_send_until_exact_terminal() {
     loom::model(|| {
         let core = Core::with_keyed_capacity(1);
@@ -442,7 +442,7 @@ fn transport_rejects_second_send_until_exact_terminal() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-transport-topology-generation-independent|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::transport_response_and_backend_terminal_survive_topology_generation_change"]
+#[doc = "pkthere-evidence|relay-transport-topology-generation-independent|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn transport_response_and_backend_terminal_survive_topology_generation_change() {
     loom::model(|| {
         thread::Builder::new()
@@ -496,7 +496,7 @@ fn transport_response_and_backend_terminal_survive_topology_generation_change() 
 #[should_panic(
     expected = "weakened transport correlation rejected its exact permit after topology publication"
 )]
-#[doc = "pkthere-evidence|relay-transport-topology-generation-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_transport_lookup_uses_current_topology_generation"]
+#[doc = "pkthere-evidence|relay-transport-topology-generation-coupling-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_transport_lookup_uses_current_topology_generation() {
     loom::model(|| {
         let response = thread::Builder::new()
@@ -556,7 +556,7 @@ fn weakened_transport_lookup_uses_current_topology_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-transport-socket-publication-binding|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::tests::relay_reply_loom::transport_response_rejects_replacement_socket_publication"]
+#[doc = "pkthere-evidence|relay-transport-socket-publication-binding|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn transport_response_rejects_replacement_socket_publication() {
     loom::model(|| {
         let core = Arc::new(Core::with_keyed_capacity(1));
@@ -592,7 +592,7 @@ fn transport_response_rejects_replacement_socket_publication() {
 
 #[test]
 #[should_panic(expected = "weakened relay transport admitted a replacement socket response")]
-#[doc = "pkthere-evidence|relay-transport-socket-publication-omitted-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_transport_lookup_omits_socket_publication_identity"]
+#[doc = "pkthere-evidence|relay-transport-socket-publication-omitted-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_transport_lookup_omits_socket_publication_identity() {
     loom::model(|| {
         let core = Arc::new(Core::with_keyed_capacity(1));
@@ -628,7 +628,7 @@ fn weakened_transport_lookup_omits_socket_publication_identity() {
 
 #[test]
 #[should_panic(expected = "weakened relay correlation overwrote an occupied modulo slot")]
-#[doc = "pkthere-evidence|relay-reply-no-overwrite-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::tests::relay_reply_loom::weakened_forgetting_occupied_relay_slot_recreates_sequence_reuse_aba"]
+#[doc = "pkthere-evidence|relay-reply-no-overwrite-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_forgetting_occupied_relay_slot_recreates_sequence_reuse_aba() {
     loom::model(|| {
         let core = Core::with_keyed_capacity(1);

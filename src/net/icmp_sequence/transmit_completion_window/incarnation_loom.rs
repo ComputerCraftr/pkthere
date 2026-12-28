@@ -109,14 +109,14 @@ fn recreated_physical_arena_rejects_captured_binding(exact: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|activation-physical-arena-incarnation|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::recreated_arena_is_not_a_binding_successor"]
+#[doc = "pkthere-evidence|activation-physical-arena-incarnation|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn recreated_arena_is_not_a_binding_successor() {
     loom::model(|| recreated_physical_arena_rejects_captured_binding(true));
 }
 
 #[test]
 #[should_panic(expected = "recreated physical arena accepted old activation")]
-#[doc = "pkthere-evidence|activation-physical-arena-incarnation-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_recreated_arena_accepts_old_binding"]
+#[doc = "pkthere-evidence|activation-physical-arena-incarnation-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_recreated_arena_accepts_old_binding() {
     loom::model(|| recreated_physical_arena_rejects_captured_binding(false));
 }
@@ -222,27 +222,27 @@ fn queued_incarnation_against_rebind(retain_incarnation: bool, deferred_send: bo
 
 #[test]
 // Same physical window only: captured incarnation is revalidated after rebinding.
-#[doc = "pkthere-evidence|transmit-completion-queued-incarnation-reacquire|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::queued_completion_reacquisition_rejects_same_id_successor"]
+#[doc = "pkthere-evidence|transmit-completion-queued-incarnation-reacquire|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn queued_completion_reacquisition_rejects_same_id_successor() {
     loom::model(|| queued_incarnation_against_rebind(true, false));
 }
 
 #[test]
 #[should_panic(expected = "queued completion crossed its captured incarnation")]
-#[doc = "pkthere-evidence|transmit-completion-queued-incarnation-reacquire-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_queued_completion_reacquisition_applies_old_control_to_successor"]
+#[doc = "pkthere-evidence|transmit-completion-queued-incarnation-reacquire-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_queued_completion_reacquisition_applies_old_control_to_successor() {
     loom::model(|| queued_incarnation_against_rebind(false, false));
 }
 
 #[test]
-#[doc = "pkthere-evidence|transmit-completion-deferred-incarnation-reacquire|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::deferred_send_completion_reacquisition_rejects_same_id_successor"]
+#[doc = "pkthere-evidence|transmit-completion-deferred-incarnation-reacquire|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn deferred_send_completion_reacquisition_rejects_same_id_successor() {
     loom::model(|| queued_incarnation_against_rebind(true, true));
 }
 
 #[test]
 #[should_panic(expected = "queued completion crossed its captured incarnation")]
-#[doc = "pkthere-evidence|transmit-completion-deferred-incarnation-reacquire-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_deferred_send_completion_applies_old_control_to_successor"]
+#[doc = "pkthere-evidence|transmit-completion-deferred-incarnation-reacquire-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_deferred_send_completion_applies_old_control_to_successor() {
     loom::model(|| queued_incarnation_against_rebind(false, true));
 }
@@ -354,34 +354,34 @@ fn delayed_observer_against_rebind(retain_binding: bool, activation_policy: bool
 }
 
 #[test]
-#[doc = "pkthere-evidence|transmit-completion-incarnation-exclusion|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::exact_bound_control_excludes_reset_and_numerical_reuse"]
+#[doc = "pkthere-evidence|transmit-completion-incarnation-exclusion|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn exact_bound_control_excludes_reset_and_numerical_reuse() {
     loom::model(|| delayed_observer_against_rebind(true, false));
 }
 
 #[test]
 #[should_panic(expected = "delayed control crossed a completion incarnation")]
-#[doc = "pkthere-evidence|transmit-completion-incarnation-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_binding_allows_delayed_control_into_reused_sequence"]
+#[doc = "pkthere-evidence|transmit-completion-incarnation-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_binding_allows_delayed_control_into_reused_sequence() {
     loom::model(|| delayed_observer_against_rebind(false, false));
 }
 
 #[test]
 // Completion evidence is retained through the bound observer, not a full route commit.
-#[doc = "pkthere-evidence|transmit-completion-activation-incarnation-retained|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::bound_activation_policy_preserves_completion_evidence_through_reset"]
+#[doc = "pkthere-evidence|transmit-completion-activation-incarnation-retained|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn bound_activation_policy_preserves_completion_evidence_through_reset() {
     loom::model(|| delayed_observer_against_rebind(true, true));
 }
 
 #[test]
 #[should_panic(expected = "delayed control crossed a completion incarnation")]
-#[doc = "pkthere-evidence|transmit-completion-activation-incarnation-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::weakened_activation_binding_applies_old_control_to_successor"]
+#[doc = "pkthere-evidence|transmit-completion-activation-incarnation-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_activation_binding_applies_old_control_to_successor() {
     loom::model(|| delayed_observer_against_rebind(false, true));
 }
 
 #[test]
-#[doc = "pkthere-evidence|transmit-completion-expected-session-boundary|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::transmit_completion_window::incarnation_loom::stale_before_binding_rejects_changed_session_but_repeated_id_is_not_unique"]
+#[doc = "pkthere-evidence|transmit-completion-expected-session-boundary|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn stale_before_binding_rejects_changed_session_but_repeated_id_is_not_unique() {
     loom::model(|| {
         let window = Window::new_unbound(BoxedSendCompletionStates::new(2, 1), 1);

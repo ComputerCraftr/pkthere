@@ -104,14 +104,14 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|process-consumed-runtime-retirement|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom|app_runtime::process_finality::retirement::tests::actual_consuming_retirement_precedes_process_completion"]
+    #[doc = "pkthere-evidence|process-consumed-runtime-retirement|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom"]
     fn actual_consuming_retirement_precedes_process_completion() {
         runtime_retirement::<false>();
     }
 
     #[test]
     #[should_panic(expected = "process completion preceded exact resource retirement")]
-    #[doc = "pkthere-evidence|process-consumed-runtime-retirement-weakened|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom|app_runtime::process_finality::retirement::tests::weakened_process_completion_precedes_consuming_retirement"]
+    #[doc = "pkthere-evidence|process-consumed-runtime-retirement-weakened|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom"]
     fn weakened_process_completion_precedes_consuming_retirement() {
         runtime_retirement::<true>();
     }

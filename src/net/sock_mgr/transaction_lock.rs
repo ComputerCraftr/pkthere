@@ -527,7 +527,7 @@ mod transaction_lock_unit_tests {
     use std::time::Instant;
 
     #[test]
-    #[doc = "pkthere-evidence|manager-immediate-backpressure|FIFO-RESERVATION-001|production-core|native|net::sock_mgr::transaction_lock::transaction_lock_unit_tests::repeated_immediate_reservations_do_not_consume_cancellation_capacity"]
+    #[doc = "pkthere-evidence|manager-immediate-backpressure|FIFO-RESERVATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|manager-immediate-backpressure"]
     fn repeated_immediate_reservations_do_not_consume_cancellation_capacity() {
         let transaction = Arc::new(ManagerTransactionV1::new(1));

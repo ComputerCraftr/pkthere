@@ -598,7 +598,7 @@ mod modeled_sync_tests {
     use loom::thread;
 
     #[test]
-    #[doc = "pkthere-evidence|modeled-sync-backend-exact-operation|WORKER-PACKET-FINALITY-001|production-core|loom|net::packet_transaction::dispatch::modeled_sync_tests::production_modeled_sync_backend_send_and_close_have_one_winner"]
+    #[doc = "pkthere-evidence|modeled-sync-backend-exact-operation|WORKER-PACKET-FINALITY-001|production-core|loom"]
     fn production_modeled_sync_backend_send_and_close_have_one_winner() {
         loom::model(|| {
             let backend = Box::leak(Box::new(ModeledSyncSocketBackendV1::new()));

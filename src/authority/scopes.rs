@@ -240,7 +240,7 @@ mod allocation_tests {
     use crate::authority::runtime_wait::initialize_current_thread;
 
     #[test]
-    #[doc = "pkthere-evidence|audited-poll-wait-normal-terminal-native|AUTH-UNWIND-001|production-core|native|authority::scopes::allocation_tests::normal_poll_wait_terminal_releases_exact_operation_without_allocation"]
+    #[doc = "pkthere-evidence|audited-poll-wait-normal-terminal-native|AUTH-UNWIND-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|audited-poll-wait-normal-terminal-v1"]
     fn normal_poll_wait_terminal_releases_exact_operation_without_allocation() {
         std::thread::spawn(|| {
@@ -271,7 +271,7 @@ fn spawn_scope_actor<T: Send + 'static>(
 
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|audited-poll-wait-consuming-terminal-loom|AUTH-UNWIND-001|production-core|loom|authority::scopes::production_audited_poll_wait_terminalizes_each_exact_operation_once"]
+#[doc = "pkthere-evidence|audited-poll-wait-consuming-terminal-loom|AUTH-UNWIND-001|production-core|loom"]
 fn production_audited_poll_wait_terminalizes_each_exact_operation_once() {
     loom::model(|| {
         let actor = || {
@@ -295,7 +295,7 @@ fn production_audited_poll_wait_terminalizes_each_exact_operation_once() {
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "split poll-wait finality escaped fixed abandonment evidence")]
-#[doc = "pkthere-evidence|audited-poll-wait-split-finality-weakened|AUTH-UNWIND-001|negative-control|loom|authority::scopes::weakened_split_poll_wait_cleanup_cannot_consume_the_bound_owner"]
+#[doc = "pkthere-evidence|audited-poll-wait-split-finality-weakened|AUTH-UNWIND-001|negative-control|loom"]
 fn weakened_split_poll_wait_cleanup_cannot_consume_the_bound_owner() {
     loom::model(|| {
         let actor = spawn_scope_actor(|| {

@@ -88,7 +88,7 @@ fn committed_session_requires_matching_receipt() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|parked-flow-contender-release-native|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::parked_publication_contender_releases_fifo_without_poisoning_owner"]
+#[doc = "pkthere-evidence|parked-flow-contender-release-native|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native"]
 fn parked_publication_contender_releases_fifo_without_poisoning_owner() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(
@@ -143,7 +143,7 @@ fn abandoned_parked_publication_keeps_committed_gate_closed() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-topology-armed-drop-retains-owner|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner"]
+#[doc = "pkthere-evidence|flow-topology-armed-drop-retains-owner|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|flow-topology-writer-abandonment-v1|drop"]
 fn armed_writer_drop_is_allocation_free_and_retains_every_bound_arc_owner() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
@@ -243,7 +243,7 @@ fn active_reader_drain_timeout_is_fail_closed() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-reader-unwind-successor-exclusion|FLOW-LANE-ADMISSION-001|production-core|native|net::flow_state::topology::tests::unwinding_reader_retains_its_production_lane_and_excludes_a_successor"]
+#[doc = "pkthere-evidence|flow-reader-unwind-successor-exclusion|FLOW-LANE-ADMISSION-001|production-core|native"]
 fn unwinding_reader_retains_its_production_lane_and_excludes_a_successor() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(DEFAULT_FLOW_READER_LANES));
     let panicking_coordinator = Arc::clone(&coordinator);
@@ -390,7 +390,7 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-writer-fifo-progress|WRITER-PROGRESS-001|production-core|native|net::flow_state::topology::tests::competing_flow_writers_are_served_fifo_without_reader_barging"]
+#[doc = "pkthere-evidence|flow-writer-fifo-progress|WRITER-PROGRESS-001|production-core|native"]
 fn competing_flow_writers_are_served_fifo_without_reader_barging() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(2));
     let reader = coordinator
@@ -457,7 +457,7 @@ fn competing_flow_writers_are_served_fifo_without_reader_barging() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-nonblocking-close-generation-guard|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native|net::flow_state::topology::tests::nonblocking_writer_does_not_advance_snapshot_generation_while_a_reader_is_active"]
+#[doc = "pkthere-evidence|flow-nonblocking-close-generation-guard|FLOW-TOPOLOGY-TYPESTATE-001|production-core|native"]
 fn nonblocking_writer_does_not_advance_snapshot_generation_while_a_reader_is_active() {
     let coordinator = Arc::new(FlowTopologyV1::with_reader_lanes(1));
     let runtime = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);

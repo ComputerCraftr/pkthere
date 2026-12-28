@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
-#[doc = "pkthere-evidence|request-completion-targeted-reply-wake|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::flow_state::icmp_sequence::reply_completion_tests::actual_completion_terminal_wakes_only_the_registered_reply_worker"]
+#[doc = "pkthere-evidence|request-completion-targeted-reply-wake|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
 fn actual_completion_terminal_wakes_only_the_registered_reply_worker() {
     let flow = Arc::new(FlowRuntimeStateV1::new());
     let target = flow

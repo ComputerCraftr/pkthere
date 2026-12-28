@@ -11,7 +11,7 @@ use pkthere_runtime_profile::{
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-slot-ownership|ICMP-REALTIME-SLOT-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_realtime_schedules_preserve_disjoint_owner_authority_at_the_full_per_owner_rate"]
+#[doc = "pkthere-evidence|icmp-realtime-slot-ownership|ICMP-REALTIME-SLOT-001|production-core|loom"]
 fn production_realtime_schedules_preserve_disjoint_owner_authority_at_the_full_per_owner_rate() {
     loom::model(|| {
         let now = Instant::now();
@@ -116,7 +116,7 @@ fn production_realtime_schedules_preserve_disjoint_owner_authority_at_the_full_p
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-missed-slot|ICMP-SLOT-ADMISSION-GUARD-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_realtime_schedule_never_catches_up_a_missed_slot"]
+#[doc = "pkthere-evidence|icmp-realtime-missed-slot|ICMP-SLOT-ADMISSION-GUARD-001|production-core|loom"]
 fn production_realtime_schedule_never_catches_up_a_missed_slot() {
     loom::model(|| {
         thread::Builder::new()
@@ -145,7 +145,7 @@ fn production_realtime_schedule_never_catches_up_a_missed_slot() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-utc-rebase|ICMP-REALTIME-SLOT-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_realtime_schedule_preserves_armed_slot_across_utc_rebase"]
+#[doc = "pkthere-evidence|icmp-realtime-utc-rebase|ICMP-REALTIME-SLOT-001|production-core|loom"]
 fn production_realtime_schedule_preserves_armed_slot_across_utc_rebase() {
     loom::model(|| {
         thread::Builder::new()
@@ -200,7 +200,7 @@ fn production_realtime_schedule_preserves_armed_slot_across_utc_rebase() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-late-non-submission|ICMP-REALTIME-SLOT-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_realtime_schedule_rejects_late_syscall_before_submission"]
+#[doc = "pkthere-evidence|icmp-realtime-late-non-submission|ICMP-REALTIME-SLOT-001|production-core|loom"]
 fn production_realtime_schedule_rejects_late_syscall_before_submission() {
     loom::model(|| {
         thread::Builder::new()
@@ -246,7 +246,7 @@ fn production_realtime_schedule_rejects_late_syscall_before_submission() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-slot-consuming-preparation-failure|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_due_slot_consumes_exact_schedule_on_preparation_failure"]
+#[doc = "pkthere-evidence|icmp-slot-consuming-preparation-failure|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|loom"]
 fn production_due_slot_consumes_exact_schedule_on_preparation_failure() {
     loom::model(|| {
         thread::Builder::new()
@@ -311,7 +311,7 @@ fn production_due_slot_consumes_exact_schedule_on_preparation_failure() {
 
 #[test]
 #[should_panic(expected = "weakened split slot finality retained the exact schedule authority")]
-#[doc = "pkthere-evidence|icmp-slot-consuming-abandonment-weakened|ICMP-SLOT-CONSUMING-TRANSACTION-001|negative-control|loom|net::packet_transaction::pacing::pacing_loom::weakened_caller_split_slot_finality_retains_schedule_authority"]
+#[doc = "pkthere-evidence|icmp-slot-consuming-abandonment-weakened|ICMP-SLOT-CONSUMING-TRANSACTION-001|negative-control|loom"]
 fn weakened_caller_split_slot_finality_retains_schedule_authority() {
     loom::model(|| {
         let returned = thread::Builder::new()
@@ -343,7 +343,7 @@ fn weakened_caller_split_slot_finality_retains_schedule_authority() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-admission-guard|ICMP-SLOT-ADMISSION-GUARD-001|production-core|loom|net::packet_transaction::pacing::pacing_loom::production_realtime_schedule_rejects_packet_stage_that_overlaps_guard"]
+#[doc = "pkthere-evidence|icmp-realtime-admission-guard|ICMP-SLOT-ADMISSION-GUARD-001|production-core|loom"]
 fn production_realtime_schedule_rejects_packet_stage_that_overlaps_guard() {
     loom::model(|| {
         thread::Builder::new()
@@ -390,7 +390,7 @@ fn production_realtime_schedule_rejects_packet_stage_that_overlaps_guard() {
 
 #[test]
 #[should_panic(expected = "weakened slot admission entered packet work inside the guard")]
-#[doc = "pkthere-evidence|icmp-realtime-admission-guard-weakened|ICMP-SLOT-ADMISSION-GUARD-001|negative-control|loom|net::packet_transaction::pacing::pacing_loom::weakened_stage_admission_omits_guard_and_bounded_wcet"]
+#[doc = "pkthere-evidence|icmp-realtime-admission-guard-weakened|ICMP-SLOT-ADMISSION-GUARD-001|negative-control|loom"]
 fn weakened_stage_admission_omits_guard_and_bounded_wcet() {
     loom::model(|| {
         thread::Builder::new()

@@ -3,7 +3,7 @@ use crate::net::packet_transaction::finality::sealed::WorkerPacketRunCausalEvide
 use crate::runtime_support::RuntimeFailure;
 use crate::stats::Stats;
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-before-stats-seal|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::finality::tests::packet_finality_token_consumes_stats_recorder_before_terminal_publication"]
+#[doc = "pkthere-evidence|worker-packet-finality-before-stats-seal|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn packet_finality_token_consumes_stats_recorder_before_terminal_publication() {
     let mut stats = Stats::with_worker_shards(1);
     let recorder = stats.recorder(0);
@@ -26,7 +26,7 @@ fn packet_finality_failure_survives_stats_sealing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::finality::tests::packet_finality_terminal_permit_allocates_nothing"]
+#[doc = "pkthere-evidence|worker-packet-finality-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|packet-finality-terminal-permit-v1"]
 fn packet_finality_terminal_permit_allocates_nothing() {
     let finality = super::begin_worker_packet_finality();
@@ -48,7 +48,7 @@ fn packet_finality_bound_failure_terminal_allocates_nothing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-armed-drop-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::finality::tests::armed_worker_packet_finality_drop_publishes_fixed_evidence_without_allocation"]
+#[doc = "pkthere-evidence|worker-packet-finality-armed-drop-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-finality-workerpacketfinalityowner-drop|drop"]
 fn armed_worker_packet_finality_drop_publishes_fixed_evidence_without_allocation() {
     super::reset_worker_packet_finality_abandonments_v1();

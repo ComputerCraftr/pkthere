@@ -11,7 +11,7 @@ use crate::worker_support::test_support::resolve_reply_payload_for_test;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|payload-copy-critical-retry|PAYLOAD-COPY-001|production-core|native|net::flow_state::tests::rekey_tests::transmit_rekey_retains_triggering_payload_and_rejects_a_second_buffer"]
+#[doc = "pkthere-evidence|payload-copy-critical-retry|PAYLOAD-COPY-001|production-core|native"]
 fn transmit_rekey_retains_triggering_payload_and_rejects_a_second_buffer() {
     let state = FlowRuntimeStateV1::new();
     let old_session = SessionId::new(41).expect("old session");

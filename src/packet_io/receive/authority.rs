@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     #[doc = "pkthere-allocation-supplement|receive-mutation-authority-unwind-retention-v1"]
-    #[doc = "pkthere-evidence|receive-mutation-authority-unwind-retention|LIFECYCLE-API-SURFACE-001|production-core|native|net::packet_transaction::receive::authority::tests::unwinding_receive_mutation_authority_allocates_nothing_and_retains_its_lane"]
+    #[doc = "pkthere-evidence|receive-mutation-authority-unwind-retention|LIFECYCLE-API-SURFACE-001|production-core|native"]
     fn unwinding_receive_mutation_authority_allocates_nothing_and_retains_its_lane() {
         let topology = FlowTopologyV1::with_reader_lanes(1);
         let lane = FlowReaderLane::new(0);
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-mutation-authority-panic-retention|LIFECYCLE-API-SURFACE-001|production-core|native|net::packet_transaction::receive::authority::tests::panic_unwind_retains_receive_mutation_lane"]
+    #[doc = "pkthere-evidence|receive-mutation-authority-panic-retention|LIFECYCLE-API-SURFACE-001|production-core|native"]
     fn panic_unwind_retains_receive_mutation_lane() {
         let topology = FlowTopologyV1::with_reader_lanes(1);
         let lane = FlowReaderLane::new(0);

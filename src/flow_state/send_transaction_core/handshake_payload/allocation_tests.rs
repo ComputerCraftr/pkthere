@@ -175,7 +175,7 @@ fn controlled_rejected_recovery_completion_keeps_retryable_reply_owner() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|reply-payload-bound-terminal|WORKER-PACKET-FINALITY-001|production-core|loom|net::flow_state::send_transaction_core::handshake_payload::allocation_tests::production_reply_payload_completion_consumes_its_bound_task_once"]
+#[doc = "pkthere-evidence|reply-payload-bound-terminal|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_reply_payload_completion_consumes_its_bound_task_once() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -214,7 +214,7 @@ fn production_reply_payload_completion_consumes_its_bound_task_once() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "weakened caller fabricated reply-payload submission")]
-#[doc = "pkthere-evidence|reply-payload-caller-result-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::flow_state::send_transaction_core::handshake_payload::allocation_tests::weakened_caller_provided_reply_result_can_terminalize_without_backend_evidence"]
+#[doc = "pkthere-evidence|reply-payload-caller-result-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_caller_provided_reply_result_can_terminalize_without_backend_evidence() {
     loom::model(|| {
         loom::thread::Builder::new()

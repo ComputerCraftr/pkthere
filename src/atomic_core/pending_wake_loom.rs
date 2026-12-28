@@ -3,7 +3,7 @@ use loom::sync::Arc;
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|control-wake-clear-drain-recheck|WAIT-PROTOCOL-CORE-001|production-core|loom|atomic_core::pending_wake_loom::production_pending_wake_closes_publish_against_clear_and_recheck"]
+#[doc = "pkthere-evidence|control-wake-clear-drain-recheck|WAIT-PROTOCOL-CORE-001|production-core|loom"]
 fn production_pending_wake_closes_publish_against_clear_and_recheck() {
     loom::model(|| {
         let core = Arc::new(PendingWakeCoreV1::new(LoomAtomicBool::new(false)));
@@ -33,7 +33,7 @@ fn production_pending_wake_closes_publish_against_clear_and_recheck() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-wake-idempotent-publication|WAIT-PROTOCOL-CORE-001|production-core|loom|atomic_core::pending_wake_loom::production_pending_wake_publication_is_idempotent_until_consumer_begins_a_new_drain"]
+#[doc = "pkthere-evidence|control-wake-idempotent-publication|WAIT-PROTOCOL-CORE-001|production-core|loom"]
 fn production_pending_wake_publication_is_idempotent_until_consumer_begins_a_new_drain() {
     loom::model(|| {
         let core = PendingWakeCoreV1::new(LoomAtomicBool::new(false));
@@ -49,7 +49,7 @@ fn production_pending_wake_publication_is_idempotent_until_consumer_begins_a_new
 
 #[test]
 #[should_panic(expected = "weakened wake slept with durable work and no token")]
-#[doc = "pkthere-evidence|control-wake-lost-publication-negative|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|atomic_core::pending_wake_loom::weakened_wake_without_persistent_token_loses_publication"]
+#[doc = "pkthere-evidence|control-wake-lost-publication-negative|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_wake_without_persistent_token_loses_publication() {
     loom::model(|| {
         let event = Arc::new(LoomAtomicBool::new(false));
@@ -73,7 +73,7 @@ fn weakened_wake_without_persistent_token_loses_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-spsc-wake-clear-drain-recheck|WAIT-PROTOCOL-CORE-001|production-core|loom|atomic_core::pending_wake_loom::production_spsc_wake_closes_publish_against_clear_and_park"]
+#[doc = "pkthere-evidence|stats-spsc-wake-clear-drain-recheck|WAIT-PROTOCOL-CORE-001|production-core|loom"]
 fn production_spsc_wake_closes_publish_against_clear_and_park() {
     loom::model(|| {
         let core = Arc::new(SpscWakeCoreV1::new(LoomAtomicBool::new(false)));
@@ -101,7 +101,7 @@ fn production_spsc_wake_closes_publish_against_clear_and_park() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-spsc-wake-registration|WAIT-PROTOCOL-CORE-001|production-core|loom|atomic_core::pending_wake_loom::production_spsc_wake_registration_observes_early_publication"]
+#[doc = "pkthere-evidence|stats-spsc-wake-registration|WAIT-PROTOCOL-CORE-001|production-core|loom"]
 fn production_spsc_wake_registration_observes_early_publication() {
     loom::model(|| {
         let core = Arc::new(SpscWakeCoreV1::new(LoomAtomicBool::new(false)));

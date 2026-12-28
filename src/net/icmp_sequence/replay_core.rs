@@ -539,7 +539,7 @@ mod replay_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened duplicable replay permit retired rebound storage")]
-    #[doc = "pkthere-evidence|receive-replay-permit-duplicate-weakened|ICMP-REPLAY-PERMIT-UNIQUENESS-001|negative-control|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::weakened_duplicable_replay_permit_retires_numerically_reused_storage"]
+    #[doc = "pkthere-evidence|receive-replay-permit-duplicate-weakened|ICMP-REPLAY-PERMIT-UNIQUENESS-001|negative-control|loom"]
     fn weakened_duplicable_replay_permit_retires_numerically_reused_storage() {
         loom::model(|| {
             let session = SessionId::new(31).expect("weakened reused session");
@@ -567,7 +567,7 @@ mod replay_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened detached replay permit retired a foreign core")]
-    #[doc = "pkthere-evidence|receive-replay-external-core-weakened|ICMP-REPLAY-WINDOW-001|negative-control|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::weakened_detached_replay_permit_can_terminalize_a_foreign_core"]
+    #[doc = "pkthere-evidence|receive-replay-external-core-weakened|ICMP-REPLAY-WINDOW-001|negative-control|loom"]
     fn weakened_detached_replay_permit_can_terminalize_a_foreign_core() {
         loom::model(|| {
             let session = SessionId::new(37).expect("weakened foreign-core session");
@@ -600,7 +600,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-candidate-registration-consuming-terminal|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_receive_candidate_registration_rolls_back_then_rebinds_the_exact_slot"]
+    #[doc = "pkthere-evidence|receive-candidate-registration-consuming-terminal|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_receive_candidate_registration_rolls_back_then_rebinds_the_exact_slot() {
         loom::model(|| {
             thread::Builder::new()
@@ -640,7 +640,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-candidate-duplicate-registration-owner|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_duplicate_registration_never_releases_the_first_exact_candidate"]
+    #[doc = "pkthere-evidence|receive-candidate-duplicate-registration-owner|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_duplicate_registration_never_releases_the_first_exact_candidate() {
         loom::model(|| {
             thread::Builder::new()
@@ -677,7 +677,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-exact-flow-owner|LIFECYCLE-RESOURCE-OWNERSHIP-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_rejects_foreign_flow_drain_ownership"]
+    #[doc = "pkthere-evidence|receive-replay-exact-flow-owner|LIFECYCLE-RESOURCE-OWNERSHIP-001|production-core|loom"]
     fn production_replay_rejects_foreign_flow_drain_ownership() {
         loom::model(|| {
             let session = SessionId::new(9).expect("session");
@@ -744,7 +744,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-duplicate|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_same_session_duplicate_has_one_admission_owner"]
+    #[doc = "pkthere-evidence|receive-replay-duplicate|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_replay_same_session_duplicate_has_one_admission_owner() {
         loom::model(|| {
             let session = SessionId::new(11).expect("session");
@@ -777,7 +777,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-tagged-ring-reuse|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_tagged_slot_never_reverts_to_an_older_logical_block"]
+    #[doc = "pkthere-evidence|receive-replay-tagged-ring-reuse|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_replay_tagged_slot_never_reverts_to_an_older_logical_block() {
         loom::model(|| {
             let session = SessionId::new(12).expect("session");
@@ -806,7 +806,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-bounded-reordering|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_accepts_distinct_reordered_sequences_inside_the_physical_window"]
+    #[doc = "pkthere-evidence|receive-replay-bounded-reordering|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_replay_accepts_distinct_reordered_sequences_inside_the_physical_window() {
         loom::model(|| {
             let session = SessionId::new(14).expect("session");
@@ -831,7 +831,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-independent|HOTPATH-DIRECTION-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_independent_sessions_never_share_bitmap_ownership"]
+    #[doc = "pkthere-evidence|receive-replay-independent|HOTPATH-DIRECTION-001|production-core|loom"]
     fn production_replay_independent_sessions_never_share_bitmap_ownership() {
         loom::model(|| {
             let first_session = SessionId::new(13).expect("first session");
@@ -858,7 +858,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-aba|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_delayed_old_session_cannot_alias_rebound_sequence"]
+    #[doc = "pkthere-evidence|receive-replay-aba|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_replay_delayed_old_session_cannot_alias_rebound_sequence() {
         loom::model(|| {
             let old_session = SessionId::new(17).expect("old session");
@@ -895,7 +895,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-consuming-drain-permit|ICMP-REPLAY-PERMIT-UNIQUENESS-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_rebind_waits_for_the_exact_admitted_reader_generation"]
+    #[doc = "pkthere-evidence|receive-replay-consuming-drain-permit|ICMP-REPLAY-PERMIT-UNIQUENESS-001|production-core|loom"]
     fn production_replay_rebind_waits_for_the_exact_admitted_reader_generation() {
         loom::model(|| {
             let old_session = SessionId::new(23).expect("old session");
@@ -978,7 +978,7 @@ mod replay_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-replay-concurrent-aba-drain|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_core::replay_core_loom::production_replay_concurrent_retirement_cannot_alias_the_successor_session"]
+    #[doc = "pkthere-evidence|receive-replay-concurrent-aba-drain|ICMP-REPLAY-WINDOW-001|production-core|loom"]
     fn production_replay_concurrent_retirement_cannot_alias_the_successor_session() {
         // The same actual-core schedule independently certifies the replay finding:
         // the retiring writer cannot reuse the physical ring until the exact old

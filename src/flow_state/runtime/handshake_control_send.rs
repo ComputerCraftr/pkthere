@@ -805,7 +805,7 @@ mod completion_authority_loom {
     use std::ptr::NonNull;
 
     #[test]
-    #[doc = "pkthere-evidence|handshake-control-completion-exact-flow-authority|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::runtime::handshake_control_send::completion_authority_loom::production_completion_authority_moves_with_the_exact_flow_transaction"]
+    #[doc = "pkthere-evidence|handshake-control-completion-exact-flow-authority|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
     fn production_completion_authority_moves_with_the_exact_flow_transaction() {
         loom::model(|| {
             thread::Builder::new()
@@ -832,7 +832,7 @@ mod completion_authority_loom {
 
     #[test]
     #[should_panic(expected = "weakened caller rebound completion authority to a foreign flow")]
-    #[doc = "pkthere-evidence|handshake-control-completion-foreign-flow-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom|net::flow_state::runtime::handshake_control_send::completion_authority_loom::weakened_caller_rebound_completion_authority_can_terminalize_a_foreign_flow"]
+    #[doc = "pkthere-evidence|handshake-control-completion-foreign-flow-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom"]
     fn weakened_caller_rebound_completion_authority_can_terminalize_a_foreign_flow() {
         loom::model(|| {
             thread::Builder::new()

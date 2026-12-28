@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|timing-lane-bounded-publication|ICMP-TIMING-CERTIFICATION-001|production-core|native|deferred_observability::timing_lane::tests::timing_records_are_atomic_bounded_and_never_allocate_when_full"]
+    #[doc = "pkthere-evidence|timing-lane-bounded-publication|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|timing-lane-no-growth-v1"]
     fn timing_records_are_atomic_bounded_and_never_allocate_when_full() {
         assert_eq!(
@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|timing-wake-authority-free-boundary|ICMP-TIMING-CERTIFICATION-001|production-core|native|deferred_observability::timing_lane::tests::timing_wake_waits_for_authority_free_boundary_even_when_lane_overflows"]
+    #[doc = "pkthere-evidence|timing-wake-authority-free-boundary|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|timing-evidence-lane-overflow-no-growth-v1"]
     fn timing_wake_waits_for_authority_free_boundary_even_when_lane_overflows() {
         std::thread::spawn(|| {
@@ -333,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|timing-only-terminal-wake|DIAGNOSTIC-WAKE-CORE-001|production-core|native|deferred_observability::timing_lane::tests::timing_only_terminal_flush_wakes_without_another_worker_iteration"]
+    #[doc = "pkthere-evidence|timing-only-terminal-wake|DIAGNOSTIC-WAKE-CORE-001|production-core|native"]
     fn timing_only_terminal_flush_wakes_without_another_worker_iteration() {
         std::thread::spawn(|| {
             let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("planned runtime");

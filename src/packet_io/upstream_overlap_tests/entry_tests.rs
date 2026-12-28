@@ -17,7 +17,7 @@ fn udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities()
 }
 
 #[test]
-#[doc = "pkthere-evidence|udp-complete-pipeline-overlap|BARRIER-UDP-001|production-core|native|net::packet_transaction::upstream_overlap_tests::entry_tests::udp_directions_overlap_through_complete_production_receive_to_send_pipeline"]
+#[doc = "pkthere-evidence|udp-complete-pipeline-overlap|BARRIER-UDP-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-client-free-run-client-to-upstream-thread|invoke"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-client-loop-free-run|invoke"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-upstream-free-run-upstream-to-client-thread|invoke"]
@@ -92,7 +92,7 @@ fn prove_udp_thread_roots(direction: bool, stage: PipelineStage) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-complete-pipeline-overlap|BARRIER-ICMP-001|production-core|native|net::packet_transaction::upstream_overlap_tests::entry_tests::icmp_directions_overlap_through_complete_production_receive_to_send_pipeline"]
+#[doc = "pkthere-evidence|icmp-complete-pipeline-overlap|BARRIER-ICMP-001|production-core|native"]
 fn icmp_directions_overlap_through_complete_production_receive_to_send_pipeline() {
     let _suite = TestPipelineSuiteGuard::acquire().expect("serialize singleton pipeline hook");
     for direction in [true, false] {

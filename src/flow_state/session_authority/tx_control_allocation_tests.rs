@@ -37,7 +37,7 @@ fn stage_ready(state: &FlowRuntimeStateV1, ordinal: u32) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-control-hot-failure-static|PUBLICATION-NO-ALLOC-001|production-core|native|net::flow_state::session_authority::tx_control_allocation_tests::rollover_hot_failure_construction_and_drop_are_allocation_free"]
+#[doc = "pkthere-evidence|tx-control-hot-failure-static|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|tx-rollover-hot-failure-v1"]
 fn rollover_hot_failure_construction_and_drop_are_allocation_free() {
     let ((), allocations) = count_allocations(|| {
@@ -52,7 +52,7 @@ fn rollover_hot_failure_construction_and_drop_are_allocation_free() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|ready-reserve-publication-preallocated|PUBLICATION-NO-ALLOC-001|production-core|native|net::flow_state::session_authority::tx_control_allocation_tests::ready_publication_near_full_is_allocation_free_and_full_target_fails_closed"]
+#[doc = "pkthere-evidence|ready-reserve-publication-preallocated|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-flow-state-session-authority-boundreadysessioninsertion-execute|invoke"]
 fn ready_publication_near_full_is_allocation_free_and_full_target_fails_closed() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);

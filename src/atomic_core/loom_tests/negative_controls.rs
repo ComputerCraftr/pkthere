@@ -9,7 +9,7 @@ use loom::thread;
 
 #[test]
 #[should_panic(expected = "weakened cross-atomic admission hid a reader after gate closure")]
-#[doc = "pkthere-evidence|epoch-lane-reader-writer-race-weakened|SEQCST-DEPENDENCY-001|negative-control|loom|atomic_core::loom_tests::negative_controls::weakened_epoch_lane_admission_omits_post_claim_gate_revalidation"]
+#[doc = "pkthere-evidence|epoch-lane-reader-writer-race-weakened|SEQCST-DEPENDENCY-001|negative-control|loom"]
 fn weakened_epoch_lane_admission_omits_post_claim_gate_revalidation() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -56,7 +56,7 @@ fn weakened_epoch_lane_admission_omits_post_claim_gate_revalidation() {
 #[should_panic(
     expected = "weakened idle transition paired current authority with a retired generation"
 )]
-#[doc = "pkthere-evidence|idle-transition-retired-generation-weakened|IDLE-TRANSITION-CORE-001|negative-control|loom|atomic_core::loom_tests::negative_controls::weakened_idle_transition_uses_retired_generation_as_current_authority"]
+#[doc = "pkthere-evidence|idle-transition-retired-generation-weakened|IDLE-TRANSITION-CORE-001|negative-control|loom"]
 fn weakened_idle_transition_uses_retired_generation_as_current_authority() {
     const CURRENT: u64 = 2;
     const RETIRED: u64 = 1;

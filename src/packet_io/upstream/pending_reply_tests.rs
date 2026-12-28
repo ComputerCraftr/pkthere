@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 #[doc = "pkthere-allocation-supplement|early-reply-owner-retention-v1"]
-#[doc = "pkthere-evidence|early-reply-whole-owner-retention|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::upstream::pending_reply_tests::early_reply_retains_original_packet_storage_freshness_and_stats_without_allocation"]
+#[doc = "pkthere-evidence|early-reply-whole-owner-retention|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn early_reply_retains_original_packet_storage_freshness_and_stats_without_allocation() {
     let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("client sink");
     let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("upstream transport");

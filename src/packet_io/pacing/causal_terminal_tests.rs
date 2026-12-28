@@ -8,7 +8,7 @@ use pkthere_runtime_profile::{
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|unserviced-guard-causal-feedback|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::causal_terminal_tests::unserviced_guard_misses_preserve_deadlines_without_tuning_preparation"]
+#[doc = "pkthere-evidence|unserviced-guard-causal-feedback|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 fn unserviced_guard_misses_preserve_deadlines_without_tuning_preparation() {
     // Exercise the direct guard terminal, attempted-preparation protection,
     // and the independent real preparation-authorization rejection core.
@@ -104,7 +104,7 @@ fn retained_preparation_cannot_be_reclassified_as_unserviced_guard() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|missed-preparation-before-later-stages|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::causal_terminal_tests::missed_preparation_completion_precedes_later_stages_and_tunes_only_actual_attempts"]
+#[doc = "pkthere-evidence|missed-preparation-before-later-stages|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 fn missed_preparation_completion_precedes_later_stages_and_tunes_only_actual_attempts() {
     for attempted in [false, true] {
         let now = Instant::now();

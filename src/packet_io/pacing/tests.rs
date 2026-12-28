@@ -258,7 +258,7 @@ fn packet_stage_is_rejected_before_its_bound_can_overlap_the_guard() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-stage-by-stage-admission|ICMP-SLOT-ADMISSION-GUARD-001|production-core|native|net::packet_transaction::pacing::tests::each_bounded_stage_requires_a_fresh_clock_admission"]
+#[doc = "pkthere-evidence|icmp-stage-by-stage-admission|ICMP-SLOT-ADMISSION-GUARD-001|production-core|native"]
 fn each_bounded_stage_requires_a_fresh_clock_admission() {
     let (now, mut schedule) = schedule(10, 0, 1, 0);
     let deadline = now + Duration::from_millis(100);
@@ -373,7 +373,7 @@ fn backend_entry_revalidation_closes_the_slot_without_a_submit_permit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-preparation-before-guard|ICMP-REALTIME-SLOT-001|production-core|native|net::packet_transaction::pacing::tests::preparation_finishing_at_the_guard_cannot_mint_backend_authority"]
+#[doc = "pkthere-evidence|icmp-realtime-preparation-before-guard|ICMP-REALTIME-SLOT-001|production-core|native"]
 fn preparation_finishing_at_the_guard_cannot_mint_backend_authority() {
     let pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     let (now, schedule) = schedule(pps, 0, 1, 0);
@@ -423,7 +423,7 @@ fn claimed_slot_abandonment_does_not_run_normal_schedule_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-slot-abandonment-fixed-evidence|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|native|net::packet_transaction::pacing::tests::slot_typestate_abandonment_retains_authority_without_allocating"]
+#[doc = "pkthere-evidence|icmp-slot-abandonment-fixed-evidence|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-due-icmp-slot|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-pacing-slot-authorization-enteredicmpslot-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-pacing-slot-authorization-authorizedicmpslot-drop|drop"]
@@ -860,7 +860,7 @@ fn execution_identity_binds_the_derived_prestage_and_spin_widths() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-adaptive-preparation-bounds|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::tests::terminal_feedback_advances_preparation_without_changing_the_contract_or_erasing_misses"]
+#[doc = "pkthere-evidence|icmp-adaptive-preparation-bounds|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 fn terminal_feedback_advances_preparation_without_changing_the_contract_or_erasing_misses() {
     let pps = pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     let (_, mut owner) = schedule(pps, 0, 1, 0);
@@ -943,7 +943,7 @@ fn backend_lateness_and_expired_preparation_history_do_not_tune_preparation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|execution-domain-capture-no-allocation|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::tests::execution_domain_capture_uses_only_bounded_stack_storage"]
+#[doc = "pkthere-evidence|execution-domain-capture-no-allocation|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|execution-domain-capture-v1"]
 fn execution_domain_capture_uses_only_bounded_stack_storage() {
     let (_, allocations) = count_allocations(|| IcmpExecutionIdentityV1::capture(8));
@@ -954,7 +954,7 @@ fn execution_domain_capture_uses_only_bounded_stack_storage() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|realtime-assigned-slot-overflow-owner-return|ICMP-REALTIME-SLOT-001|production-core|native|net::packet_transaction::pacing::tests::assigned_slot_evidence_overflow_returns_the_exact_unclaimed_schedule"]
+#[doc = "pkthere-evidence|realtime-assigned-slot-overflow-owner-return|ICMP-REALTIME-SLOT-001|production-core|native"]
 fn assigned_slot_evidence_overflow_returns_the_exact_unclaimed_schedule() {
     let origin = Instant::now();
     let anchor = UtcPhaseAnchorV1::modeled(0, origin);
@@ -979,7 +979,7 @@ fn assigned_slot_evidence_overflow_returns_the_exact_unclaimed_schedule() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|realtime-terminal-error-owner-restore|ICMP-REALTIME-SLOT-001|production-core|native|net::packet_transaction::pacing::tests::terminal_evidence_overflow_restores_the_exact_schedule_as_fatal_and_excludes_successor"]
+#[doc = "pkthere-evidence|realtime-terminal-error-owner-restore|ICMP-REALTIME-SLOT-001|production-core|native"]
 fn terminal_evidence_overflow_restores_the_exact_schedule_as_fatal_and_excludes_successor() {
     let origin = Instant::now();
     let anchor = UtcPhaseAnchorV1::modeled(0, origin);

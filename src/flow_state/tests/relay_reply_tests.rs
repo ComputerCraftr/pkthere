@@ -92,7 +92,7 @@ fn keyed_reply_returns_exact_origin_once_and_rejects_wrong_identity() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|relay-keyed-reserve-publication-native|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::flow_state::tests::relay_reply_tests::keyed_reply_survives_reserve_only_publication_without_permit_overwrite"]
+#[doc = "pkthere-evidence|relay-keyed-reserve-publication-native|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
 fn keyed_reply_survives_reserve_only_publication_without_permit_overwrite() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
     activate_upstream_session(&state, 17);

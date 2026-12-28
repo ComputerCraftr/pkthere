@@ -206,7 +206,7 @@ mod receive_unit_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-full-capture-capacity|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native|net::managed_socket::receive::receive_unit_tests::receive_rejects_storage_smaller_than_the_resolved_oversize_contract_before_io"]
+    #[doc = "pkthere-evidence|receive-full-capture-capacity|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native"]
     fn receive_rejects_storage_smaller_than_the_resolved_oversize_contract_before_io() {
         let socket = Socket::from(
             UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind receive policy probe"),
@@ -232,7 +232,7 @@ mod receive_unit_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receive-oversize-mechanism-fail-closed|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native|net::managed_socket::receive::receive_unit_tests::receive_fails_closed_for_unimplemented_oversize_evidence_mechanisms"]
+    #[doc = "pkthere-evidence|receive-oversize-mechanism-fail-closed|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native"]
     fn receive_fails_closed_for_unimplemented_oversize_evidence_mechanisms() {
         let socket = Socket::from(
             UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind oversize mechanism probe"),
@@ -513,7 +513,7 @@ mod receive_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|managed-receive-consuming-core-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::managed_socket::receive::receive_tests::managed_receive_consuming_core_allocates_nothing_after_syscall"]
+    #[doc = "pkthere-evidence|managed-receive-consuming-core-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|managed-receive-consuming-terminal-v1"]
     fn managed_receive_consuming_core_allocates_nothing_after_syscall() {
         let (receiver, receiver_address) = receiver();
@@ -558,7 +558,7 @@ mod receive_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|managed-receive-abandonment-fixed-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::managed_socket::receive::receive_tests::managed_receive_abandonment_has_no_allocating_or_rich_cleanup"]
+    #[doc = "pkthere-evidence|managed-receive-abandonment-fixed-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
     #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-managedboundreceiveobservation-drop|drop"]
     fn managed_receive_abandonment_has_no_allocating_or_rich_cleanup() {
         let (receiver, receiver_address) = receiver();
@@ -664,7 +664,7 @@ mod receive_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-realtime-submillisecond-readiness-probe|ICMP-SLOT-ADMISSION-GUARD-001|production-core|native|net::managed_socket::receive::receive_tests::sub_millisecond_realtime_wait_observes_already_ready_input"]
+    #[doc = "pkthere-evidence|icmp-realtime-submillisecond-readiness-probe|ICMP-SLOT-ADMISSION-GUARD-001|production-core|native"]
     fn sub_millisecond_realtime_wait_observes_already_ready_input() {
         let (receiver, receiver_address) = receiver();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind sender");

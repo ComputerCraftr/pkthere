@@ -4,7 +4,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-#[doc = "pkthere-evidence|bound-recovery-completion-publication|WORKER-RESOURCE-RETURN-001|production-core|loom|control_plane::recovery_payload::loom_tests::production_bound_recovery_completion_publishes_exactly_once"]
+#[doc = "pkthere-evidence|bound-recovery-completion-publication|WORKER-RESOURCE-RETURN-001|production-core|loom"]
 fn production_bound_recovery_completion_publishes_exactly_once() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
@@ -77,7 +77,7 @@ fn check_bound_recovery_completion_publication() {
 
 #[test]
 #[should_panic(expected = "cloneable weakened recovery permit published twice")]
-#[doc = "pkthere-evidence|bound-recovery-completion-duplicate-negative|WORKER-RESOURCE-RETURN-001|negative-control|loom|control_plane::recovery_payload::loom_tests::weakened_cloneable_recovery_permit_publishes_twice"]
+#[doc = "pkthere-evidence|bound-recovery-completion-duplicate-negative|WORKER-RESOURCE-RETURN-001|negative-control|loom"]
 fn weakened_cloneable_recovery_permit_publishes_twice() {
     loom::model(|| {
         let publications = Arc::new(AtomicUsize::new(0));

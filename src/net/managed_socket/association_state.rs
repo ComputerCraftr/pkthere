@@ -343,7 +343,7 @@ mod association_state_loom {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
-    #[doc = "pkthere-evidence|association-coherent-publication|ASSOCIATION-STATE-COHESION-001|production-core|loom|net::managed_socket::association_state::association_state_loom::association_authority_publishes_state_and_required_bind_coherently"]
+    #[doc = "pkthere-evidence|association-coherent-publication|ASSOCIATION-STATE-COHESION-001|production-core|loom"]
     fn association_authority_publishes_state_and_required_bind_coherently() {
         loom::model(|| {
             let old_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7);
@@ -376,7 +376,7 @@ mod association_state_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|association-claim-unwind|ASSOCIATION-STATE-COHESION-001|production-core|loom|net::managed_socket::association_state::association_state_loom::association_claim_unwind_poison_excludes_successors"]
+    #[doc = "pkthere-evidence|association-claim-unwind|ASSOCIATION-STATE-COHESION-001|production-core|loom"]
     fn association_claim_unwind_poison_excludes_successors() {
         loom::model(|| {
             let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7);
@@ -401,7 +401,7 @@ mod association_state_loom {
 
     #[test]
     #[should_panic(expected = "weakened association abandonment admitted a successor")]
-    #[doc = "pkthere-evidence|association-claim-unwind-weakened-control|ASSOCIATION-STATE-COHESION-001|negative-control|loom|net::managed_socket::association_state::association_state_loom::weakened_association_abandonment_release_admits_successor"]
+    #[doc = "pkthere-evidence|association-claim-unwind-weakened-control|ASSOCIATION-STATE-COHESION-001|negative-control|loom"]
     fn weakened_association_abandonment_release_admits_successor() {
         loom::model(|| {
             let owner = Arc::new(AtomicU8::new(0));

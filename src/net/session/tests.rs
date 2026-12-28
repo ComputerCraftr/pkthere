@@ -149,7 +149,7 @@ fn successful_buffered_send_is_not_accounted_before_session_commit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-send-accounting-terminal-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::session::tests::backend_bound_packet_accounting_and_finality_allocate_nothing"]
+#[doc = "pkthere-evidence|packet-send-accounting-terminal-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|backend-bound-packet-finality-v1"]
 fn backend_bound_packet_accounting_and_finality_allocate_nothing() {
     let cfg = test_config(Default);
@@ -203,7 +203,7 @@ fn backend_bound_packet_accounting_and_finality_allocate_nothing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-send-accounting-permit-drop-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::session::tests::abandoned_packet_accounting_permit_has_no_rich_drop_cleanup"]
+#[doc = "pkthere-evidence|packet-send-accounting-permit-drop-no-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|packet-send-accounting-permit-abandonment-v1"]
 fn abandoned_packet_accounting_permit_has_no_rich_drop_cleanup() {
     let event = PayloadEvent::user_payload_plain(SupportedProtocol::UDP, b"abandon");
@@ -216,7 +216,7 @@ fn abandoned_packet_accounting_permit_has_no_rich_drop_cleanup() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|weakened-unbound-packet-backend-swap|WORKER-PACKET-FINALITY-001|negative-control|native|net::session::tests::weakened_unbound_backend_result_can_be_applied_to_another_packet"]
+#[doc = "pkthere-evidence|weakened-unbound-packet-backend-swap|WORKER-PACKET-FINALITY-001|negative-control|native"]
 #[doc = "pkthere-allocation-supplement|weakened-unbound-backend-swap-v1"]
 fn weakened_unbound_backend_result_can_be_applied_to_another_packet() {
     let now = std::time::Instant::now();

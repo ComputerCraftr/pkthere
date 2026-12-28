@@ -33,7 +33,7 @@ fn normal_synchronization_terminals_release_exact_owners_without_allocation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-unwind-poison|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|native|authority::synchronization::poison_tests::unwinding_mutation_permanently_excludes_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-unwind-poison|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|native"]
 fn unwinding_mutation_permanently_excludes_successor() {
     let cell = Arc::new(ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(
         7,
@@ -62,7 +62,7 @@ fn unwinding_mutation_permanently_excludes_successor() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-armed-drop-poison|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|native|authority::synchronization::poison_tests::armed_nonterminal_drop_permanently_excludes_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-armed-drop-poison|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-authority-synchronization-controlplanecellguard-drop|drop"]
 fn armed_nonterminal_drop_permanently_excludes_successor() {
     let cell = ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(

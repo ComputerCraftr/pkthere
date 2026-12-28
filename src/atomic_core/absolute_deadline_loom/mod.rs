@@ -1,7 +1,7 @@
 use super::AbsoluteDeadlineCoreV1;
 
 #[test]
-#[doc = "pkthere-evidence|absolute-deadline-no-drift|ABSOLUTE-DEADLINE-CORE-001|production-core|loom|atomic_core::absolute_deadline_loom::production_absolute_deadline_skips_without_rescheduling_from_observation"]
+#[doc = "pkthere-evidence|absolute-deadline-no-drift|ABSOLUTE-DEADLINE-CORE-001|production-core|loom"]
 fn production_absolute_deadline_skips_without_rescheduling_from_observation() {
     loom::model(|| {
         loom::thread::spawn(|| {
@@ -19,7 +19,7 @@ fn production_absolute_deadline_skips_without_rescheduling_from_observation() {
 
 #[test]
 #[should_panic(expected = "observation-relative deadline drifted from the absolute cadence")]
-#[doc = "pkthere-evidence|absolute-deadline-observation-relative-weakened|ABSOLUTE-DEADLINE-CORE-001|negative-control|loom|atomic_core::absolute_deadline_loom::weakened_absolute_deadline_reschedules_from_observation"]
+#[doc = "pkthere-evidence|absolute-deadline-observation-relative-weakened|ABSOLUTE-DEADLINE-CORE-001|negative-control|loom"]
 fn weakened_absolute_deadline_reschedules_from_observation() {
     loom::model(|| {
         loom::thread::spawn(|| {
@@ -38,7 +38,7 @@ fn weakened_absolute_deadline_reschedules_from_observation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|absolute-deadline-domain-independence|TIMING-DOMAIN-SEPARATION-001|production-core|loom|atomic_core::absolute_deadline_loom::production_absolute_deadline_owners_advance_independently"]
+#[doc = "pkthere-evidence|absolute-deadline-domain-independence|TIMING-DOMAIN-SEPARATION-001|production-core|loom"]
 fn production_absolute_deadline_owners_advance_independently() {
     loom::model(|| {
         let first = loom::thread::spawn(|| {
@@ -58,7 +58,7 @@ fn production_absolute_deadline_owners_advance_independently() {
 
 #[test]
 #[should_panic(expected = "shared deadline core coupled independent timing domains")]
-#[doc = "pkthere-evidence|absolute-deadline-domain-sharing-weakened|TIMING-DOMAIN-SEPARATION-001|negative-control|loom|atomic_core::absolute_deadline_loom::weakened_absolute_deadline_owners_share_one_cadence_core"]
+#[doc = "pkthere-evidence|absolute-deadline-domain-sharing-weakened|TIMING-DOMAIN-SEPARATION-001|negative-control|loom"]
 fn weakened_absolute_deadline_owners_share_one_cadence_core() {
     loom::model(|| {
         let shared = loom::sync::Arc::new(loom::sync::Mutex::new(

@@ -60,7 +60,7 @@ fn install_staged_reserve_window_for_test(
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-expiry-physical-window-finality|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::session_authority::tx_maintenance_tests::expired_send_poll_preserves_candidate_until_bound_arena_retirement"]
+#[doc = "pkthere-evidence|reserve-expiry-physical-window-finality|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn expired_send_poll_preserves_candidate_until_bound_arena_retirement() {
     let state = FlowRuntimeStateV1::with_ready_session_target(2);
     activate_upstream_session(&state, 17);
@@ -127,7 +127,7 @@ fn expired_send_poll_preserves_candidate_until_bound_arena_retirement() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-maintenance-prebound-sequence-owner-native|LIFECYCLE-API-SURFACE-001|production-core|native|net::flow_state::session_authority::tx_maintenance_tests::tx_maintenance_retains_due_work_during_real_owner_contention"]
+#[doc = "pkthere-evidence|tx-maintenance-prebound-sequence-owner-native|LIFECYCLE-API-SURFACE-001|production-core|native"]
 fn tx_maintenance_retains_due_work_during_real_owner_contention() {
     let state = std::sync::Arc::new(FlowRuntimeStateV1::with_ready_session_target(2));
     activate_upstream_session(&state, 17);
@@ -212,7 +212,7 @@ fn tx_maintenance_defers_when_control_send_storage_is_temporarily_owned() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-sequence-window-gate-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::session_authority::tx_maintenance_tests::reserve_candidate_cannot_lease_before_exact_sequence_window_installation"]
+#[doc = "pkthere-evidence|reserve-sequence-window-gate-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn reserve_candidate_cannot_lease_before_exact_sequence_window_installation() {
     let state = FlowRuntimeStateV1::with_ready_session_target(2);
     activate_upstream_session(&state, 17);
@@ -254,7 +254,7 @@ fn reserve_candidate_cannot_lease_before_exact_sequence_window_installation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-unique-reserve-candidate-native|SESSION-POOL-TX-LIFECYCLE-001|production-core|native|net::flow_state::session_authority::tx_maintenance_tests::reserve_candidate_permit_excludes_a_second_live_candidate_until_terminal_return"]
+#[doc = "pkthere-evidence|session-pool-unique-reserve-candidate-native|SESSION-POOL-TX-LIFECYCLE-001|production-core|native"]
 fn reserve_candidate_permit_excludes_a_second_live_candidate_until_terminal_return() {
     let mut owner = SessionPoolTxLifecycleV1::new(2);
     let now = Instant::now();

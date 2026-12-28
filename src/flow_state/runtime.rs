@@ -105,7 +105,7 @@ mod handshake_identity_permit_allocation_tests {
     use crate::net::framing_shim::{SessionId, SessionKey};
 
     #[test]
-    #[doc = "pkthere-evidence|tx-identity-permit-hot-consumption|ATOMIC-RMW-HOTPATH-001|production-core|native|net::flow_state::runtime::handshake_identity_permit_allocation_tests::prepared_tx_identity_consumption_allocates_and_performs_no_administrative_rmw"]
+    #[doc = "pkthere-evidence|tx-identity-permit-hot-consumption|ATOMIC-RMW-HOTPATH-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|prepared-tx-identity-consumption-v1"]
     fn prepared_tx_identity_consumption_allocates_and_performs_no_administrative_rmw() {
         let replaced = SessionId::new(31).expect("replaced session");

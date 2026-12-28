@@ -56,7 +56,7 @@ fn control_plane_instance() -> AuthorityInstance {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-contention|CONTROL-PLANE-OWNER-001|production-core|loom|authority::mutex_loom::production_control_plane_cell_owner_excludes_real_contender"]
+#[doc = "pkthere-evidence|control-plane-cell-contention|CONTROL-PLANE-OWNER-001|production-core|loom"]
 fn production_control_plane_cell_owner_excludes_real_contender() {
     loom::model(|| {
         let cell = Arc::new(ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(
@@ -93,7 +93,7 @@ fn production_control_plane_cell_owner_excludes_real_contender() {
 
 #[test]
 #[should_panic(expected = "weakened owner release exposed its partial mutation to a contender")]
-#[doc = "pkthere-evidence|control-plane-cell-owner-release-weakened|CONTROL-PLANE-OWNER-001|negative-control|loom|authority::mutex_loom::weakened_control_plane_cell_owner_releases_before_terminalization"]
+#[doc = "pkthere-evidence|control-plane-cell-owner-release-weakened|CONTROL-PLANE-OWNER-001|negative-control|loom"]
 fn weakened_control_plane_cell_owner_releases_before_terminalization() {
     loom::model(|| {
         let cell = Arc::new(ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(
@@ -127,7 +127,7 @@ fn weakened_control_plane_cell_owner_releases_before_terminalization() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-publication|CONTROL-PLANE-OWNER-001|production-core|loom|authority::mutex_loom::production_control_plane_cell_release_publishes_mutation_to_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-publication|CONTROL-PLANE-OWNER-001|production-core|loom"]
 fn production_control_plane_cell_release_publishes_mutation_to_successor() {
     loom::model(|| {
         let cell = Arc::new(ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(
@@ -154,7 +154,7 @@ fn production_control_plane_cell_release_publishes_mutation_to_successor() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-unwind-poison-loom|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|loom|authority::mutex_loom::production_control_plane_cell_unwind_poison_excludes_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-unwind-poison-loom|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|loom"]
 fn production_control_plane_cell_unwind_poison_excludes_successor() {
     loom::model(|| {
         let cell = Arc::new(ControlPlaneCellV1::<tags::SessionPoolTxV1, u64>::new(
@@ -182,7 +182,7 @@ fn production_control_plane_cell_unwind_poison_excludes_successor() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-armed-drop-loom|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|loom|authority::mutex_loom::production_control_plane_cell_armed_drop_excludes_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-armed-drop-loom|CONTROL-PLANE-CELL-UNWIND-POISON-001|production-core|loom"]
 fn production_control_plane_cell_armed_drop_excludes_successor() {
     loom::model(|| {
         let cell =
@@ -205,7 +205,7 @@ fn production_control_plane_cell_armed_drop_excludes_successor() {
 
 #[test]
 #[should_panic(expected = "weakened Free transition exposed partially mutated cell")]
-#[doc = "pkthere-evidence|control-plane-cell-abandonment-free-weakened|CONTROL-PLANE-CELL-UNWIND-POISON-001|negative-control|loom|authority::mutex_loom::weakened_control_plane_cell_abandonment_returns_partial_value_to_successor"]
+#[doc = "pkthere-evidence|control-plane-cell-abandonment-free-weakened|CONTROL-PLANE-CELL-UNWIND-POISON-001|negative-control|loom"]
 fn weakened_control_plane_cell_abandonment_returns_partial_value_to_successor() {
     loom::model(|| {
         let cell =
@@ -230,7 +230,7 @@ fn weakened_control_plane_cell_abandonment_returns_partial_value_to_successor() 
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-cell-reentrancy|CONTROL-PLANE-OWNER-001|production-core|loom|authority::mutex_loom::production_control_plane_cell_reentrancy_is_an_authority_violation"]
+#[doc = "pkthere-evidence|control-plane-cell-reentrancy|CONTROL-PLANE-OWNER-001|production-core|loom"]
 fn production_control_plane_cell_reentrancy_is_an_authority_violation() {
     loom::model(|| {
         let cell =
@@ -255,7 +255,7 @@ fn production_control_plane_cell_reentrancy_is_an_authority_violation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-mutex-contention|AUTHORITY-MUTEX-LOOM-001|production-core|loom|authority::mutex_loom::production_authority_mutex_owner_excludes_real_try_lock_contender"]
+#[doc = "pkthere-evidence|authority-mutex-contention|AUTHORITY-MUTEX-LOOM-001|production-core|loom"]
 fn production_authority_mutex_owner_excludes_real_try_lock_contender() {
     loom::model(|| {
         let mutex = Arc::new(AuthorityMutex::<tags::Maintenance, u64>::new(0, instance()));
@@ -286,7 +286,7 @@ fn production_authority_mutex_owner_excludes_real_try_lock_contender() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-mutex-blocking|AUTHORITY-MUTEX-LOOM-001|production-core|loom|authority::mutex_loom::production_authority_mutex_blocking_contender_acquires_after_release"]
+#[doc = "pkthere-evidence|authority-mutex-blocking|AUTHORITY-MUTEX-LOOM-001|production-core|loom"]
 fn production_authority_mutex_blocking_contender_acquires_after_release() {
     loom::model(|| {
         let mutex = Arc::new(AuthorityMutex::<tags::Maintenance, u64>::new(0, instance()));
@@ -317,7 +317,7 @@ fn production_authority_mutex_blocking_contender_acquires_after_release() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-mutex-reentrancy|AUTHORITY-MUTEX-LOOM-001|production-core|loom|authority::mutex_loom::modeled_authority_context_rejects_reentrancy_before_mutex_access"]
+#[doc = "pkthere-evidence|authority-mutex-reentrancy|AUTHORITY-MUTEX-LOOM-001|production-core|loom"]
 fn modeled_authority_context_rejects_reentrancy_before_mutex_access() {
     loom::model(|| {
         spawn_mutex_actor(|| {
@@ -345,7 +345,7 @@ fn modeled_authority_context_rejects_reentrancy_before_mutex_access() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-mutex-cancellation|AUTHORITY-MUTEX-LOOM-001|production-core|loom|authority::mutex_loom::production_authority_mutex_cancelled_contender_leaves_owner_intact"]
+#[doc = "pkthere-evidence|authority-mutex-cancellation|AUTHORITY-MUTEX-LOOM-001|production-core|loom"]
 fn production_authority_mutex_cancelled_contender_leaves_owner_intact() {
     loom::model(|| {
         let mutex = Arc::new(AuthorityMutex::<tags::Maintenance, u64>::new(0, instance()));
@@ -374,7 +374,7 @@ fn production_authority_mutex_cancelled_contender_leaves_owner_intact() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-mutex-owner-abandonment|AUTHORITY-MUTEX-LOOM-001|production-core|loom|authority::mutex_loom::production_authority_mutex_owner_abandonment_retains_lock_and_excludes_successor"]
+#[doc = "pkthere-evidence|authority-mutex-owner-abandonment|AUTHORITY-MUTEX-LOOM-001|production-core|loom"]
 fn production_authority_mutex_owner_abandonment_retains_lock_and_excludes_successor() {
     loom::model(|| {
         let mutex = Arc::new(AuthorityMutex::<tags::Maintenance, u64>::new(0, instance()));
@@ -407,7 +407,7 @@ fn production_authority_mutex_owner_abandonment_retains_lock_and_excludes_succes
 
 #[test]
 #[should_panic(expected = "weakened authority context released before the mutex guard")]
-#[doc = "pkthere-evidence|authority-mutex-early-semantic-release-weakened|AUTHORITY-MUTEX-LOOM-001|negative-control|loom|authority::mutex_loom::weakened_authority_context_release_precedes_actual_mutex_guard"]
+#[doc = "pkthere-evidence|authority-mutex-early-semantic-release-weakened|AUTHORITY-MUTEX-LOOM-001|negative-control|loom"]
 fn weakened_authority_context_release_precedes_actual_mutex_guard() {
     loom::model(|| {
         spawn_mutex_actor(|| {

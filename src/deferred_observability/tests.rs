@@ -124,7 +124,7 @@ fn diagnostic_detail_allocation_matches_the_issued_workspace() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-nonspecial-scope-finality|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|deferred_observability::tests::nonspecial_diagnostic_render_releases_every_operation_scope"]
+#[doc = "pkthere-evidence|diagnostic-nonspecial-scope-finality|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn nonspecial_diagnostic_render_releases_every_operation_scope() {
     reset_scope_abandonments_for_test();
     let (mut printer, emitted) = StartupSinkTransactionV1::observed_active_printer_for_test();
@@ -208,7 +208,7 @@ fn packet_parse_evidence_retains_exact_raw_icmp_identity() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-persistent-wake-no-scan|DIAGNOSTIC-WAKE-CORE-001|production-core|native|deferred_observability::tests::diagnostic_publication_wakes_an_indefinitely_parked_consumer"]
+#[doc = "pkthere-evidence|diagnostic-persistent-wake-no-scan|DIAGNOSTIC-WAKE-CORE-001|production-core|native"]
 fn diagnostic_publication_wakes_an_indefinitely_parked_consumer() {
     let wake = std::sync::Arc::new(DiagnosticThreadWakeV1::new());
     let consumer_wake = clone_shared_owner(&wake);
@@ -307,7 +307,7 @@ fn worker_diagnostic_installation_is_unique_and_consuming() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-overflow-bounded|DIAGNOSTIC-OVERFLOW-001|production-core|native|deferred_observability::tests::full_queue_returns_detail_to_the_unique_producer"]
+#[doc = "pkthere-evidence|diagnostic-overflow-bounded|DIAGNOSTIC-OVERFLOW-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|diagnostic-full-queue-no-growth-v1"]
 fn full_queue_returns_detail_to_the_unique_producer() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("runtime");
@@ -364,7 +364,7 @@ fn consumer_returns_every_detail_block_without_a_second_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-detail-return-after-producer-finality|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|native|deferred_observability::tests::producer_finality_before_consumer_return_retires_the_rejected_detail"]
+#[doc = "pkthere-evidence|diagnostic-detail-return-after-producer-finality|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|native"]
 fn producer_finality_before_consumer_return_retires_the_rejected_detail() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("runtime");
     let mut producer = runtime.take_worker(0).expect("producer");
@@ -534,7 +534,7 @@ fn consumer_panic_with_owned_detail_degrades_without_duplicate_return() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-consumer-abandonment-retains-queues|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|deferred_observability::tests::consumer_abandonment_does_not_run_normal_queue_close_protocol"]
+#[doc = "pkthere-evidence|diagnostic-consumer-abandonment-retains-queues|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-deferred-observability-diagnosticconsumerbootstrap-drop|drop"]
 fn consumer_abandonment_does_not_run_normal_queue_close_protocol() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(2).expect("runtime");
@@ -749,7 +749,7 @@ fn active_diagnostic_consumer_abandonment_allocates_nothing_and_retains_sink_and
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-consumer-normal-terminal-release|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|native|deferred_observability::tests::active_diagnostic_consumer_normal_terminal_releases_exact_owner_graph_once"]
+#[doc = "pkthere-evidence|diagnostic-consumer-normal-terminal-release|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|native"]
 #[doc = "pkthere-miri|Deferred diagnostic consumer ManuallyDrop custody releases every lane correlation and sink exactly once|pkthere|--bin|pkthere|deferred_observability::tests::active_diagnostic_consumer_normal_terminal_releases_exact_owner_graph_once"]
 fn active_diagnostic_consumer_normal_terminal_releases_exact_owner_graph_once() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("runtime");
@@ -820,7 +820,7 @@ fn completion_before_initial_is_retained_and_duplicate_terminal_is_lossy() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|cross-worker-diagnostic-correlation|CROSS-WORKER-DIAGNOSTIC-001|production-core|native|deferred_observability::tests::cross_worker_completion_uses_current_worker_queue_and_original_trace_identity"]
+#[doc = "pkthere-evidence|cross-worker-diagnostic-correlation|CROSS-WORKER-DIAGNOSTIC-001|production-core|native"]
 fn cross_worker_completion_uses_current_worker_queue_and_original_trace_identity() {
     for completion_first in [false, true] {
         let mut runtime = DiagnosticRuntimeV1::bootstrap(2).expect("runtime");
@@ -902,7 +902,7 @@ fn correlation_capacity_is_partitioned_per_origin_worker() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-correlation-pending-retention|DIAGNOSTIC-CORRELATION-FINALITY-001|production-core|native|deferred_observability::tests::completed_control_bursts_preserve_pending_packet_finality"]
+#[doc = "pkthere-evidence|diagnostic-correlation-pending-retention|DIAGNOSTIC-CORRELATION-FINALITY-001|production-core|native"]
 fn completed_control_bursts_preserve_pending_packet_finality() {
     let now = Instant::now();
     let mut correlation = render::DiagnosticCorrelationV1::new(1);
@@ -934,7 +934,7 @@ fn completed_control_bursts_preserve_pending_packet_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-correlation-finality|DIAGNOSTIC-CORRELATION-FINALITY-001|production-core|native|deferred_observability::tests::missing_initial_expires_and_final_drain_counts_only_incomplete_traces"]
+#[doc = "pkthere-evidence|diagnostic-correlation-finality|DIAGNOSTIC-CORRELATION-FINALITY-001|production-core|native"]
 fn missing_initial_expires_and_final_drain_counts_only_incomplete_traces() {
     let now = Instant::now();
     let mut correlation = render::DiagnosticCorrelationV1::new(2);

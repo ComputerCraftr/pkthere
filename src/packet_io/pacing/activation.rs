@@ -302,7 +302,7 @@ mod tests {
 
     #[cfg(not(miri))]
     #[test]
-    #[doc = "pkthere-evidence|calibration-no-send-preparation-wake-probes|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::activation::tests::calibration_probes_encoder_and_wakeup_without_slots_reservations_or_allocation"]
+    #[doc = "pkthere-evidence|calibration-no-send-preparation-wake-probes|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|pre-service-calibration-probes-v1"]
     fn calibration_probes_encoder_and_wakeup_without_slots_reservations_or_allocation() {
         let now = Instant::now();

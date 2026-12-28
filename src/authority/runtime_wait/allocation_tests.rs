@@ -88,7 +88,7 @@ fn abandoned_wait_slot_mutation_drop_allocates_nothing_and_retains_graph_owner()
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-wait-normal-terminal-native|WAIT-PROTOCOL-CORE-001|production-core|native|authority::runtime_wait::allocation_tests::normal_wait_slot_terminal_releases_exact_graph_owner_without_allocation"]
+#[doc = "pkthere-evidence|runtime-wait-normal-terminal-native|WAIT-PROTOCOL-CORE-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|runtime-wait-normal-terminal-v1"]
 fn normal_wait_slot_terminal_releases_exact_graph_owner_without_allocation() {
     let _evidence_guard = serialize_runtime_wait_allocation_evidence();

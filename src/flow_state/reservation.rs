@@ -1042,7 +1042,7 @@ mod ready_visibility_loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|ready-publication-after-flow-fifo-finality|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::reservation::ready_visibility_loom_tests::production_ready_generation_is_invisible_until_flow_and_fifo_finality"]
+    #[doc = "pkthere-evidence|ready-publication-after-flow-fifo-finality|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
     fn production_ready_generation_is_invisible_until_flow_and_fifo_finality() {
         loom::model(|| {
             thread::Builder::new()
@@ -1056,7 +1056,7 @@ mod ready_visibility_loom_tests {
 
     #[test]
     #[should_panic(expected = "weakened early insertion exposed an incomplete ready generation")]
-    #[doc = "pkthere-evidence|ready-publication-before-flow-fifo-finality-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|net::flow_state::reservation::ready_visibility_loom_tests::weakened_ready_insertion_precedes_flow_and_fifo_finality"]
+    #[doc = "pkthere-evidence|ready-publication-before-flow-fifo-finality-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
     fn weakened_ready_insertion_precedes_flow_and_fifo_finality() {
         loom::model(|| {
             let actor = thread::Builder::new()

@@ -284,7 +284,7 @@ mod retirement_core_loom {
     use loom::thread;
 
     #[test]
-    #[doc = "pkthere-evidence|socket-retirement-publication|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom|net::managed_socket::retirement_core::retirement_core_loom::socket_retirement_typestate_publishes_only_after_descriptor_release"]
+    #[doc = "pkthere-evidence|socket-retirement-publication|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom"]
     fn socket_retirement_typestate_publishes_only_after_descriptor_release() {
         loom::model(|| {
             let normal_admission = Arc::new(LoomAtomicBool::new(false));
@@ -319,7 +319,7 @@ mod retirement_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened retirement published while the descriptor was live")]
-    #[doc = "pkthere-evidence|socket-retirement-publication-weakened|SOCKET-RETIREMENT-TYPESTATE-001|negative-control|loom|net::managed_socket::retirement_core::retirement_core_loom::weakened_retirement_publishes_before_descriptor_release"]
+    #[doc = "pkthere-evidence|socket-retirement-publication-weakened|SOCKET-RETIREMENT-TYPESTATE-001|negative-control|loom"]
     fn weakened_retirement_publishes_before_descriptor_release() {
         loom::model(|| {
             let descriptor_live = Arc::new(LoomAtomicBool::new(true));
@@ -349,7 +349,7 @@ mod retirement_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|socket-retirement-abandonment|ASSOCIATION-UNWIND-FINALITY-001|production-core|loom|net::managed_socket::retirement_core::retirement_core_loom::abandoned_socket_retirement_is_fatal_and_never_reopens_admission"]
+    #[doc = "pkthere-evidence|socket-retirement-abandonment|ASSOCIATION-UNWIND-FINALITY-001|production-core|loom"]
     fn abandoned_socket_retirement_is_fatal_and_never_reopens_admission() {
         loom::model(|| {
             let normal_admission = Arc::new(LoomAtomicBool::new(false));
@@ -389,7 +389,7 @@ mod retirement_core_loom {
     #[should_panic(
         expected = "ordinary Option Drop released a nested topology owner during abandonment"
     )]
-    #[doc = "pkthere-evidence|topology-reservation-option-drop-cascade-negative|ASSOCIATION-UNWIND-FINALITY-001|negative-control|loom|net::managed_socket::retirement_core::retirement_core_loom::weakened_topology_reservation_option_drop_releases_a_nested_owner"]
+    #[doc = "pkthere-evidence|topology-reservation-option-drop-cascade-negative|ASSOCIATION-UNWIND-FINALITY-001|negative-control|loom"]
     fn weakened_topology_reservation_option_drop_releases_a_nested_owner() {
         #[must_use]
         struct NestedGateOwner {
@@ -432,7 +432,7 @@ mod retirement_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|socket-replacement-binding-consuming|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom|net::managed_socket::retirement_core::retirement_core_loom::replacement_binding_is_ordered_after_retirement_and_terminalizes_once"]
+    #[doc = "pkthere-evidence|socket-replacement-binding-consuming|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom"]
     fn replacement_binding_is_ordered_after_retirement_and_terminalizes_once() {
         loom::model(|| {
             let normal_admission = Arc::new(LoomAtomicBool::new(false));
@@ -477,7 +477,7 @@ mod retirement_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|socket-replacement-binding-error-explicit-terminal|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom|net::managed_socket::retirement_core::retirement_core_loom::invalid_replacement_binding_explicitly_terminalizes_the_owned_retirement"]
+    #[doc = "pkthere-evidence|socket-replacement-binding-error-explicit-terminal|SOCKET-RETIREMENT-TYPESTATE-001|production-core|loom"]
     fn invalid_replacement_binding_explicitly_terminalizes_the_owned_retirement() {
         loom::model(|| {
             let normal_admission = Arc::new(LoomAtomicBool::new(false));

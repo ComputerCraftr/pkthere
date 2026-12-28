@@ -19,7 +19,7 @@ impl Drop for LoomQueuedDropV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-release-acquire|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_release_acquire_publishes_exact_value"]
+#[doc = "pkthere-evidence|diagnostic-spsc-release-acquire|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom"]
 fn production_deferred_spsc_release_acquire_publishes_exact_value() {
     loom::model(|| {
         let (mut producer, mut consumer) = deferred_spsc_v1::<u64, 1>().expect("queue");
@@ -52,7 +52,7 @@ fn production_deferred_spsc_release_acquire_publishes_exact_value() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-full-return|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_full_returns_exact_unpublished_item"]
+#[doc = "pkthere-evidence|diagnostic-spsc-full-return|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom"]
 fn production_deferred_spsc_full_returns_exact_unpublished_item() {
     loom::model(|| {
         let (mut producer, mut consumer) = deferred_spsc_v1::<u64, 1>().expect("queue");
@@ -68,7 +68,7 @@ fn production_deferred_spsc_full_returns_exact_unpublished_item() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-wraparound|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_wraparound_preserves_fifo_ownership"]
+#[doc = "pkthere-evidence|diagnostic-spsc-wraparound|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom"]
 fn production_deferred_spsc_wraparound_preserves_fifo_ownership() {
     loom::model(|| {
         let (mut producer, mut consumer) = deferred_spsc_v1::<u64, 2>().expect("queue");
@@ -84,7 +84,7 @@ fn production_deferred_spsc_wraparound_preserves_fifo_ownership() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-consumer-teardown|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_consumer_teardown_returns_owned_item"]
+#[doc = "pkthere-evidence|diagnostic-spsc-consumer-teardown|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom"]
 fn production_deferred_spsc_consumer_teardown_returns_owned_item() {
     loom::model(|| {
         let (mut producer, consumer) = deferred_spsc_v1::<u64, 1>().expect("queue");
@@ -98,7 +98,7 @@ fn production_deferred_spsc_consumer_teardown_returns_owned_item() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-retained-core-terminal-release|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_retained_core_retires_queued_storage_after_both_endpoints"]
+#[doc = "pkthere-evidence|diagnostic-spsc-retained-core-terminal-release|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom"]
 fn production_deferred_spsc_retained_core_retires_queued_storage_after_both_endpoints() {
     loom::model(|| {
         let drops = Arc::new(AtomicU64::new(0));
@@ -118,7 +118,7 @@ fn production_deferred_spsc_retained_core_retires_queued_storage_after_both_endp
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-independent-workers|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_worker_queues_have_independent_ownership"]
+#[doc = "pkthere-evidence|diagnostic-spsc-independent-workers|DEFERRED-PUBLICATION-OWNERSHIP-001|production-core|loom"]
 fn production_deferred_spsc_worker_queues_have_independent_ownership() {
     loom::model(|| {
         let (mut first_tx, mut first_rx) = deferred_spsc_v1::<u64, 1>().expect("first");
@@ -146,7 +146,7 @@ fn production_deferred_spsc_worker_queues_have_independent_ownership() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-detail-consuming-return|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_detail_return_has_one_consuming_owner"]
+#[doc = "pkthere-evidence|diagnostic-detail-consuming-return|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom"]
 fn production_deferred_spsc_detail_return_has_one_consuming_owner() {
     loom::model(|| {
         let (mut outbound, mut inbound) =
@@ -195,7 +195,7 @@ fn production_deferred_spsc_detail_return_has_one_consuming_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-detail-cancel-publication-linearization|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_diagnostic_detail_cancellation_excludes_inflight_publication"]
+#[doc = "pkthere-evidence|diagnostic-detail-cancel-publication-linearization|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom"]
 fn production_diagnostic_detail_cancellation_excludes_inflight_publication() {
     loom::model(|| {
         FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
@@ -228,7 +228,7 @@ fn production_diagnostic_detail_cancellation_excludes_inflight_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-return-cancel-publication-linearization|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_returned_detail_cancellation_consumes_inflight_publication"]
+#[doc = "pkthere-evidence|diagnostic-return-cancel-publication-linearization|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom"]
 fn production_returned_detail_cancellation_consumes_inflight_publication() {
     loom::model(|| {
         FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
@@ -267,7 +267,7 @@ fn production_returned_detail_cancellation_consumes_inflight_publication() {
 
 #[test]
 #[should_panic(expected = "weakened non-RMW last-owner core missed exact retirement")]
-#[doc = "pkthere-evidence|diagnostic-spsc-last-owner-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_non_rmw_last_owner_core_can_miss_exact_retirement"]
+#[doc = "pkthere-evidence|diagnostic-spsc-last-owner-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom"]
 fn weakened_non_rmw_last_owner_core_can_miss_exact_retirement() {
     loom::model(|| {
         let retirements = Arc::new(AtomicU64::new(0));
@@ -290,7 +290,7 @@ fn weakened_non_rmw_last_owner_core_can_miss_exact_retirement() {
 
 #[test]
 #[should_panic(expected = "weakened close lost the detail cancellation terminal")]
-#[doc = "pkthere-evidence|diagnostic-detail-cancel-publication-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_diagnostic_close_does_not_terminalize_inflight_detail"]
+#[doc = "pkthere-evidence|diagnostic-detail-cancel-publication-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom"]
 fn weakened_diagnostic_close_does_not_terminalize_inflight_detail() {
     loom::model(|| {
         let (mut producer, consumer) =
@@ -323,7 +323,7 @@ fn weakened_diagnostic_close_does_not_terminalize_inflight_detail() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-detail-abandonment-fixed|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_diagnostic_detail_abandonment_retains_the_exact_block"]
+#[doc = "pkthere-evidence|diagnostic-detail-abandonment-fixed|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom"]
 fn production_diagnostic_detail_abandonment_retains_the_exact_block() {
     loom::model(|| {
         FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
@@ -336,7 +336,7 @@ fn production_diagnostic_detail_abandonment_retains_the_exact_block() {
 
 #[test]
 #[should_panic(expected = "weakened normal retirement substituted for abandonment")]
-#[doc = "pkthere-evidence|diagnostic-detail-abandonment-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_diagnostic_detail_retirement_substitutes_for_abandonment"]
+#[doc = "pkthere-evidence|diagnostic-detail-abandonment-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom"]
 fn weakened_diagnostic_detail_retirement_substitutes_for_abandonment() {
     loom::model(|| {
         FreeDiagnosticDetailV1::reset_lifecycle_evidence_for_test();
@@ -351,7 +351,7 @@ fn weakened_diagnostic_detail_retirement_substitutes_for_abandonment() {
 
 #[test]
 #[should_panic(expected = "weakened detail return substituted a foreign owner")]
-#[doc = "pkthere-evidence|diagnostic-detail-consuming-return-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_deferred_spsc_detail_return_substitutes_foreign_owner"]
+#[doc = "pkthere-evidence|diagnostic-detail-consuming-return-weakened|DIAGNOSTIC-DETAIL-OWNERSHIP-001|negative-control|loom"]
 fn weakened_deferred_spsc_detail_return_substitutes_foreign_owner() {
     loom::model(|| {
         let (mut outbound, mut inbound) =
@@ -402,7 +402,7 @@ fn weakened_deferred_spsc_detail_return_substitutes_foreign_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-detail-rejection-return|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_detail_rejection_returns_exact_owner"]
+#[doc = "pkthere-evidence|diagnostic-detail-rejection-return|DIAGNOSTIC-DETAIL-OWNERSHIP-001|production-core|loom"]
 fn production_deferred_spsc_detail_rejection_returns_exact_owner() {
     loom::model(|| {
         let (mut producer, mut consumer) = deferred_spsc_v1::<_, 1>().expect("queue");
@@ -427,7 +427,7 @@ fn production_deferred_spsc_detail_rejection_returns_exact_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-spsc-cursor-exhaustion|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom|atomic_core::deferred_spsc_loom::production_deferred_spsc_cursor_exhaustion_returns_exact_item_and_closes_producer"]
+#[doc = "pkthere-evidence|diagnostic-spsc-cursor-exhaustion|DIAGNOSTIC-SPSC-LATENCY-001|production-core|loom"]
 fn production_deferred_spsc_cursor_exhaustion_returns_exact_item_and_closes_producer() {
     loom::model(|| {
         let (mut producer, consumer) =
@@ -447,7 +447,7 @@ fn production_deferred_spsc_cursor_exhaustion_returns_exact_item_and_closes_prod
 
 #[test]
 #[should_panic(expected = "weakened SPSC publication exposed stale slot data")]
-#[doc = "pkthere-evidence|diagnostic-spsc-weakened-ordering|DIAGNOSTIC-SPSC-LATENCY-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_diagnostic_spsc_without_release_acquire_exposes_stale_data"]
+#[doc = "pkthere-evidence|diagnostic-spsc-weakened-ordering|DIAGNOSTIC-SPSC-LATENCY-001|negative-control|loom"]
 fn weakened_diagnostic_spsc_without_release_acquire_exposes_stale_data() {
     loom::model(|| {
         let value = Arc::new(AtomicU64::new(0));
@@ -474,7 +474,7 @@ fn weakened_diagnostic_spsc_without_release_acquire_exposes_stale_data() {
 
 #[test]
 #[should_panic(expected = "weakened copied SPSC producer lost one accepted item")]
-#[doc = "pkthere-evidence|diagnostic-spsc-weakened-producer-copy|DEFERRED-PUBLICATION-OWNERSHIP-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_diagnostic_spsc_copied_producer_capability_loses_ownership"]
+#[doc = "pkthere-evidence|diagnostic-spsc-weakened-producer-copy|DEFERRED-PUBLICATION-OWNERSHIP-001|negative-control|loom"]
 fn weakened_diagnostic_spsc_copied_producer_capability_loses_ownership() {
     loom::model(|| {
         let shared_head = Arc::new(AtomicU64::new(0));
@@ -503,7 +503,7 @@ fn weakened_diagnostic_spsc_copied_producer_capability_loses_ownership() {
 
 #[test]
 #[should_panic(expected = "weakened diagnostic detail reached two terminal owners")]
-#[doc = "pkthere-evidence|diagnostic-detail-weakened-return|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|atomic_core::deferred_spsc_loom::weakened_diagnostic_detail_return_without_cas_duplicates_ownership"]
+#[doc = "pkthere-evidence|diagnostic-detail-weakened-return|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_diagnostic_detail_return_without_cas_duplicates_ownership() {
     loom::model(|| {
         let terminal = Arc::new(AtomicU64::new(0));

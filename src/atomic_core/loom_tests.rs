@@ -226,7 +226,7 @@ impl AtomicU64Authority for WeakPublication {
 }
 
 #[test]
-#[doc = "pkthere-evidence|bounded-ticket-allocation|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom|atomic_core::loom_tests::primitive_core_allocates_unique_bounded_tickets"]
+#[doc = "pkthere-evidence|bounded-ticket-allocation|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom"]
 fn primitive_core_allocates_unique_bounded_tickets() {
     loom::model(|| {
         let next = Arc::new(AtomicU64::new(1));
@@ -248,7 +248,7 @@ fn primitive_core_allocates_unique_bounded_tickets() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|expected-version-publication|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom|atomic_core::loom_tests::primitive_core_rejects_stale_version_publication"]
+#[doc = "pkthere-evidence|expected-version-publication|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom"]
 fn primitive_core_rejects_stale_version_publication() {
     loom::model(|| {
         let version = Arc::new(AtomicU64::new(0));
@@ -270,7 +270,7 @@ fn primitive_core_rejects_stale_version_publication() {
 
 #[test]
 #[should_panic(expected = "weakened publication exposed stale data")]
-#[doc = "pkthere-evidence|atomic-publication-weakened-release|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|atomic_core::loom_tests::production_core_model_detects_weakened_release_publication"]
+#[doc = "pkthere-evidence|atomic-publication-weakened-release|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn production_core_model_detects_weakened_release_publication() {
     loom::model(|| {
         let data = Arc::new(AtomicUsize::new(0));
@@ -300,7 +300,7 @@ fn production_core_model_detects_weakened_release_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-reader-writer-race|SEQCST-DEPENDENCY-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_generational_handshake_never_hides_an_admitted_reader"]
+#[doc = "pkthere-evidence|epoch-lane-reader-writer-race|SEQCST-DEPENDENCY-001|production-core|loom"]
 fn production_epoch_lane_generational_handshake_never_hides_an_admitted_reader() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -347,7 +347,7 @@ fn production_epoch_lane_generational_handshake_never_hides_an_admitted_reader()
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-closed-reader|SEQCST-DEPENDENCY-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_rejects_reader_after_writer_finishes_closure"]
+#[doc = "pkthere-evidence|epoch-lane-closed-reader|SEQCST-DEPENDENCY-001|production-core|loom"]
 fn production_epoch_lane_rejects_reader_after_writer_finishes_closure() {
     loom::model(|| {
         let gate = AtomicU64::new(0);
@@ -370,7 +370,7 @@ fn production_epoch_lane_rejects_reader_after_writer_finishes_closure() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-multiple-lanes|SEQCST-DEPENDENCY-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_writer_drains_multiple_simultaneous_lanes"]
+#[doc = "pkthere-evidence|epoch-lane-multiple-lanes|SEQCST-DEPENDENCY-001|production-core|loom"]
 fn production_epoch_lane_writer_drains_multiple_simultaneous_lanes() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -416,7 +416,7 @@ fn production_epoch_lane_writer_drains_multiple_simultaneous_lanes() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-stale-release|SEQCST-DEPENDENCY-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_rejects_stale_generation_release"]
+#[doc = "pkthere-evidence|epoch-lane-stale-release|SEQCST-DEPENDENCY-001|production-core|loom"]
 fn production_epoch_lane_rejects_stale_generation_release() {
     loom::model(|| {
         let gate = AtomicU64::new(2);
@@ -450,7 +450,7 @@ fn production_epoch_lane_rejects_stale_generation_release() {
 
 #[test]
 #[should_panic(expected = "copied epoch released a foreign lane")]
-#[doc = "pkthere-evidence|epoch-lane-copied-authority|FLOW-LANE-ADMISSION-001|negative-control|loom|atomic_core::loom_tests::weakened_copied_epoch_can_release_a_foreign_lane"]
+#[doc = "pkthere-evidence|epoch-lane-copied-authority|FLOW-LANE-ADMISSION-001|negative-control|loom"]
 fn weakened_copied_epoch_can_release_a_foreign_lane() {
     loom::model(|| {
         let gate = AtomicU64::new(0);
@@ -473,7 +473,7 @@ fn weakened_copied_epoch_can_release_a_foreign_lane() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-generation-exhaustion|SEQCST-DEPENDENCY-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_reports_generation_exhaustion_without_leaking_a_reader"]
+#[doc = "pkthere-evidence|epoch-lane-generation-exhaustion|SEQCST-DEPENDENCY-001|production-core|loom"]
 fn production_epoch_lane_reports_generation_exhaustion_without_leaking_a_reader() {
     loom::model(|| {
         let gate = AtomicU64::new(super::EPOCH_GENERATION_MASK);
@@ -506,7 +506,7 @@ fn production_epoch_lane_reports_generation_exhaustion_without_leaking_a_reader(
 
 #[test]
 #[should_panic(expected = "weakened lane handshake hid an admitted reader")]
-#[doc = "pkthere-evidence|lane-admission-weakened-store-scan|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|atomic_core::loom_tests::weakened_lane_store_and_scan_recreates_hidden_reader"]
+#[doc = "pkthere-evidence|lane-admission-weakened-store-scan|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_lane_store_and_scan_recreates_hidden_reader() {
     const CLOSED: u64 = 1 << 63;
     loom::model(|| {
@@ -540,7 +540,7 @@ fn weakened_lane_store_and_scan_recreates_hidden_reader() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-abandonment-retains-authority|FLOW-LANE-ADMISSION-001|production-core|loom|atomic_core::loom_tests::production_epoch_lane_abandonment_excludes_successor"]
+#[doc = "pkthere-evidence|epoch-lane-abandonment-retains-authority|FLOW-LANE-ADMISSION-001|production-core|loom"]
 fn production_epoch_lane_abandonment_excludes_successor() {
     loom::model(|| {
         let gate = AtomicU64::new(0);
@@ -557,7 +557,7 @@ fn production_epoch_lane_abandonment_excludes_successor() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-drain-wake|WAIT-PROTOCOL-CORE-001|primitive-only|loom|atomic_core::loom_tests::primitive_lane_drain_never_sleeps_past_the_last_reader_wake"]
+#[doc = "pkthere-evidence|epoch-lane-drain-wake|WAIT-PROTOCOL-CORE-001|primitive-only|loom"]
 fn primitive_lane_drain_never_sleeps_past_the_last_reader_wake() {
     loom::model(|| {
         let lane = Arc::new(AtomicU64::new(1));
@@ -587,7 +587,7 @@ fn primitive_lane_drain_never_sleeps_past_the_last_reader_wake() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|activity-lane-coherence|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom|atomic_core::loom_tests::primitive_activity_lane_never_exposes_a_mixed_epoch_and_tick"]
+#[doc = "pkthere-evidence|activity-lane-coherence|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom"]
 fn primitive_activity_lane_never_exposes_a_mixed_epoch_and_tick() {
     loom::model(|| {
         let sequence = Arc::new(AtomicU64::new(0));
@@ -617,7 +617,7 @@ fn primitive_activity_lane_never_exposes_a_mixed_epoch_and_tick() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|watchdog-idle-revalidation-bounded|WATCHDOG-IDLE-DEADLINE-001|bounded-model|loom|atomic_core::loom_tests::bounded_idle_transition_revalidates_concurrent_activity_after_reader_drain"]
+#[doc = "pkthere-evidence|watchdog-idle-revalidation-bounded|WATCHDOG-IDLE-DEADLINE-001|bounded-model|loom"]
 fn bounded_idle_transition_revalidates_concurrent_activity_after_reader_drain() {
     const FLOW_GENERATION: u64 = 1;
     const TIMEOUT_CUTOFF: u64 = 15;
@@ -735,7 +735,7 @@ fn bounded_idle_transition_revalidates_concurrent_activity_after_reader_drain() 
 }
 
 #[test]
-#[doc = "pkthere-evidence|watchdog-idle-revalidation-deep|WATCHDOG-IDLE-DEADLINE-001|production-core|loom|atomic_core::loom_tests::production_idle_transition_revalidation_core_is_uncapped_after_reader_drain"]
+#[doc = "pkthere-evidence|watchdog-idle-revalidation-deep|WATCHDOG-IDLE-DEADLINE-001|production-core|loom"]
 fn production_idle_transition_revalidation_core_is_uncapped_after_reader_drain() {
     const FLOW_GENERATION: u64 = 1;
     const TIMEOUT_CUTOFF: u64 = 15;
@@ -820,7 +820,7 @@ fn production_idle_transition_revalidation_core_is_uncapped_after_reader_drain()
 }
 
 #[test]
-#[doc = "pkthere-evidence|idle-transition-retired|IDLE-TRANSITION-CORE-001|production-core|loom|atomic_core::loom_tests::production_idle_transition_ignores_retired_flow_activity"]
+#[doc = "pkthere-evidence|idle-transition-retired|IDLE-TRANSITION-CORE-001|production-core|loom"]
 fn production_idle_transition_ignores_retired_flow_activity() {
     const CURRENT_FLOW_GENERATION: u64 = 2;
     const TIMEOUT_CUTOFF: u64 = 15;
@@ -869,7 +869,7 @@ fn production_idle_transition_ignores_retired_flow_activity() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-word-coherence|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom|atomic_core::loom_tests::primitive_observation_publication_never_exposes_a_mixed_binding"]
+#[doc = "pkthere-evidence|observation-word-coherence|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom"]
 fn primitive_observation_publication_never_exposes_a_mixed_binding() {
     loom::model(|| {
         const POLLING: u64 = 5;
@@ -911,7 +911,7 @@ fn primitive_observation_publication_never_exposes_a_mixed_binding() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|maintenance-publication|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom|atomic_core::loom_tests::production_maintenance_publication_owns_repair_and_never_exposes_stale_late_deadline"]
+#[doc = "pkthere-evidence|maintenance-publication|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom"]
 fn production_maintenance_publication_owns_repair_and_never_exposes_stale_late_deadline() {
     loom::model(|| {
         let epoch = Arc::new(AtomicU64::new(0));
@@ -952,7 +952,7 @@ fn production_maintenance_publication_owns_repair_and_never_exposes_stale_late_d
 }
 
 #[test]
-#[doc = "pkthere-evidence|maintenance-abandonment-successor-exclusion|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom|atomic_core::loom_tests::production_abandoned_maintenance_repair_never_reopens_to_a_successor"]
+#[doc = "pkthere-evidence|maintenance-abandonment-successor-exclusion|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom"]
 fn production_abandoned_maintenance_repair_never_reopens_to_a_successor() {
     loom::model(|| {
         let epoch = AtomicU64::new(0);
@@ -971,7 +971,7 @@ fn production_abandoned_maintenance_repair_never_reopens_to_a_successor() {
 
 #[test]
 #[should_panic(expected = "weakened abandonment admitted a successor")]
-#[doc = "pkthere-evidence|maintenance-abandonment-weakened-release|ATOMIC-PUBLICATION-CATALOG-001|negative-control|loom|atomic_core::loom_tests::weakened_maintenance_abandonment_release_admits_a_successor"]
+#[doc = "pkthere-evidence|maintenance-abandonment-weakened-release|ATOMIC-PUBLICATION-CATALOG-001|negative-control|loom"]
 fn weakened_maintenance_abandonment_release_admits_a_successor() {
     loom::model(|| {
         let epoch = AtomicU64::new(0);

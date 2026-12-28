@@ -901,7 +901,7 @@ mod manager_allocation_tests {
 
     #[test]
     #[doc = "pkthere-allocation-supplement|prepared-listener-clear-fatal-terminal-v1"]
-    #[doc = "pkthere-evidence|listener-clear-fatal-terminal-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::manager::manager_allocation_tests::prepared_listener_clear_fatal_terminal_explicitly_retires_without_allocation"]
+    #[doc = "pkthere-evidence|listener-clear-fatal-terminal-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     fn prepared_listener_clear_fatal_terminal_explicitly_retires_without_allocation() {
         let owner = PreparedListenerClear::retained_for_allocation_test();
         let (journal, allocations) =

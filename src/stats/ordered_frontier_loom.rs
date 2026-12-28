@@ -51,7 +51,7 @@ where
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-completion|STATS-FINALITY-001|production-core|loom|stats::ordered_frontier_loom::production_receive_frontier_never_exposes_partial_completion"]
+#[doc = "pkthere-evidence|stats-receive-frontier-completion|STATS-FINALITY-001|production-core|loom"]
 fn production_receive_frontier_never_exposes_partial_completion() {
     loom::model(|| {
         let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(4)
@@ -124,7 +124,7 @@ fn production_receive_frontier_never_exposes_partial_completion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-stalled-consumer-slot-reuse|STATS-FRONTIER-CERTIFICATION-001|production-core|loom|stats::ordered_frontier_loom::consumer_reclamation_races_with_full_ring_without_overwriting_observations"]
+#[doc = "pkthere-evidence|stats-stalled-consumer-slot-reuse|STATS-FRONTIER-CERTIFICATION-001|production-core|loom"]
 fn consumer_reclamation_races_with_full_ring_without_overwriting_observations() {
     loom::model(|| {
         let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -170,7 +170,7 @@ fn consumer_reclamation_races_with_full_ring_without_overwriting_observations() 
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-explicit-exclusion|STATS-FINALITY-001|production-core|loom|stats::ordered_frontier_loom::production_explicit_receive_exclusion_releases_exactly_one_sequence"]
+#[doc = "pkthere-evidence|stats-receive-frontier-explicit-exclusion|STATS-FINALITY-001|production-core|loom"]
 fn production_explicit_receive_exclusion_releases_exactly_one_sequence() {
     loom::model(|| {
         let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -205,7 +205,7 @@ fn production_explicit_receive_exclusion_releases_exactly_one_sequence() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-global-order|STATS-FINALITY-001|production-core|loom|stats::ordered_frontier_loom::production_tournament_waits_only_for_a_real_earlier_receive"]
+#[doc = "pkthere-evidence|stats-receive-frontier-global-order|STATS-FINALITY-001|production-core|loom"]
 fn production_tournament_waits_only_for_a_real_earlier_receive() {
     loom::model(|| {
         let start = Instant::now();
@@ -255,7 +255,7 @@ fn production_tournament_waits_only_for_a_real_earlier_receive() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-idle-independence|STATS-FINALITY-001|production-core|loom|stats::ordered_frontier_loom::production_idle_stream_never_requires_a_watermark"]
+#[doc = "pkthere-evidence|stats-receive-frontier-idle-independence|STATS-FINALITY-001|production-core|loom"]
 fn production_idle_stream_never_requires_a_watermark() {
     loom::model(|| {
         let start = Instant::now();
@@ -291,7 +291,7 @@ fn production_idle_stream_never_requires_a_watermark() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-concurrent-announcement|STATS-FRONTIER-CERTIFICATION-001|production-core|loom|stats::ordered_frontier_loom::production_minted_earlier_receive_is_visible_before_later_completion"]
+#[doc = "pkthere-evidence|stats-receive-frontier-concurrent-announcement|STATS-FRONTIER-CERTIFICATION-001|production-core|loom"]
 fn production_minted_earlier_receive_is_visible_before_later_completion() {
     loom::model(|| {
         let (first_owner, mut first_producer, first_consumer) =
@@ -361,7 +361,7 @@ fn production_minted_earlier_receive_is_visible_before_later_completion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-frontier-pre-rmw-certificate|STATS-FRONTIER-CERTIFICATION-001|production-core|loom|stats::ordered_frontier_loom::production_idle_certificate_samples_before_same_lane_rmw"]
+#[doc = "pkthere-evidence|stats-receive-frontier-pre-rmw-certificate|STATS-FRONTIER-CERTIFICATION-001|production-core|loom"]
 fn production_idle_certificate_samples_before_same_lane_rmw() {
     loom::model(|| {
         let (first_owner, mut first_producer, first_consumer) =
@@ -432,7 +432,7 @@ fn production_idle_certificate_samples_before_same_lane_rmw() {
 
 #[test]
 #[should_panic(expected = "post-RMW certificate emitted 101 before 100")]
-#[doc = "pkthere-evidence|stats-receive-frontier-post-rmw-negative|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom|stats::ordered_frontier_loom::weakened_post_rmw_certificate_can_emit_later_sample_first"]
+#[doc = "pkthere-evidence|stats-receive-frontier-post-rmw-negative|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom"]
 fn weakened_post_rmw_certificate_can_emit_later_sample_first() {
     loom::model(|| {
         let (first_owner, mut first_producer, mut first_consumer) =
@@ -498,7 +498,7 @@ fn weakened_post_rmw_certificate_can_emit_later_sample_first() {
 
 #[test]
 #[should_panic(expected = "weakened frontier passed an already-minted earlier receive")]
-#[doc = "pkthere-evidence|stats-receive-frontier-stale-free-negative|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom|stats::ordered_frontier_loom::weakened_acquire_only_frontier_can_miss_an_already_minted_receive"]
+#[doc = "pkthere-evidence|stats-receive-frontier-stale-free-negative|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom"]
 fn weakened_acquire_only_frontier_can_miss_an_already_minted_receive() {
     loom::model(|| {
         let (first_owner, mut first_producer, mut first_consumer) =

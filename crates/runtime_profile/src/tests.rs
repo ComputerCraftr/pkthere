@@ -143,7 +143,7 @@ fn zero_sequence_rate_is_not_a_synchronized_reserve_contract() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-reserve-replenishment-certification|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|tests::sustained_replenishment_recovers_the_full_ready_gap_without_drain_or_unready_handoff"]
+#[doc = "pkthere-evidence|icmp-reserve-replenishment-certification|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn sustained_replenishment_recovers_the_full_ready_gap_without_drain_or_unready_handoff() {
     let plan = IcmpSyncReserveRequestV1::new(
         CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1,

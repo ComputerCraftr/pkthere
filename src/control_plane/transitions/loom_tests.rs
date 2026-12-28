@@ -9,7 +9,7 @@ use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|control-transition-owned-completion|LIFECYCLE-API-SURFACE-001|production-core|loom|control_plane::transitions::loom_tests::production_owned_completion_survives_retry_and_terminalizes_its_exact_lane_once"]
+#[doc = "pkthere-evidence|control-transition-owned-completion|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_owned_completion_survives_retry_and_terminalizes_its_exact_lane_once() {
     loom::model(|| {
         let (completion, mut worker) =
@@ -50,7 +50,7 @@ fn production_owned_completion_survives_retry_and_terminalizes_its_exact_lane_on
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-transition-shutdown-completion|LIFECYCLE-API-SURFACE-001|production-core|loom|control_plane::transitions::loom_tests::production_shutdown_rejection_consumes_exact_client_flow_completion_authority"]
+#[doc = "pkthere-evidence|control-transition-shutdown-completion|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_shutdown_rejection_consumes_exact_client_flow_completion_authority() {
     loom::model(|| {
         let (completion, mut worker) =
@@ -87,7 +87,7 @@ fn production_shutdown_rejection_consumes_exact_client_flow_completion_authority
 
 #[test]
 #[should_panic(expected = "weakened copied transition index crossed completion lanes")]
-#[doc = "pkthere-evidence|control-transition-wrong-owner-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|control_plane::transitions::loom_tests::weakened_copied_index_can_pair_a_terminal_result_with_the_wrong_lane"]
+#[doc = "pkthere-evidence|control-transition-wrong-owner-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn weakened_copied_index_can_pair_a_terminal_result_with_the_wrong_lane() {
     loom::model(|| {
         let (mut lane_zero, mut worker_zero) =

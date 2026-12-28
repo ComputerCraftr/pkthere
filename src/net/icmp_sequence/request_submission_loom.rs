@@ -42,20 +42,20 @@ fn cancelled_hole(use_watermark: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|request-terminal-cancelled-hole|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::request_submission_loom::cancelled_hole_stays_rejected_across_success_publication"]
+#[doc = "pkthere-evidence|request-terminal-cancelled-hole|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn cancelled_hole_stays_rejected_across_success_publication() {
     cancelled_hole(false);
 }
 
 #[test]
 #[should_panic(expected = "cancelled request hole cannot authorize a reply")]
-#[doc = "pkthere-evidence|request-terminal-watermark-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::icmp_sequence::request_submission_loom::weakened_latest_sequence_authorizes_cancelled_request"]
+#[doc = "pkthere-evidence|request-terminal-watermark-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_latest_sequence_authorizes_cancelled_request() {
     cancelled_hole(true);
 }
 
 #[test]
-#[doc = "pkthere-evidence|request-terminal-retired-numeric-incarnation|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::request_submission_loom::retired_request_success_cannot_authorize_the_next_numeric_incarnation"]
+#[doc = "pkthere-evidence|request-terminal-retired-numeric-incarnation|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn retired_request_success_cannot_authorize_the_next_numeric_incarnation() {
     loom::model(|| {
         let core = Arc::new(LoomCompletionCore::new(2, 1));
@@ -152,7 +152,7 @@ fn evidence_during_physical_reuse(first_succeeded: bool, weakened: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|request-evidence-physical-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::request_submission_loom::reply_evidence_survives_completion_and_physical_slot_reuse"]
+#[doc = "pkthere-evidence|request-evidence-physical-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn reply_evidence_survives_completion_and_physical_slot_reuse() {
     for first_succeeded in [false, true] {
         evidence_during_physical_reuse(first_succeeded, false);
@@ -161,7 +161,7 @@ fn reply_evidence_survives_completion_and_physical_slot_reuse() {
 
 #[test]
 #[should_panic(expected = "physical completion reuse became invalid causal evidence")]
-#[doc = "pkthere-evidence|request-evidence-unpinned-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::request_submission_loom::weakened_unpinned_lookup_decodes_released_owner_as_invalid_state"]
+#[doc = "pkthere-evidence|request-evidence-unpinned-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_unpinned_lookup_decodes_released_owner_as_invalid_state() {
     evidence_during_physical_reuse(true, true);
 }
@@ -228,7 +228,7 @@ fn evidence_during_retirement_and_numeric_reuse(succeeded: bool, weakened: bool)
 }
 
 #[test]
-#[doc = "pkthere-evidence|completion-read-retirement-numeric-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::request_submission_loom::completion_read_retains_exact_history_across_retirement_and_numeric_reuse"]
+#[doc = "pkthere-evidence|completion-read-retirement-numeric-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn completion_read_retains_exact_history_across_retirement_and_numeric_reuse() {
     for succeeded in [false, true] {
         evidence_during_retirement_and_numeric_reuse(succeeded, false);
@@ -237,20 +237,20 @@ fn completion_read_retains_exact_history_across_retirement_and_numeric_reuse() {
 
 #[test]
 #[should_panic(expected = "retired completion lookup crossed a numeric generation")]
-#[doc = "pkthere-evidence|completion-read-reset-exclusion-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::request_submission_loom::weakened_reset_reuses_terminal_history_while_exact_read_is_live"]
+#[doc = "pkthere-evidence|completion-read-reset-exclusion-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_reset_reuses_terminal_history_while_exact_read_is_live() {
     evidence_during_retirement_and_numeric_reuse(false, true);
 }
 
 #[test]
-#[doc = "pkthere-evidence|completion-control-physical-phase-aba|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::request_submission_loom::delayed_control_phase_cas_cannot_modify_a_reused_physical_slot"]
+#[doc = "pkthere-evidence|completion-control-physical-phase-aba|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn delayed_control_phase_cas_cannot_modify_a_reused_physical_slot() {
     control_phase_during_physical_reuse(false);
 }
 
 #[test]
 #[should_panic(expected = "delayed control phase CAS corrupted physical successor")]
-#[doc = "pkthere-evidence|completion-control-split-phase-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::request_submission_loom::weakened_separate_owner_check_allows_control_phase_reuse"]
+#[doc = "pkthere-evidence|completion-control-split-phase-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_separate_owner_check_allows_control_phase_reuse() {
     control_phase_during_physical_reuse(true);
 }

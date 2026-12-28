@@ -25,7 +25,7 @@ fn armed_client_startup_drop_is_fixed_and_retains_the_exact_publication_owner() 
 
 #[test]
 #[doc = "pkthere-allocation-supplement|client-startup-rejection-finality-v1"]
-#[doc = "pkthere-evidence|client-startup-send-capability-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::client_loop::startup_allocation_tests::client_send_capability_rejection_explicitly_retires_every_startup_owner_without_allocation"]
+#[doc = "pkthere-evidence|client-startup-send-capability-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn client_send_capability_rejection_explicitly_retires_every_startup_owner_without_allocation() {
     let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .expect("bind client startup rejection peer")

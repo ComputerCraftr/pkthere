@@ -63,7 +63,7 @@ impl Drop for LoomSinkV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-finality-producer-drain|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|loom|atomic_core::deferred_publication_loom::production_deferred_final_drain_waits_for_every_registered_producer"]
+#[doc = "pkthere-evidence|diagnostic-finality-producer-drain|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|loom"]
 fn production_deferred_final_drain_waits_for_every_registered_producer() {
     loom::model(|| {
         let finality = Arc::new(
@@ -92,7 +92,7 @@ fn production_deferred_final_drain_waits_for_every_registered_producer() {
 #[should_panic(
     expected = "weakened final drain observed sealed state before producer terminal evidence"
 )]
-#[doc = "pkthere-evidence|diagnostic-finality-producer-drain-weakened|DIAGNOSTIC-SHUTDOWN-FINALITY-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_deferred_final_drain_uses_relaxed_producer_publication"]
+#[doc = "pkthere-evidence|diagnostic-finality-producer-drain-weakened|DIAGNOSTIC-SHUTDOWN-FINALITY-001|negative-control|loom"]
 fn weakened_deferred_final_drain_uses_relaxed_producer_publication() {
     loom::model(|| {
         let terminal_evidence = Arc::new(AtomicU8::new(0));
@@ -121,7 +121,7 @@ fn weakened_deferred_final_drain_uses_relaxed_producer_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-finality-terminal-errors|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|loom|atomic_core::deferred_publication_loom::production_deferred_finality_rejects_duplicate_request_and_producer_underflow"]
+#[doc = "pkthere-evidence|diagnostic-finality-terminal-errors|DIAGNOSTIC-SHUTDOWN-FINALITY-001|production-core|loom"]
 fn production_deferred_finality_rejects_duplicate_request_and_producer_underflow() {
     loom::model(|| {
         let finality =
@@ -142,7 +142,7 @@ fn production_deferred_finality_rejects_duplicate_request_and_producer_underflow
 
 #[test]
 #[should_panic(expected = "weakened finalizer ignored a live producer")]
-#[doc = "pkthere-evidence|diagnostic-finality-weakened-live-producer|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_diagnostic_finalizer_ignores_live_producer_ownership"]
+#[doc = "pkthere-evidence|diagnostic-finality-weakened-live-producer|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_diagnostic_finalizer_ignores_live_producer_ownership() {
     loom::model(|| {
         let finality =
@@ -157,7 +157,7 @@ fn weakened_diagnostic_finalizer_ignores_live_producer_ownership() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-terminal-handoff|SINK-HANDOFF-CORE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_sink_degradation_cannot_be_revived_by_late_handoff"]
+#[doc = "pkthere-evidence|diagnostic-sink-terminal-handoff|SINK-HANDOFF-CORE-001|production-core|loom"]
 fn production_diagnostic_sink_degradation_cannot_be_revived_by_late_handoff() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -188,7 +188,7 @@ fn production_diagnostic_sink_degradation_cannot_be_revived_by_late_handoff() {
 
 #[test]
 #[should_panic(expected = "weakened late handoff revived a terminally degraded sink")]
-#[doc = "pkthere-evidence|diagnostic-sink-terminal-handoff-weakened|SINK-HANDOFF-CORE-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_diagnostic_sink_handoff_overwrites_terminal_degradation"]
+#[doc = "pkthere-evidence|diagnostic-sink-terminal-handoff-weakened|SINK-HANDOFF-CORE-001|negative-control|loom"]
 fn weakened_diagnostic_sink_handoff_overwrites_terminal_degradation() {
     const ACTIVE: u8 = 1;
     const DEGRADED: u8 = 2;
@@ -214,7 +214,7 @@ fn weakened_diagnostic_sink_handoff_overwrites_terminal_degradation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-owner-abandonment-retains|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_sink_owner_abandonment_retains_the_physical_sink"]
+#[doc = "pkthere-evidence|diagnostic-sink-owner-abandonment-retains|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom"]
 fn production_diagnostic_sink_owner_abandonment_retains_the_physical_sink() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -241,7 +241,7 @@ fn production_diagnostic_sink_owner_abandonment_retains_the_physical_sink() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-consumer-panic-retains|SINK-HANDOFF-CORE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_sink_consumer_panic_retains_owner_and_preserves_degradation"]
+#[doc = "pkthere-evidence|diagnostic-sink-consumer-panic-retains|SINK-HANDOFF-CORE-001|production-core|loom"]
 fn production_diagnostic_sink_consumer_panic_retains_owner_and_preserves_degradation() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -271,7 +271,7 @@ fn production_diagnostic_sink_consumer_panic_retains_owner_and_preserves_degrada
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-abandonment-fixed-poison|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_sink_bootstrap_abandonment_poisons_once_and_retains_physical_sink"]
+#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-abandonment-fixed-poison|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom"]
 fn production_diagnostic_sink_bootstrap_abandonment_poisons_once_and_retains_physical_sink() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -291,7 +291,7 @@ fn production_diagnostic_sink_bootstrap_abandonment_poisons_once_and_retains_phy
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-capability-abandonment-fixed|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_sink_degradation_capability_abandonment_is_fixed_and_retained"]
+#[doc = "pkthere-evidence|diagnostic-sink-capability-abandonment-fixed|OUTPUT-SINK-EXCLUSIVE-001|production-core|loom"]
 fn production_diagnostic_sink_degradation_capability_abandonment_is_fixed_and_retained() {
     loom::model(|| {
         reset_sink_capability_abandonments_for_test();
@@ -313,7 +313,7 @@ fn production_diagnostic_sink_degradation_capability_abandonment_is_fixed_and_re
 
 #[test]
 #[should_panic(expected = "weakened capability abandonment lost fixed sink poison")]
-#[doc = "pkthere-evidence|diagnostic-sink-capability-abandonment-weakened|OUTPUT-SINK-EXCLUSIVE-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_diagnostic_sink_capability_release_substitutes_for_abandonment"]
+#[doc = "pkthere-evidence|diagnostic-sink-capability-abandonment-weakened|OUTPUT-SINK-EXCLUSIVE-001|negative-control|loom"]
 fn weakened_diagnostic_sink_capability_release_substitutes_for_abandonment() {
     loom::model(|| {
         let startup = StartupSinkTransactionCoreV1::new(
@@ -333,7 +333,7 @@ fn weakened_diagnostic_sink_capability_release_substitutes_for_abandonment() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-unstarted-cancellation|SINK-HANDOFF-CORE-001|production-core|loom|atomic_core::deferred_publication_loom::production_diagnostic_unstarted_cancellation_retires_once"]
+#[doc = "pkthere-evidence|diagnostic-sink-unstarted-cancellation|SINK-HANDOFF-CORE-001|production-core|loom"]
 fn production_diagnostic_unstarted_cancellation_retires_once() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -357,7 +357,7 @@ fn production_diagnostic_unstarted_cancellation_retires_once() {
 
 #[test]
 #[should_panic(expected = "abandonment cannot substitute for normal unstarted cancellation")]
-#[doc = "pkthere-evidence|diagnostic-sink-unstarted-cancellation-weakened|SINK-HANDOFF-CORE-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_diagnostic_cancellation_abandons_instead_of_retiring"]
+#[doc = "pkthere-evidence|diagnostic-sink-unstarted-cancellation-weakened|SINK-HANDOFF-CORE-001|negative-control|loom"]
 fn weakened_diagnostic_cancellation_abandons_instead_of_retiring() {
     loom::model(|| {
         let drops = sink_evidence_counter();
@@ -381,7 +381,7 @@ fn weakened_diagnostic_cancellation_abandons_instead_of_retiring() {
 
 #[test]
 #[should_panic(expected = "weakened bootstrap Drop destroyed the physical sink")]
-#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-implicit-drop-negative|OUTPUT-SINK-EXCLUSIVE-001|negative-control|loom|atomic_core::deferred_publication_loom::weakened_diagnostic_sink_bootstrap_implicitly_destroys_physical_sink"]
+#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-implicit-drop-negative|OUTPUT-SINK-EXCLUSIVE-001|negative-control|loom"]
 fn weakened_diagnostic_sink_bootstrap_implicitly_destroys_physical_sink() {
     loom::model(|| {
         let drops = sink_evidence_counter();

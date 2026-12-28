@@ -271,21 +271,21 @@ fn model_rejecting_worker_slot(weakened_global_first: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-slot-before-global-fatal|WORKER-RESOURCE-RETURN-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::rejecting_worker_slot_cannot_poison_accepting_global_fatal_publication"]
+#[doc = "pkthere-evidence|worker-slot-before-global-fatal|WORKER-RESOURCE-RETURN-001|production-core|loom"]
 fn rejecting_worker_slot_cannot_poison_accepting_global_fatal_publication() {
     model_rejecting_worker_slot(false);
 }
 
 #[test]
 #[should_panic(expected = "rejecting worker slot poisoned accepting global fatal publication")]
-#[doc = "pkthere-evidence|worker-slot-before-global-fatal-weakened|WORKER-RESOURCE-RETURN-001|negative-control|loom|runtime_domains::shutdown_publication::loom_tests::weakened_global_first_worker_publication_poisoned_shutdown_before_slot_acceptance"]
+#[doc = "pkthere-evidence|worker-slot-before-global-fatal-weakened|WORKER-RESOURCE-RETURN-001|negative-control|loom"]
 fn weakened_global_first_worker_publication_poisoned_shutdown_before_slot_acceptance() {
     model_rejecting_worker_slot(true);
 }
 
 #[cfg(unix)]
 #[test]
-#[doc = "pkthere-evidence|signal-shutdown-fatal-precedence|SHUTDOWN-PUBLICATION-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::received_signal_cannot_replace_concurrent_fatal_cause"]
+#[doc = "pkthere-evidence|signal-shutdown-fatal-precedence|SHUTDOWN-PUBLICATION-001|production-core|loom"]
 fn received_signal_cannot_replace_concurrent_fatal_cause() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -311,7 +311,7 @@ fn received_signal_cannot_replace_concurrent_fatal_cause() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-cause-publication|SHUTDOWN-PUBLICATION-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_shutdown_core_never_exposes_fatal_without_its_cause"]
+#[doc = "pkthere-evidence|shutdown-cause-publication|SHUTDOWN-PUBLICATION-001|production-core|loom"]
 fn production_shutdown_core_never_exposes_fatal_without_its_cause() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -336,7 +336,7 @@ fn production_shutdown_core_never_exposes_fatal_without_its_cause() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-primary-election|SHUTDOWN-PUBLICATION-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_shutdown_core_gives_simultaneous_workers_one_primary_owner"]
+#[doc = "pkthere-evidence|shutdown-primary-election|SHUTDOWN-PUBLICATION-001|production-core|loom"]
 fn production_shutdown_core_gives_simultaneous_workers_one_primary_owner() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -367,7 +367,7 @@ fn production_shutdown_core_gives_simultaneous_workers_one_primary_owner() {
 
 #[test]
 #[should_panic(expected = "weakened shutdown publication exposed fatal state before cause")]
-#[doc = "pkthere-evidence|shutdown-cause-split-weakened|SHUTDOWN-PUBLICATION-001|negative-control|loom|runtime_domains::shutdown_publication::loom_tests::weakened_shutdown_state_before_cause_exposes_unsealed_fatal"]
+#[doc = "pkthere-evidence|shutdown-cause-split-weakened|SHUTDOWN-PUBLICATION-001|negative-control|loom"]
 fn weakened_shutdown_state_before_cause_exposes_unsealed_fatal() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -403,7 +403,7 @@ fn weakened_shutdown_state_before_cause_exposes_unsealed_fatal() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-cleanup-terminal|SUPERVISOR-CLEANUP-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_shutdown_core_requires_cleanup_before_terminal_publication"]
+#[doc = "pkthere-evidence|shutdown-cleanup-terminal|SUPERVISOR-CLEANUP-001|production-core|loom"]
 fn production_shutdown_core_requires_cleanup_before_terminal_publication() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -441,7 +441,7 @@ fn production_shutdown_core_requires_cleanup_before_terminal_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-cleanup-owner|SUPERVISOR-CLEANUP-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_shutdown_core_has_one_cleanup_owner"]
+#[doc = "pkthere-evidence|shutdown-cleanup-owner|SUPERVISOR-CLEANUP-001|production-core|loom"]
 fn production_shutdown_core_has_one_cleanup_owner() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -482,7 +482,7 @@ fn production_shutdown_core_has_one_cleanup_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-completion-final-state|SUPERVISOR-CLEANUP-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_shutdown_core_reloads_fatal_after_supervisor_completion"]
+#[doc = "pkthere-evidence|shutdown-completion-final-state|SUPERVISOR-CLEANUP-001|production-core|loom"]
 fn production_shutdown_core_reloads_fatal_after_supervisor_completion() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -507,7 +507,7 @@ fn production_shutdown_core_reloads_fatal_after_supervisor_completion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-cleanup-panic-secondary|SHUTDOWN-PUBLICATION-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_worker_cleanup_abandonment_publishes_terminal_state"]
+#[doc = "pkthere-evidence|shutdown-cleanup-panic-secondary|SHUTDOWN-PUBLICATION-001|production-core|loom"]
 fn production_worker_cleanup_abandonment_publishes_terminal_state() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -543,7 +543,7 @@ fn production_worker_cleanup_abandonment_publishes_terminal_state() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-cleanup-abandonment-retains-owner|SUPERVISOR-CLEANUP-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_worker_cleanup_abandonment_retains_the_physical_cleanup_owner"]
+#[doc = "pkthere-evidence|shutdown-cleanup-abandonment-retains-owner|SUPERVISOR-CLEANUP-001|production-core|loom"]
 fn production_worker_cleanup_abandonment_retains_the_physical_cleanup_owner() {
     loom::model(|| {
         let shutdown = Arc::new(shutdown());
@@ -580,7 +580,7 @@ fn production_worker_cleanup_abandonment_retains_the_physical_cleanup_owner() {
 
 #[test]
 #[should_panic(expected = "weakened worker cleanup Drop released its physical owner")]
-#[doc = "pkthere-evidence|shutdown-cleanup-abandonment-retention-weakened|SUPERVISOR-CLEANUP-001|negative-control|loom|runtime_domains::shutdown_publication::loom_tests::weakened_worker_cleanup_drop_releases_its_physical_owner"]
+#[doc = "pkthere-evidence|shutdown-cleanup-abandonment-retention-weakened|SUPERVISOR-CLEANUP-001|negative-control|loom"]
 fn weakened_worker_cleanup_drop_releases_its_physical_owner() {
     struct WeakenedCleanupTransactionV1 {
         _cleanup: WorkerTerminationCleanupV1,
@@ -604,7 +604,7 @@ fn weakened_worker_cleanup_drop_releases_its_physical_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-termination-emergency-precedence|SUPERVISOR-CLEANUP-001|production-core|loom|runtime_domains::shutdown_publication::loom_tests::production_worker_termination_preserves_pre_return_emergency_cause"]
+#[doc = "pkthere-evidence|worker-termination-emergency-precedence|SUPERVISOR-CLEANUP-001|production-core|loom"]
 fn production_worker_termination_preserves_pre_return_emergency_cause() {
     loom::model(|| {
         const EMERGENCY_CODE: u64 = 0x51;
@@ -647,7 +647,7 @@ fn production_worker_termination_preserves_pre_return_emergency_cause() {
 
 #[test]
 #[should_panic(expected = "weakened split terminal publication exposed unfinished cleanup")]
-#[doc = "pkthere-evidence|shutdown-terminal-split-weakened|SUPERVISOR-CLEANUP-001|negative-control|loom|runtime_domains::shutdown_publication::loom_tests::weakened_raw_outcome_publication_can_precede_its_cleanup"]
+#[doc = "pkthere-evidence|shutdown-terminal-split-weakened|SUPERVISOR-CLEANUP-001|negative-control|loom"]
 fn weakened_raw_outcome_publication_can_precede_its_cleanup() {
     loom::model(|| {
         let terminal = Arc::new(AtomicU8::new(0));

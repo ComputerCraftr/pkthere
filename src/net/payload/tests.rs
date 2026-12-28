@@ -40,7 +40,7 @@ use std::time::Instant;
 
 #[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-net-payload-packetstatsobligation-drop|drop"]
-#[doc = "pkthere-evidence|packet-stats-obligation-drop-retention|WORKER-PACKET-FINALITY-001|production-core|native|net::payload::tests::packet_stats_obligation_binding_allocates_nothing_and_abandonment_retains_exact_owner"]
+#[doc = "pkthere-evidence|packet-stats-obligation-drop-retention|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn packet_stats_obligation_binding_allocates_nothing_and_abandonment_retains_exact_owner() {
     let physical_owner = std::sync::Arc::new(());
     let owner = RetainedPacketStatsOwnerV1 {
@@ -149,7 +149,7 @@ fn bound_stats_obligation_armed_drop_is_allocation_free_and_retains_all_owners()
 }
 
 #[test]
-#[doc = "pkthere-evidence|packet-stats-retained-retry-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::payload::tests::retained_packet_attempt_retry_and_terminal_stats_finality_allocate_nothing"]
+#[doc = "pkthere-evidence|packet-stats-retained-retry-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|packet-stats-retained-retry-terminal-v1"]
 fn retained_packet_attempt_retry_and_terminal_stats_finality_allocate_nothing() {
     let (_stats, mut recorder) = enabled_stats();

@@ -19,7 +19,7 @@ enum ModeledSendTimeoutOwnerV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-abandonment-retains-owner|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::production_abandoned_handshake_typestate_retains_exact_payload_owner"]
+#[doc = "pkthere-evidence|handshake-abandonment-retains-owner|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn production_abandoned_handshake_typestate_retains_exact_payload_owner() {
     loom::model(|| {
         let payload = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -36,7 +36,7 @@ fn production_abandoned_handshake_typestate_retains_exact_payload_owner() {
 
 #[test]
 #[should_panic(expected = "weakened implicit Drop released the handshake payload owner")]
-#[doc = "pkthere-evidence|handshake-abandonment-retains-owner-weakened|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::weakened_implicit_handshake_drop_releases_payload_owner"]
+#[doc = "pkthere-evidence|handshake-abandonment-retains-owner-weakened|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom"]
 fn weakened_implicit_handshake_drop_releases_payload_owner() {
     loom::model(|| {
         #[must_use]
@@ -58,7 +58,7 @@ fn weakened_implicit_handshake_drop_releases_payload_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-consuming-typestate|HANDSHAKE-ACK-COMMIT-001|production-core|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::production_handshake_typestates_move_one_payload_to_terminal"]
+#[doc = "pkthere-evidence|handshake-consuming-typestate|HANDSHAKE-ACK-COMMIT-001|production-core|loom"]
 fn production_handshake_typestates_move_one_payload_to_terminal() {
     loom::model(|| {
         reset_handshake_resolution_abandonments_v1();
@@ -92,7 +92,7 @@ fn production_handshake_typestates_move_one_payload_to_terminal() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-timeout-send|HANDSHAKE-ACK-COMMIT-001|production-core|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::synchronized_timeout_evidence_cannot_duplicate_send_payload"]
+#[doc = "pkthere-evidence|handshake-timeout-send|HANDSHAKE-ACK-COMMIT-001|production-core|loom"]
 fn synchronized_timeout_evidence_cannot_duplicate_send_payload() {
     loom::model(|| {
         let committing = CommittingHandshakeV1::new(
@@ -121,7 +121,7 @@ fn synchronized_timeout_evidence_cannot_duplicate_send_payload() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-send-timeout-race|HANDSHAKE-ACK-COMMIT-001|production-core|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::production_send_failure_and_timeout_have_one_payload_terminal"]
+#[doc = "pkthere-evidence|handshake-send-timeout-race|HANDSHAKE-ACK-COMMIT-001|production-core|loom"]
 fn production_send_failure_and_timeout_have_one_payload_terminal() {
     loom::model(|| {
         let committing = CommittingHandshakeV1::new(
@@ -187,7 +187,7 @@ fn production_send_failure_and_timeout_have_one_payload_terminal() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-rollback-typestate|HANDSHAKE-ACK-COMMIT-001|production-core|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::rollback_cannot_reuse_consumed_committing_owner"]
+#[doc = "pkthere-evidence|handshake-rollback-typestate|HANDSHAKE-ACK-COMMIT-001|production-core|loom"]
 fn rollback_cannot_reuse_consumed_committing_owner() {
     loom::model(|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -203,7 +203,7 @@ fn rollback_cannot_reuse_consumed_committing_owner() {
 
 #[test]
 #[should_panic(expected = "weakened rollback duplicated payload")]
-#[doc = "pkthere-evidence|handshake-rollback-weakened-duplicate|HANDSHAKE-ACK-COMMIT-001|negative-control|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::weakened_duplicated_committing_owner_terminalizes_payload_twice"]
+#[doc = "pkthere-evidence|handshake-rollback-weakened-duplicate|HANDSHAKE-ACK-COMMIT-001|negative-control|loom"]
 fn weakened_duplicated_committing_owner_terminalizes_payload_twice() {
     loom::model(|| {
         let deadline = std::time::Instant::now();
@@ -224,7 +224,7 @@ fn weakened_duplicated_committing_owner_terminalizes_payload_twice() {
 
 #[test]
 #[should_panic(expected = "HANDSHAKE-COMMIT-CROSS-AUTH-001:mixed-publication")]
-#[doc = "pkthere-evidence|handshake-publication-weakened-split|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::weakened_split_handshake_publication_exposes_mixed_state"]
+#[doc = "pkthere-evidence|handshake-publication-weakened-split|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_split_handshake_publication_exposes_mixed_state() {
     loom::model(|| {
         let manager_visible = Arc::new(AtomicBool::new(false));
@@ -250,7 +250,7 @@ fn weakened_split_handshake_publication_exposes_mixed_state() {
 
 #[test]
 #[should_panic(expected = "weakened shutdown evidence preceded publication")]
-#[doc = "pkthere-evidence|handshake-shutdown-cause-weakened-control|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom|net::flow_state::send_transaction_core::handshake_core::loom_tests::weakened_shutdown_evidence_without_publication_terminalizes_live_handshake"]
+#[doc = "pkthere-evidence|handshake-shutdown-cause-weakened-control|PROCESS-SHUTDOWN-FINALITY-001|negative-control|loom"]
 fn weakened_shutdown_evidence_without_publication_terminalizes_live_handshake() {
     loom::model(|| {
         let shutdown_published = AtomicBool::new(false);

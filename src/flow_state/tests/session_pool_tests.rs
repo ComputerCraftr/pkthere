@@ -20,7 +20,7 @@ use crate::worker_support::admission_test_support::test_config;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|icmp-sync-transmit-runway-gate|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::tests::session_pool_tests::synchronized_runway_uses_only_exact_transmit_ready_generations"]
+#[doc = "pkthere-evidence|icmp-sync-transmit-runway-gate|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn synchronized_runway_uses_only_exact_transmit_ready_generations() {
     let receive_only = SessionPoolStateSnapshot {
         transmit_ready: 1,
@@ -182,7 +182,7 @@ fn successful_retry_after_loss_publishes_one_ready_reserve_session() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-runway-handoff-admission-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::tests::session_pool_tests::published_startup_runway_survives_handoff_but_not_flow_reset"]
+#[doc = "pkthere-evidence|icmp-runway-handoff-admission-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn published_startup_runway_survives_handoff_but_not_flow_reset() {
     let state = FlowRuntimeStateV1::with_ready_session_target(4);
     let active = SessionId::new(17).expect("active session");

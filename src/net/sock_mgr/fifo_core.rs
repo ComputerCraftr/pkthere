@@ -430,20 +430,20 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-immediate-backpressure|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::nonblocking_retries_preserve_bounded_fifo_capacity"]
+    #[doc = "pkthere-evidence|fifo-immediate-backpressure|FIFO-RESERVATION-001|production-core|loom"]
     fn nonblocking_retries_preserve_bounded_fifo_capacity() {
         check_immediate_retry_backpressure(true);
     }
 
     #[test]
     #[should_panic(expected = "nonblocking retry exhausted FIFO cancellation storage")]
-    #[doc = "pkthere-evidence|fifo-immediate-backpressure-weakened|FIFO-RESERVATION-001|negative-control|loom|net::sock_mgr::fifo_core::fifo_core_loom::weakened_nonblocking_retries_exhaust_cancellation_storage"]
+    #[doc = "pkthere-evidence|fifo-immediate-backpressure-weakened|FIFO-RESERVATION-001|negative-control|loom"]
     fn weakened_nonblocking_retries_exhaust_cancellation_storage() {
         check_immediate_retry_backpressure(false);
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-lease-explicit-completion|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_lease_explicit_completion_cannot_double_release"]
+    #[doc = "pkthere-evidence|fifo-lease-explicit-completion|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_lease_explicit_completion_cannot_double_release() {
         loom::model(|| {
             let core = core::<3>();
@@ -457,7 +457,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-lease-fatal-drop|FATAL-SHUTDOWN-LIVENESS|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_lease_armed_drop_poison_closes_without_serving_successor"]
+    #[doc = "pkthere-evidence|fifo-lease-fatal-drop|FATAL-SHUTDOWN-LIVENESS|production-core|loom"]
     fn production_fifo_lease_armed_drop_poison_closes_without_serving_successor() {
         loom::model(|| {
             let core = core::<3>();
@@ -480,7 +480,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-fatal-cancelled-prefix|FATAL-SHUTDOWN-LIVENESS|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_fatal_abandon_never_drains_cancelled_successors"]
+    #[doc = "pkthere-evidence|fifo-fatal-cancelled-prefix|FATAL-SHUTDOWN-LIVENESS|production-core|loom"]
     fn production_fifo_fatal_abandon_never_drains_cancelled_successors() {
         loom::model(|| {
             let core = core::<4>();
@@ -502,7 +502,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-fatal-waiter-wake|FATAL-SHUTDOWN-LIVENESS|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_waiter_racing_fatal_abandon_can_only_stop"]
+    #[doc = "pkthere-evidence|fifo-fatal-waiter-wake|FATAL-SHUTDOWN-LIVENESS|production-core|loom"]
     fn production_fifo_waiter_racing_fatal_abandon_can_only_stop() {
         loom::model(|| {
             let core = Arc::new(core::<3>());
@@ -541,7 +541,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-core-unique-ticket|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_core_allocates_unique_bounded_tickets"]
+    #[doc = "pkthere-evidence|fifo-core-unique-ticket|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_core_allocates_unique_bounded_tickets() {
         loom::model(|| {
             let core = Arc::new(core::<2>());
@@ -568,7 +568,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-cancellation-release|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_core_cancellation_and_release_cannot_strand_successor"]
+    #[doc = "pkthere-evidence|fifo-cancellation-release|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_core_cancellation_and_release_cannot_strand_successor() {
         loom::model(|| {
             let core = Arc::new(core::<3>());
@@ -598,7 +598,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-ticket-allocation|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_allocation_cannot_observe_a_false_exhaustion_during_progress"]
+    #[doc = "pkthere-evidence|fifo-ticket-allocation|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_allocation_cannot_observe_a_false_exhaustion_during_progress() {
         loom::model(|| {
             let core = Arc::new(core::<3>());
@@ -629,7 +629,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-foreign-release|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_core_wrong_owner_cannot_release_current_ticket"]
+    #[doc = "pkthere-evidence|fifo-foreign-release|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_core_wrong_owner_cannot_release_current_ticket() {
         loom::model(|| {
             let core = core::<2>();
@@ -644,7 +644,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-contiguous-cancellation|FIFO-RESERVATION-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_core_current_cancellation_drains_cancelled_successor"]
+    #[doc = "pkthere-evidence|fifo-contiguous-cancellation|FIFO-RESERVATION-001|production-core|loom"]
     fn production_fifo_core_current_cancellation_drains_cancelled_successor() {
         loom::model(|| {
             let core = core::<4>();
@@ -662,7 +662,7 @@ mod fifo_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened non-atomic FIFO allocation duplicated a live ticket")]
-    #[doc = "pkthere-evidence|fifo-ticket-allocation-weakened|FIFO-RESERVATION-001|negative-control|loom|net::sock_mgr::fifo_core::fifo_core_loom::weakened_non_atomic_ticket_allocation_duplicates_a_live_reservation"]
+    #[doc = "pkthere-evidence|fifo-ticket-allocation-weakened|FIFO-RESERVATION-001|negative-control|loom"]
     fn weakened_non_atomic_ticket_allocation_duplicates_a_live_reservation() {
         loom::model(|| {
             let core = Arc::new(core::<2>());
@@ -702,7 +702,7 @@ mod fifo_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened FIFO release lost the last-owner wake generation")]
-    #[doc = "pkthere-evidence|fifo-wake-generation-weakened|WRITER-PROGRESS-001|negative-control|loom|net::sock_mgr::fifo_core::fifo_core_loom::weakened_release_without_wake_generation_strands_the_ready_successor"]
+    #[doc = "pkthere-evidence|fifo-wake-generation-weakened|WRITER-PROGRESS-001|negative-control|loom"]
     fn weakened_release_without_wake_generation_strands_the_ready_successor() {
         loom::model(|| {
             let core = Arc::new(core::<2>());
@@ -738,7 +738,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-wake-generation|WRITER-PROGRESS-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_reservation_wake_generation_closes_last_owner_race"]
+    #[doc = "pkthere-evidence|fifo-wake-generation|WRITER-PROGRESS-001|production-core|loom"]
     fn production_fifo_reservation_wake_generation_closes_last_owner_race() {
         loom::model(|| {
             let core = Arc::new(core::<3>());
@@ -776,7 +776,7 @@ mod fifo_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|fifo-shutdown-cancellation|WRITER-PROGRESS-001|production-core|loom|net::sock_mgr::fifo_core::fifo_core_loom::production_fifo_reservation_shutdown_prevents_new_ownership"]
+    #[doc = "pkthere-evidence|fifo-shutdown-cancellation|WRITER-PROGRESS-001|production-core|loom"]
     fn production_fifo_reservation_shutdown_prevents_new_ownership() {
         loom::model(|| {
             let core = core::<2>();

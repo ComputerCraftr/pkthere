@@ -5,7 +5,7 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|wake-publication-clear-recheck|WAKE-PROTOCOL-001|production-core|loom|atomic_core::wake_loom::primitive_wake_pending_clear_requires_authoritative_recheck"]
+#[doc = "pkthere-evidence|wake-publication-clear-recheck|WAKE-PROTOCOL-001|production-core|loom"]
 fn primitive_wake_pending_clear_requires_authoritative_recheck() {
     loom::model(|| {
         let wake_state = Arc::new(AtomicU64::new(1));
@@ -36,7 +36,7 @@ fn primitive_wake_pending_clear_requires_authoritative_recheck() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|wake-publication-owner-finality|WAKE-PROTOCOL-001|production-core|loom|atomic_core::wake_loom::production_wake_owner_prevents_stable_drain_until_enqueue_completes"]
+#[doc = "pkthere-evidence|wake-publication-owner-finality|WAKE-PROTOCOL-001|production-core|loom"]
 fn production_wake_owner_prevents_stable_drain_until_enqueue_completes() {
     loom::model(|| {
         let wake_state = AtomicU64::new(0);
@@ -54,7 +54,7 @@ fn production_wake_owner_prevents_stable_drain_until_enqueue_completes() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|wake-publication-abandonment|WAKE-PROTOCOL-001|primitive-only|loom|atomic_core::wake_loom::production_abandoned_wake_owner_never_reopens_normal_publication"]
+#[doc = "pkthere-evidence|wake-publication-abandonment|WAKE-PROTOCOL-001|primitive-only|loom"]
 fn production_abandoned_wake_owner_never_reopens_normal_publication() {
     loom::model(|| {
         let wake_state = AtomicU64::new(0);
@@ -73,7 +73,7 @@ fn production_abandoned_wake_owner_never_reopens_normal_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|wake-publication-completion-race|WAKE-PROTOCOL-001|production-core|loom|atomic_core::wake_loom::production_wake_completion_racing_drain_never_reports_false_stability"]
+#[doc = "pkthere-evidence|wake-publication-completion-race|WAKE-PROTOCOL-001|production-core|loom"]
 fn production_wake_completion_racing_drain_never_reports_false_stability() {
     loom::model(|| {
         let wake_state = Arc::new(AtomicU64::new(0));
@@ -100,7 +100,7 @@ fn production_wake_completion_racing_drain_never_reports_false_stability() {
 
 #[test]
 #[should_panic(expected = "detached wake result crossed publication owners")]
-#[doc = "pkthere-evidence|wake-publication-bound-result-weakened|WAKE-PROTOCOL-001|negative-control|loom|atomic_core::wake_loom::weakened_detached_wake_result_can_cross_publication_owners"]
+#[doc = "pkthere-evidence|wake-publication-bound-result-weakened|WAKE-PROTOCOL-001|negative-control|loom"]
 fn weakened_detached_wake_result_can_cross_publication_owners() {
     loom::model(|| {
         let first = AtomicU64::new(0);

@@ -317,7 +317,7 @@ fn listener_reresolve_uses_logical_endpoint_refresh_rules() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reresolve-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::tests::preflighted_reresolve_publication_allocates_nothing_after_gate_closure"]
+#[doc = "pkthere-evidence|reresolve-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|reresolve-publication-gate-v1"]
 fn preflighted_reresolve_publication_allocates_nothing_after_gate_closure() {
     let mut manager = make_mgr_with_slot(0);

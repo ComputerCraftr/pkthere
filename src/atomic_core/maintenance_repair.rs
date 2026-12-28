@@ -176,14 +176,14 @@ mod models {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|maintenance-snapshot-invalidation-epoch|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom|atomic_core::maintenance_repair::models::repair_preserves_overlapping_pool_invalidation"]
+    #[doc = "pkthere-evidence|maintenance-snapshot-invalidation-epoch|ATOMIC-PUBLICATION-CATALOG-001|production-core|loom"]
     fn repair_preserves_overlapping_pool_invalidation() {
         overlapping_snapshot_and_invalidation(false);
     }
 
     #[test]
     #[should_panic(expected = "maintenance repair certified a pre-invalidation deadline")]
-    #[doc = "pkthere-evidence|maintenance-late-epoch-weakened|ATOMIC-PUBLICATION-CATALOG-001|negative-control|loom|atomic_core::maintenance_repair::models::weakened_post_snapshot_epoch_swallows_invalidation"]
+    #[doc = "pkthere-evidence|maintenance-late-epoch-weakened|ATOMIC-PUBLICATION-CATALOG-001|negative-control|loom"]
     fn weakened_post_snapshot_epoch_swallows_invalidation() {
         overlapping_snapshot_and_invalidation(true);
     }

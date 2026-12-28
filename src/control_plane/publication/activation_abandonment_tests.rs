@@ -130,7 +130,7 @@ fn bound_generation_fatal_precondition_retains_without_allocation_or_drop_cleanu
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-publication-service-no-allocation|HOTPATH-ALLOC-001|production-core|native|control_plane::publication::activation_abandonment_tests::worker_publication_service_allocates_nothing_after_workspace_construction"]
+#[doc = "pkthere-evidence|worker-publication-service-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|worker-publication-service-v1"]
 fn worker_publication_service_allocates_nothing_after_workspace_construction() {
     let mut coordinator = WorkerSendPublicationCoordinatorV1::new(Vec::new());

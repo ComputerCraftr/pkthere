@@ -26,7 +26,7 @@ use crate::net::payload::BufferedPayload;
 use crate::net::payload::PayloadEvent;
 use crate::stats::Stats;
 #[test]
-#[doc = "pkthere-evidence|worker-transition-bound-packet-zero-allocation|LIFECYCLE-API-SURFACE-001|production-core|native|net::packet_transaction::client_loop::tests::worker_shutdown_excludes_the_actual_locally_retained_transition_packet"]
+#[doc = "pkthere-evidence|worker-transition-bound-packet-zero-allocation|LIFECYCLE-API-SURFACE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-client-loop-worker-transitions-clientflowworkertransition-drop|drop"]
 fn worker_shutdown_excludes_the_actual_locally_retained_transition_packet() {
     let flow = std::sync::Arc::new(FlowRuntimeStateV1::new());
@@ -136,7 +136,7 @@ fn client_flow_orderly_shutdown_releases_the_exact_worker_lane() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-slot-unsubmitted-packet-finality|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::packet_transaction::client_loop::tests::unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry"]
+#[doc = "pkthere-evidence|sync-slot-unsubmitted-packet-finality|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 #[doc = "pkthere-miri|Synchronized slot and packet custody terminalize together exactly once|pkthere|--bin|pkthere|net::packet_transaction::client_loop::tests::unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry"]
 fn unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry() {
     let mut bootstrap = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1))
@@ -184,7 +184,7 @@ fn unsubmitted_slot_restores_the_exact_worker_local_packet_before_retry() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|retained-user-datagram-freshness|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::packet_transaction::client_loop::tests::udp_and_icmp_retained_datagrams_share_original_receive_time_freshness"]
+#[doc = "pkthere-evidence|retained-user-datagram-freshness|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn udp_and_icmp_retained_datagrams_share_original_receive_time_freshness() {
     let received = std::time::Instant::now();
     let freshness = std::time::Duration::from_millis(10);
@@ -217,7 +217,7 @@ fn udp_and_icmp_retained_datagrams_share_original_receive_time_freshness() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|activated-publication-race-freshness|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::packet_transaction::client_loop::tests::publication_contention_restores_the_same_packet_identity_and_receive_time"]
+#[doc = "pkthere-evidence|activated-publication-race-freshness|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn publication_contention_restores_the_same_packet_identity_and_receive_time() {
     let received_at = std::time::Instant::now();
     let flow = Udp(LogicalEndpoint::from_socket_addr(
@@ -241,7 +241,7 @@ fn publication_contention_restores_the_same_packet_identity_and_receive_time() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|admitted-packet-freshness-identity|PACKET-SUPERSESSION-ADMISSION-001|production-core|native|net::packet_transaction::client_loop::tests::freshness_replacement_requires_same_admitted_flow_session_and_user_payload"]
+#[doc = "pkthere-evidence|admitted-packet-freshness-identity|PACKET-SUPERSESSION-ADMISSION-001|production-core|native"]
 fn freshness_replacement_requires_same_admitted_flow_session_and_user_payload() {
     let source =
         LogicalEndpoint::from_socket_addr("127.0.0.1:40100".parse().expect("source endpoint"));

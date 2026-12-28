@@ -628,7 +628,7 @@ mod receiver_slot_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receiver-registry-competing-staged-publications|WORKER-SEND-PUBLICATION-001|production-core|loom|net::sock_mgr::receiver_slot::receiver_slot_loom::production_receiver_registry_gives_competing_staged_publications_one_winner"]
+    #[doc = "pkthere-evidence|receiver-registry-competing-staged-publications|WORKER-SEND-PUBLICATION-001|production-core|loom"]
     fn production_receiver_registry_gives_competing_staged_publications_one_winner() {
         receiver_model(|| {
             let first = socket(ReceiverRole::Upstream, 1);
@@ -725,7 +725,7 @@ mod receiver_slot_loom {
 
     #[test]
     #[should_panic(expected = "weakened staged publication overwrote an occupied receiver slot")]
-    #[doc = "pkthere-evidence|receiver-registry-competing-staged-weakened|WORKER-SEND-PUBLICATION-001|negative-control|loom|net::sock_mgr::receiver_slot::receiver_slot_loom::weakened_receiver_registry_without_generation_revalidation_overwrites_pending_owner"]
+    #[doc = "pkthere-evidence|receiver-registry-competing-staged-weakened|WORKER-SEND-PUBLICATION-001|negative-control|loom"]
     fn weakened_receiver_registry_without_generation_revalidation_overwrites_pending_owner() {
         loom::model(|| {
             let pending = Arc::new(AtomicUsize::new(0));
@@ -821,7 +821,7 @@ mod receiver_slot_unit_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|receiver-unified-publication-native|WORKER-SEND-PUBLICATION-001|production-core|native|net::sock_mgr::receiver_slot::receiver_slot_unit_tests::receiver_replacement_is_inert_until_the_outer_worker_transaction_installs_it"]
+    #[doc = "pkthere-evidence|receiver-unified-publication-native|WORKER-SEND-PUBLICATION-001|production-core|native"]
     fn receiver_replacement_is_inert_until_the_outer_worker_transaction_installs_it() {
         let first = socket(ReceiverRole::Listener, 1);
         let mut registry = ReceiverRegistryV1::new(&first);

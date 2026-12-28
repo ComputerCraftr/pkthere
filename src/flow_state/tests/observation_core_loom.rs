@@ -71,7 +71,7 @@ impl AtomicObservationWord for LoomObservationAtomic {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-receive-timeout|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_receive_and_timeout_never_expose_partial_binding"]
+#[doc = "pkthere-evidence|observation-lifecycle-receive-timeout|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_receive_and_timeout_never_expose_partial_binding() {
     loom::model(|| {
         let core = Arc::new(observation_core::<2>());
@@ -100,7 +100,7 @@ fn production_observation_receive_and_timeout_never_expose_partial_binding() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-receive-failure|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_receive_failure_consumes_the_poll_terminal"]
+#[doc = "pkthere-evidence|observation-lifecycle-receive-failure|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_receive_failure_consumes_the_poll_terminal() {
     loom::model(|| {
         let core = observation_core::<1>();
@@ -115,7 +115,7 @@ fn production_observation_receive_failure_consumes_the_poll_terminal() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-overlapping-writer|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_lifecycle_rejects_overlapping_lane_writers"]
+#[doc = "pkthere-evidence|observation-overlapping-writer|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_lifecycle_rejects_overlapping_lane_writers() {
     loom::model(|| {
         let core = Arc::new(observation_core::<1>());
@@ -146,7 +146,7 @@ fn production_observation_lifecycle_rejects_overlapping_lane_writers() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-unrelated-clear|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_unrelated_receive_consumes_into_cleared_terminal_state"]
+#[doc = "pkthere-evidence|observation-lifecycle-unrelated-clear|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_unrelated_receive_consumes_into_cleared_terminal_state() {
     loom::model(|| {
         let core = observation_core::<1>();
@@ -161,7 +161,7 @@ fn production_observation_unrelated_receive_consumes_into_cleared_terminal_state
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-exact-expiry|ICMP-OBS-BINDING-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_expiry_requires_the_exact_binding_and_predeadline_receive"]
+#[doc = "pkthere-evidence|observation-lifecycle-exact-expiry|ICMP-OBS-BINDING-001|production-core|loom"]
 fn production_observation_expiry_requires_the_exact_binding_and_predeadline_receive() {
     loom::model(|| {
         let core = Arc::new(observation_core::<2>());
@@ -214,7 +214,7 @@ fn production_observation_expiry_requires_the_exact_binding_and_predeadline_rece
 
 #[test]
 #[should_panic(expected = "weakened observation binding accepted a foreign ICMP identity")]
-#[doc = "pkthere-evidence|observation-binding-truncated-weakened|ICMP-OBS-BINDING-001|negative-control|loom|net::flow_state::tests::observation_core_loom::weakened_observation_binding_omits_final_identity_word"]
+#[doc = "pkthere-evidence|observation-binding-truncated-weakened|ICMP-OBS-BINDING-001|negative-control|loom"]
 fn weakened_observation_binding_omits_final_identity_word() {
     loom::model(|| {
         let core = observation_core::<2>();
@@ -233,7 +233,7 @@ fn weakened_observation_binding_omits_final_identity_word() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-unwind|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_unwind_retains_lane_and_excludes_successor"]
+#[doc = "pkthere-evidence|observation-lifecycle-unwind|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_unwind_retains_lane_and_excludes_successor() {
     loom::model(|| {
         let core = Arc::new(observation_core::<1>());
@@ -255,7 +255,7 @@ fn production_observation_unwind_retains_lane_and_excludes_successor() {
 
 #[test]
 #[should_panic(expected = "weakened abandonment clearing admitted a successor")]
-#[doc = "pkthere-evidence|observation-lifecycle-weakened-abandon-clear|CONTROL-OBSERVATION-TRANSACTION-001|negative-control|loom|net::flow_state::tests::observation_core_loom::weakened_treating_abandonment_as_receive_unavailable_would_admit_a_successor"]
+#[doc = "pkthere-evidence|observation-lifecycle-weakened-abandon-clear|CONTROL-OBSERVATION-TRANSACTION-001|negative-control|loom"]
 fn weakened_treating_abandonment_as_receive_unavailable_would_admit_a_successor() {
     loom::model(|| {
         let core = observation_core::<1>();
@@ -273,7 +273,7 @@ fn weakened_treating_abandonment_as_receive_unavailable_would_admit_a_successor(
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-lifecycle-generation-exhaustion|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom|net::flow_state::tests::observation_core_loom::production_observation_generation_exhaustion_returns_no_owner"]
+#[doc = "pkthere-evidence|observation-lifecycle-generation-exhaustion|CONTROL-OBSERVATION-TRANSACTION-001|production-core|loom"]
 fn production_observation_generation_exhaustion_returns_no_owner() {
     loom::model(|| {
         let core = observation_core_with_maximum::<1>(1);

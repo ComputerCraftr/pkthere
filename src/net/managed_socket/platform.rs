@@ -751,7 +751,7 @@ mod budget_tests {
     use std::time::Duration;
 
     #[test]
-    #[doc = "pkthere-evidence|coarse-readiness-wait-slot-budget|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::managed_socket::platform::budget_tests::coarse_poll_never_rounds_beyond_the_absolute_wait_budget"]
+    #[doc = "pkthere-evidence|coarse-readiness-wait-slot-budget|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn coarse_poll_never_rounds_beyond_the_absolute_wait_budget() {
         for nanos in [
             0, 1, 62_500, 250_000, 999_999, 1_000_000, 1_000_001, 3_500_000,

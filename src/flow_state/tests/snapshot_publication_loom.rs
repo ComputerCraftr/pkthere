@@ -29,7 +29,7 @@ impl LoomSlot {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-snapshot|ATOMIC-PUB-001|production-core|loom|net::flow_state::tests::snapshot_publication_loom::packed_identity_publishes_generation_and_slot_together"]
+#[doc = "pkthere-evidence|flow-snapshot|ATOMIC-PUB-001|production-core|loom"]
 fn packed_identity_publishes_generation_and_slot_together() {
     loom::model(|| {
         let core = Arc::new(PackedSnapshotPublicationCoreV1 {
@@ -51,7 +51,7 @@ fn packed_identity_publishes_generation_and_slot_together() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-snapshot-stale-generation|ATOMIC-PUB-001|production-core|loom|net::flow_state::tests::snapshot_publication_loom::stale_generation_cannot_read_reused_slot"]
+#[doc = "pkthere-evidence|flow-snapshot-stale-generation|ATOMIC-PUB-001|production-core|loom"]
 fn stale_generation_cannot_read_reused_slot() {
     loom::model(|| {
         let core = Arc::new(PackedSnapshotPublicationCoreV1 {
@@ -77,7 +77,7 @@ fn stale_generation_cannot_read_reused_slot() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-snapshot-gate-drain|ATOMIC-PUB-001|production-core|loom|net::flow_state::tests::snapshot_publication_loom::production_gate_drain_prevents_snapshot_slot_reuse_under_a_reader"]
+#[doc = "pkthere-evidence|flow-snapshot-gate-drain|ATOMIC-PUB-001|production-core|loom"]
 fn production_gate_drain_prevents_snapshot_slot_reuse_under_a_reader() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -146,7 +146,7 @@ fn production_gate_drain_prevents_snapshot_slot_reuse_under_a_reader() {
 
 #[test]
 #[should_panic(expected = "weakened split snapshot publication exposed stale slot contents")]
-#[doc = "pkthere-evidence|flow-snapshot-split-publication-weakened|ATOMIC-PUB-001|negative-control|loom|net::flow_state::tests::snapshot_publication_loom::weakened_snapshot_identity_before_slot_exposes_stale_contents"]
+#[doc = "pkthere-evidence|flow-snapshot-split-publication-weakened|ATOMIC-PUB-001|negative-control|loom"]
 fn weakened_snapshot_identity_before_slot_exposes_stale_contents() {
     loom::model(|| {
         let core = Arc::new(PackedSnapshotPublicationCoreV1 {

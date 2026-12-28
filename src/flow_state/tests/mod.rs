@@ -403,7 +403,7 @@ fn topology_publication_preserves_activity_but_reset_starts_a_new_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-flow-binding-generation|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::flow_state::tests::flow_binding_generation_ignores_republication_and_advances_on_reset"]
+#[doc = "pkthere-evidence|sync-payload-flow-binding-generation|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn flow_binding_generation_ignores_republication_and_advances_on_reset() {
     let state = FlowRuntimeStateV1::new();
     let flow = ClientFlowKey::Icmp(LogicalEndpoint::from_v4(Ipv4Addr::LOCALHOST, 2003));
@@ -498,7 +498,7 @@ fn reply_id_handshake_preserves_zero_length_first_payload_until_ack() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-payload-publication-gate|WORKER-SEND-PUBLICATION-001|production-core|native|net::flow_state::tests::post_manager_payload_is_not_sendable_before_worker_publication_ack"]
+#[doc = "pkthere-evidence|handshake-payload-publication-gate|WORKER-SEND-PUBLICATION-001|production-core|native"]
 fn post_manager_payload_is_not_sendable_before_worker_publication_ack() {
     const INSTANCE: u64 = 118;
     let state = Arc::new(FlowRuntimeStateV1::new());
@@ -666,7 +666,7 @@ fn reset_during_payload_send_preserves_the_lease_until_completion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-reservation-consuming|RESERVATION-TYPESTATE-001|production-core|native|net::flow_state::tests::client_flow_reservation_finish_is_consuming"]
+#[doc = "pkthere-evidence|flow-reservation-consuming|RESERVATION-TYPESTATE-001|production-core|native"]
 #[doc = "pkthere-miri|Client flow reservation normal terminal releases its exact state topology and FIFO owners once|pkthere|--bin|pkthere|net::flow_state::tests::client_flow_reservation_finish_is_consuming"]
 fn client_flow_reservation_finish_is_consuming() {
     let state = FlowRuntimeStateV1::for_single_owner_test();
@@ -708,7 +708,7 @@ fn client_flow_try_reservation_returns_without_waiting_for_live_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-reservation-unwind|RESERVATION-TYPESTATE-001|production-core|native|net::flow_state::tests::client_flow_reservation_unwind_retains_authority_and_rejects_successor"]
+#[doc = "pkthere-evidence|flow-reservation-unwind|RESERVATION-TYPESTATE-001|production-core|native"]
 fn client_flow_reservation_unwind_retains_authority_and_rejects_successor() {
     let state = FlowRuntimeStateV1::new();
     let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

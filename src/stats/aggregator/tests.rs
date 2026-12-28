@@ -565,7 +565,7 @@ fn ordered_latency_merges_workers_by_timestamp_not_drain_order() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-delayed-consumer-bounded-loss|STATS-FRONTIER-CERTIFICATION-001|production-core|native|stats::aggregator::tests::stalled_consumer_preserves_order_and_loss_evidence_after_recovery"]
+#[doc = "pkthere-evidence|stats-delayed-consumer-bounded-loss|STATS-FRONTIER-CERTIFICATION-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|stats-stalled-consumer-bounded-loss-v1"]
 fn stalled_consumer_preserves_order_and_loss_evidence_after_recovery() {
     let (stats, mut recorders, shared, bootstrap) = enabled_stats(1);

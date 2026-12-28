@@ -1120,7 +1120,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
-    #[doc = "pkthere-evidence|persistent-tunneled-data-relay-finality-native|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::packet_transaction::dispatch::custody_iteration::tests::persistent_tunneled_data_cancellation_consumes_its_bound_relay_once"]
+    #[doc = "pkthere-evidence|persistent-tunneled-data-relay-finality-native|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
     fn persistent_tunneled_data_cancellation_consumes_its_bound_relay_once() {
         for scenario in [
             Scenario::RelayCancel,
@@ -1133,7 +1133,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-tunneled-data-relay-finality|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::persistent_tunneled_data_retirement_keeps_exact_relay_finality"]
+    #[doc = "pkthere-evidence|persistent-tunneled-data-relay-finality|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
     fn persistent_tunneled_data_retirement_keeps_exact_relay_finality() {
         for scenario in [
             Scenario::RelayCancel,
@@ -1183,7 +1183,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-ready-publication-keeps-active-owner|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::actual_ready_publication_preserves_active_prepared_backend_eligibility"]
+    #[doc = "pkthere-evidence|persistent-ready-publication-keeps-active-owner|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
     fn actual_ready_publication_preserves_active_prepared_backend_eligibility() {
         check_ready_publication(false);
     }
@@ -1191,7 +1191,7 @@ mod tests {
     #[cfg(loom)]
     #[test]
     #[should_panic(expected = "ready-only publication invalidated the active prepared owner")]
-    #[doc = "pkthere-evidence|persistent-ready-aggregate-epoch-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|net::packet_transaction::dispatch::custody_iteration::tests::aggregate_epoch_equality_wrongly_invalidates_active_prepared_owner"]
+    #[doc = "pkthere-evidence|persistent-ready-aggregate-epoch-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
     fn aggregate_epoch_equality_wrongly_invalidates_active_prepared_owner() {
         check_ready_publication(true);
     }
@@ -1206,7 +1206,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-control-exact-task-completion|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::retained_control_completion_consumes_exact_published_task"]
+    #[doc = "pkthere-evidence|persistent-control-exact-task-completion|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
     fn retained_control_completion_consumes_exact_published_task() {
         for scenario in [Scenario::ControlCancel, Scenario::ControlExecute] {
             let mut model = loom::model::Builder::new();
@@ -1247,7 +1247,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-actual-reset-stale-owner-exclusion|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::actual_reset_publication_excludes_stale_prepared_generation_before_backend"]
+    #[doc = "pkthere-evidence|persistent-actual-reset-stale-owner-exclusion|LIFECYCLE-API-SURFACE-001|production-core|loom"]
     fn actual_reset_publication_excludes_stale_prepared_generation_before_backend() {
         // Full setup, actual reset, and all diagnostic endpoint retirement
         // exceed Loom's default 1,000 branches; no actor or iteration is excluded.
@@ -1270,7 +1270,7 @@ mod tests {
     #[cfg(loom)]
     #[test]
     #[should_panic(expected = "stale prepared generation reached actual backend execution")]
-    #[doc = "pkthere-evidence|persistent-stale-revalidation-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|net::packet_transaction::dispatch::custody_iteration::tests::weakened_revalidation_allows_stale_preparation_to_reach_actual_backend"]
+    #[doc = "pkthere-evidence|persistent-stale-revalidation-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
     fn weakened_revalidation_allows_stale_preparation_to_reach_actual_backend() {
         let mut model = loom::model::Builder::new();
         model.max_branches = 2_000;
@@ -1290,7 +1290,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-expired-backend-stage-finality|PIPELINE-PARTICIPATION-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::expired_actual_custody_backend_balances_send_stage_without_submission"]
+    #[doc = "pkthere-evidence|persistent-expired-backend-stage-finality|PIPELINE-PARTICIPATION-001|production-core|loom"]
     fn expired_actual_custody_backend_balances_send_stage_without_submission() {
         loom::model(|| {
             assert!(
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|persistent-worker-iteration-composition|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::dispatch::custody_iteration::tests::persistent_worker_iteration_keeps_ready_packet_and_control_progress"]
+    #[doc = "pkthere-evidence|persistent-worker-iteration-composition|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
     fn persistent_worker_iteration_keeps_ready_packet_and_control_progress() {
         check_iteration_composition(false);
     }
@@ -1316,7 +1316,7 @@ mod tests {
     #[should_panic(
         expected = "persistent worker iteration left ready packet/control obligations unserviced"
     )]
-    #[doc = "pkthere-evidence|persistent-worker-iteration-continuous-wait-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|net::packet_transaction::dispatch::custody_iteration::tests::continuous_wait_starves_real_packet_and_control_owners"]
+    #[doc = "pkthere-evidence|persistent-worker-iteration-continuous-wait-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
     fn continuous_wait_starves_real_packet_and_control_owners() {
         check_iteration_composition(true);
     }

@@ -60,7 +60,7 @@ fn manager() -> SocketManager {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-task-post-publication-worker-wake-bounded|ICMP-SESSION-RESERVE-CAPACITY-001|bounded-model|loom|control_plane::session_controls::send_publication_loom::production_reserve_task_publication_wakes_worker_after_empty_prepublication_poll"]
+#[doc = "pkthere-evidence|reserve-task-post-publication-worker-wake-bounded|ICMP-SESSION-RESERVE-CAPACITY-001|bounded-model|loom"]
 fn production_reserve_task_publication_wakes_worker_after_empty_prepublication_poll() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
@@ -81,7 +81,7 @@ fn production_reserve_task_publication_wakes_worker_after_empty_prepublication_p
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-task-post-publication-worker-wake-deep|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::send_publication_loom::production_reserve_task_publication_wake_core_survives_old_wake_drain"]
+#[doc = "pkthere-evidence|reserve-task-post-publication-worker-wake-deep|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn production_reserve_task_publication_wake_core_survives_old_wake_drain() {
     loom::model(|| {
         let durable_task = loom::sync::Arc::new(AtomicBool::new(false));
@@ -267,7 +267,7 @@ fn run_reserve_task_publication_wake() {
 
 #[test]
 #[should_panic(expected = "weakened queued reserve task had no bound post-publication wake")]
-#[doc = "pkthere-evidence|reserve-task-publication-without-bound-wake-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|control_plane::session_controls::send_publication_loom::weakened_queued_reserve_task_without_bound_wake_strands_worker"]
+#[doc = "pkthere-evidence|reserve-task-publication-without-bound-wake-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
 fn weakened_queued_reserve_task_without_bound_wake_strands_worker() {
     let result = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)

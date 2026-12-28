@@ -87,7 +87,7 @@ fn published_state() -> (
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-send-publication-physical-ack-native|WORKER-SEND-PUBLICATION-001|production-core|native|net::packet_transaction::context::worker_state_publication_tests::replacement_ack_transfers_old_physical_resources_before_next_generation"]
+#[doc = "pkthere-evidence|worker-send-publication-physical-ack-native|WORKER-SEND-PUBLICATION-001|production-core|native"]
 fn replacement_ack_transfers_old_physical_resources_before_next_generation() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let (state, mut manager, old_sequence_finality) = published_state();
@@ -180,7 +180,7 @@ fn replacement_ack_transfers_old_physical_resources_before_next_generation() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|prepared-worker-publication-and-ack-v1"]
-#[doc = "pkthere-evidence|worker-send-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::packet_transaction::context::worker_state_publication_tests::prepared_worker_publication_and_ack_allocate_nothing"]
+#[doc = "pkthere-evidence|worker-send-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
 fn prepared_worker_publication_and_ack_allocate_nothing() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let (state, _manager, _old_sequence_finality) = published_state();
@@ -307,7 +307,7 @@ fn installed_packet_borrow_requires_a_serviced_generation_permit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-send-publication-unwind-native|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::context::worker_state_publication_tests::worker_unwind_retains_resources_without_running_protocol_cleanup"]
+#[doc = "pkthere-evidence|worker-send-publication-unwind-native|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn worker_unwind_retains_resources_without_running_protocol_cleanup() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let (state, _manager, sequence_finality) = published_state();
@@ -330,7 +330,7 @@ fn worker_unwind_retains_resources_without_running_protocol_cleanup() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-send-publication-exit-native|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::context::worker_state_publication_tests::normal_worker_exit_is_not_misclassified_as_abandonment"]
+#[doc = "pkthere-evidence|worker-send-publication-exit-native|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn normal_worker_exit_is_not_misclassified_as_abandonment() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let (state, _manager, _old_sequence_owners) = published_state();
@@ -346,7 +346,7 @@ fn normal_worker_exit_is_not_misclassified_as_abandonment() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|worker-send-publication-concrete-bundle-loom|WORKER-SEND-PUBLICATION-001|production-core|loom|net::packet_transaction::context::worker_state_publication_tests::production_concrete_send_bundle_transfers_old_resources_before_ack"]
+#[doc = "pkthere-evidence|worker-send-publication-concrete-bundle-loom|WORKER-SEND-PUBLICATION-001|production-core|loom"]
 fn production_concrete_send_bundle_transfers_old_resources_before_ack() {
     loom::model(|| {
         let owner = loom::thread::Builder::new()

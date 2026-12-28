@@ -476,14 +476,14 @@ mod recovery_handoff_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|recovery-primary-payload-handoff|WORKER-PACKET-FINALITY-001|production-core|loom|net::flow_state::runtime::recovery_execution::recovery_handoff_loom::recovery_handoff_waits_for_primary_payload_terminal"]
+    #[doc = "pkthere-evidence|recovery-primary-payload-handoff|WORKER-PACKET-FINALITY-001|production-core|loom"]
     fn recovery_handoff_waits_for_primary_payload_terminal() {
         check_handoff(false);
     }
 
     #[test]
     #[should_panic(expected = "recovery handoff overwrote a live primary payload")]
-    #[doc = "pkthere-evidence|recovery-primary-payload-handoff-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::flow_state::runtime::recovery_execution::recovery_handoff_loom::weakened_recovery_handoff_overwrites_live_primary_payload"]
+    #[doc = "pkthere-evidence|recovery-primary-payload-handoff-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
     fn weakened_recovery_handoff_overwrites_live_primary_payload() {
         check_handoff(true);
     }

@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(deallocations, 0);
     }
     #[test]
-    #[doc = "pkthere-evidence|worker-publication-incoming-failure-fixed-retention|DROP-EVIDENCE-CONSTANCY-001|production-core|native|control_plane::publication::generation_prepare::tests::failed_generation_start_retains_incoming_publication_allocation"]
+    #[doc = "pkthere-evidence|worker-publication-incoming-failure-fixed-retention|DROP-EVIDENCE-CONSTANCY-001|production-core|native"]
     fn failed_generation_start_retains_incoming_publication_allocation() {
         let mut coordinator = WorkerSendPublicationCoordinatorV1::new(Vec::new());
         coordinator.mark_generation_started().unwrap();

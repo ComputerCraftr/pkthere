@@ -109,7 +109,7 @@ fn stable_forwarding_authority_does_not_embed_the_session_pool_snapshot() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-preflight-returns-live-owner-without-backend|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::dispatch::tests::session_probe_returns_the_complete_live_packet_without_backend_evidence"]
+#[doc = "pkthere-evidence|sync-preflight-returns-live-owner-without-backend|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|sync-preflight-live-owner-return-v1"]
 fn session_probe_returns_the_complete_live_packet_without_backend_evidence() {
     let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("probe sink");
@@ -323,7 +323,7 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|hotpath-udp-c2u-allocation|HOTPATH-ALLOC-001|production-core|native|net::packet_transaction::dispatch::tests::locked_udp_production_send_path_is_allocation_and_copy_free_with_exact_delivery"]
+#[doc = "pkthere-evidence|hotpath-udp-c2u-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-dispatch-preparedpacketbackendsend-execute|invoke"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-dispatch-preparedpacketbackendsend-execute-user-payload|invoke"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-dispatch-preparedpacketbackendsend-execute-stable-payload|invoke"]
@@ -450,7 +450,7 @@ fn locked_udp_production_send_path_is_allocation_and_copy_free_with_exact_delive
 }
 
 #[test]
-#[doc = "pkthere-evidence|hotpath-icmp-c2u-allocation|HOTPATH-ALLOC-001|production-core|native|net::packet_transaction::dispatch::tests::active_icmp_c2u_production_send_path_is_allocation_copy_and_global_authority_free"]
+#[doc = "pkthere-evidence|hotpath-icmp-c2u-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|active-icmp-c2u-production-send-v1"]
 fn active_icmp_c2u_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;

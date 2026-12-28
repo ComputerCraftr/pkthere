@@ -29,7 +29,7 @@ fn evidence() -> SocketEvidenceKey {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-mutation-authority-exact-consumption|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::context::loom_tests::production_receive_mutation_authority_consumes_and_releases_its_exact_read_lane"]
+#[doc = "pkthere-evidence|receive-mutation-authority-exact-consumption|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_receive_mutation_authority_consumes_and_releases_its_exact_read_lane() {
     loom::model(|| {
         thread::Builder::new()
@@ -56,7 +56,7 @@ fn production_receive_mutation_authority_consumes_and_releases_its_exact_read_la
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-mutation-authority-abandonment-retains-lane|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::context::loom_tests::production_receive_mutation_authority_abandonment_retains_its_exact_read_lane"]
+#[doc = "pkthere-evidence|receive-mutation-authority-abandonment-retains-lane|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_receive_mutation_authority_abandonment_retains_its_exact_read_lane() {
     loom::model(|| {
         let topology = Arc::new(FlowTopologyV1::with_reader_lanes(1));
@@ -82,7 +82,7 @@ fn production_receive_mutation_authority_abandonment_retains_its_exact_read_lane
 
 #[test]
 #[should_panic(expected = "armed receive mutation authority reopened its retained lane")]
-#[doc = "pkthere-evidence|receive-mutation-authority-abandonment-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|net::packet_transaction::context::loom_tests::weakened_receive_mutation_authority_drop_cannot_reopen_its_read_lane"]
+#[doc = "pkthere-evidence|receive-mutation-authority-abandonment-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn weakened_receive_mutation_authority_drop_cannot_reopen_its_read_lane() {
     loom::model(|| {
         thread::Builder::new()
@@ -109,7 +109,7 @@ fn weakened_receive_mutation_authority_drop_cannot_reopen_its_read_lane() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stable-forward-permit-exact-release|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::context::loom_tests::production_stable_forward_permit_releases_only_its_exact_read_lane"]
+#[doc = "pkthere-evidence|stable-forward-permit-exact-release|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_stable_forward_permit_releases_only_its_exact_read_lane() {
     loom::model(|| {
         thread::Builder::new()
@@ -144,7 +144,7 @@ fn production_stable_forward_permit_releases_only_its_exact_read_lane() {
 
 #[test]
 #[should_panic(expected = "weakened armed Drop reopened the retained read lane")]
-#[doc = "pkthere-evidence|stable-forward-permit-drop-release-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|net::packet_transaction::context::loom_tests::weakened_stable_forward_permit_drop_releases_its_armed_read_lane"]
+#[doc = "pkthere-evidence|stable-forward-permit-drop-release-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn weakened_stable_forward_permit_drop_releases_its_armed_read_lane() {
     loom::model(|| {
         thread::Builder::new()
@@ -178,7 +178,7 @@ fn weakened_stable_forward_permit_drop_releases_its_armed_read_lane() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stable-forward-permit-writer-exclusion|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::context::loom_tests::production_stable_forward_permit_excludes_topology_publication_until_terminal_release"]
+#[doc = "pkthere-evidence|stable-forward-permit-writer-exclusion|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_stable_forward_permit_excludes_topology_publication_until_terminal_release() {
     loom::model(|| {
         thread::Builder::new()
@@ -238,7 +238,7 @@ fn production_stable_forward_permit_excludes_topology_publication_until_terminal
 
 #[test]
 #[should_panic(expected = "copied projection incorrectly excluded the topology writer")]
-#[doc = "pkthere-evidence|stable-forward-copied-snapshot-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|net::packet_transaction::context::loom_tests::weakened_copied_projection_does_not_exclude_topology_publication"]
+#[doc = "pkthere-evidence|stable-forward-copied-snapshot-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn weakened_copied_projection_does_not_exclude_topology_publication() {
     loom::model(|| {
         thread::Builder::new()

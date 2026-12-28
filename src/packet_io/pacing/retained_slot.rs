@@ -396,7 +396,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
-    #[doc = "pkthere-evidence|retained-cancellation-independent-of-preparation-lead|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|native|net::packet_transaction::pacing::retained_slot::tests::retained_cancellation_does_not_reenter_fresh_preparation_admission"]
+    #[doc = "pkthere-evidence|retained-cancellation-independent-of-preparation-lead|ICMP-SLOT-CONSUMING-TRANSACTION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|retained-slot-cancellation-no-reprepare-v1"]
     fn retained_cancellation_does_not_reenter_fresh_preparation_admission() {
         let maximum = IcmpTimingSettingsV1::new(
@@ -432,7 +432,7 @@ mod tests {
     #[cfg(not(loom))]
     #[test]
     #[should_panic(expected = "fresh admission rejected an already-owned cancellation")]
-    #[doc = "pkthere-evidence|retained-cancellation-fresh-admission-weakened|ICMP-SLOT-CONSUMING-TRANSACTION-001|negative-control|native|net::packet_transaction::pacing::retained_slot::tests::weakened_cancellation_requiring_fresh_admission_rejects_retained_owner"]
+    #[doc = "pkthere-evidence|retained-cancellation-fresh-admission-weakened|ICMP-SLOT-CONSUMING-TRANSACTION-001|negative-control|native"]
     fn weakened_cancellation_requiring_fresh_admission_rejects_retained_owner() {
         let arena = IcmpSequenceArenaOwnerV1::new();
         let anchor = arena.worker_capability();
@@ -456,7 +456,7 @@ mod tests {
 
     #[cfg(not(loom))]
     #[test]
-    #[doc = "pkthere-evidence|persistent-prepared-slot-retention|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::retained_slot::tests::retained_preparation_services_packet_work_and_cancels_exact_slot_without_allocation"]
+    #[doc = "pkthere-evidence|persistent-prepared-slot-retention|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn retained_preparation_services_packet_work_and_cancels_exact_slot_without_allocation() {
         let arena = IcmpSequenceArenaOwnerV1::new();
         let anchor = arena.worker_capability();
@@ -541,7 +541,7 @@ mod tests {
 
     #[cfg(loom)]
     #[test]
-    #[doc = "pkthere-evidence|retained-loop-guard-selection|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::pacing::retained_slot::tests::retained_guard_selection_keeps_ready_work_eligible"]
+    #[doc = "pkthere-evidence|retained-loop-guard-selection|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
     fn retained_guard_selection_keeps_ready_work_eligible() {
         retained_guard_selection_model(false);
     }
@@ -549,7 +549,7 @@ mod tests {
     #[cfg(loom)]
     #[test]
     #[should_panic(expected = "prepared owner starved a ready pre-guard obligation")]
-    #[doc = "pkthere-evidence|retained-loop-guard-selection-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|net::packet_transaction::pacing::retained_slot::tests::preparation_exclusion_starves_ready_work_exactly"]
+    #[doc = "pkthere-evidence|retained-loop-guard-selection-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
     fn preparation_exclusion_starves_ready_work_exactly() {
         retained_guard_selection_model(true);
     }

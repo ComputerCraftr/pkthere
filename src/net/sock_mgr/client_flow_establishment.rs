@@ -672,7 +672,7 @@ mod client_flow_regressions {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|shared-flow-reservation-prefix-explicit-rollback|SOCKET-RETIREMENT-TYPESTATE-001|production-core|native|net::sock_mgr::client_flow_establishment::client_flow_regressions::second_shared_listener_reservation_failure_rolls_back_the_first_without_abandonment"]
+    #[doc = "pkthere-evidence|shared-flow-reservation-prefix-explicit-rollback|SOCKET-RETIREMENT-TYPESTATE-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|shared-flow-reservation-prefix-explicit-rollback"]
     fn second_shared_listener_reservation_failure_rolls_back_the_first_without_abandonment() {
         let worker_policy = listener_worker_socket_policy(2, true);

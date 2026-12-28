@@ -44,7 +44,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened replay drain accepted a foreign flow owner")]
-    #[doc = "pkthere-evidence|receive-replay-flow-owner-weakened|LIFECYCLE-RESOURCE-OWNERSHIP-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_replay_drain_without_flow_owner_binding_clears_foreign_storage"]
+    #[doc = "pkthere-evidence|receive-replay-flow-owner-weakened|LIFECYCLE-RESOURCE-OWNERSHIP-001|negative-control|loom"]
     fn weakened_replay_drain_without_flow_owner_binding_clears_foreign_storage() {
         loom::model(|| {
             let session = SessionId::new(9).expect("session");
@@ -65,7 +65,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened directional replay owners shared one bitmap slot")]
-    #[doc = "pkthere-evidence|receive-replay-independent-weakened|HOTPATH-DIRECTION-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_directional_replay_aliases_one_physical_bitmap"]
+    #[doc = "pkthere-evidence|receive-replay-independent-weakened|HOTPATH-DIRECTION-001|negative-control|loom"]
     fn weakened_directional_replay_aliases_one_physical_bitmap() {
         loom::model(|| {
             let session = SessionId::new(13).expect("session");
@@ -87,7 +87,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened transmit reservation admitted two concurrent owners")]
-    #[doc = "pkthere-evidence|tx-sequence-single-attempt-contention-weakened|ICMP-TX-SEQUENCE-CONTENTION-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_transmit_reservation_uses_split_load_and_store"]
+    #[doc = "pkthere-evidence|tx-sequence-single-attempt-contention-weakened|ICMP-TX-SEQUENCE-CONTENTION-001|negative-control|loom"]
     fn weakened_transmit_reservation_uses_split_load_and_store() {
         loom::model(|| {
             let occupied = Arc::new(AtomicBool::new(false));
@@ -122,7 +122,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened completion publication stranded an accepted control")]
-    #[doc = "pkthere-evidence|send-completion-success-weakened|SEND-COMPLETION-CORE-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_completion_publishes_terminal_before_draining_control"]
+    #[doc = "pkthere-evidence|send-completion-success-weakened|SEND-COMPLETION-CORE-001|negative-control|loom"]
     fn weakened_completion_publishes_terminal_before_draining_control() {
         loom::model(|| {
             let pending = Arc::new(AtomicBool::new(true));
@@ -148,7 +148,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened reservation abandonment retained the occupied slot")]
-    #[doc = "pkthere-evidence|send-reservation-abandonment-weakened|SEND-RESERVATION-CLEANUP-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_reservation_drop_omits_explicit_cancellation"]
+    #[doc = "pkthere-evidence|send-reservation-abandonment-weakened|SEND-RESERVATION-CLEANUP-001|negative-control|loom"]
     fn weakened_reservation_drop_omits_explicit_cancellation() {
         loom::model(|| {
             let occupied = Arc::new(AtomicBool::new(true));
@@ -165,7 +165,7 @@ mod weakened_loom_controls {
 
     #[test]
     #[should_panic(expected = "weakened deferred storage aliased two sequence owners")]
-    #[doc = "pkthere-evidence|send-completion-two-sequence-slot-weakened|SEND-DEFERRED-SLOTS-001|negative-control|loom|net::flow_state::icmp_sequence::test_support::weakened_loom_controls::weakened_deferred_storage_uses_one_untagged_physical_slot"]
+    #[doc = "pkthere-evidence|send-completion-two-sequence-slot-weakened|SEND-DEFERRED-SLOTS-001|negative-control|loom"]
     fn weakened_deferred_storage_uses_one_untagged_physical_slot() {
         loom::model(|| {
             let slot = Arc::new(AtomicU64::new(0));

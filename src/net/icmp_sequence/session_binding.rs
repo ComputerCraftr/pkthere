@@ -360,7 +360,7 @@ mod reply_sequence_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-reply-reset-rebind|ICMP-REPLY-SEQUENCE-EVIDENCE-001|primitive-only|loom|net::flow_state::icmp_sequence::session_binding::reply_sequence_loom::packet_bound_reply_evidence_cannot_alias_a_rebound_session"]
+    #[doc = "pkthere-evidence|icmp-reply-reset-rebind|ICMP-REPLY-SEQUENCE-EVIDENCE-001|primitive-only|loom"]
     fn packet_bound_reply_evidence_cannot_alias_a_rebound_session() {
         loom::model(|| {
             let old_session = SessionId::new(17).expect("old session");
@@ -389,7 +389,7 @@ mod reply_sequence_loom {
 
     #[test]
     #[should_panic(expected = "weakened reply evidence accepted a foreign flow owner")]
-    #[doc = "pkthere-evidence|icmp-reply-flow-owner-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::icmp_sequence::session_binding::reply_sequence_loom::weakened_reply_evidence_without_flow_owner_accepts_equal_foreign_state"]
+    #[doc = "pkthere-evidence|icmp-reply-flow-owner-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
     fn weakened_reply_evidence_without_flow_owner_accepts_equal_foreign_state() {
         #[must_use]
         struct WeakenedReplyEvidenceV1 {
@@ -426,7 +426,7 @@ mod reply_sequence_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-reply-gate-drain|ICMP-REPLY-SEQUENCE-EVIDENCE-001|primitive-only|loom|net::flow_state::icmp_sequence::session_binding::reply_sequence_loom::reply_evidence_is_consumed_before_reset_reuses_physical_storage"]
+    #[doc = "pkthere-evidence|icmp-reply-gate-drain|ICMP-REPLY-SEQUENCE-EVIDENCE-001|primitive-only|loom"]
     fn reply_evidence_is_consumed_before_reset_reuses_physical_storage() {
         loom::model(|| {
             let old_session = SessionId::new(29).expect("old session");
@@ -466,7 +466,7 @@ mod reply_sequence_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-reply-actual-core-reset-race|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::session_binding::reply_sequence_loom::production_reply_evidence_is_exact_across_concurrent_actual_core_reset"]
+    #[doc = "pkthere-evidence|icmp-reply-actual-core-reset-race|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
     fn production_reply_evidence_is_exact_across_concurrent_actual_core_reset() {
         loom::model(|| {
             thread::Builder::new()
@@ -554,7 +554,7 @@ mod reply_sequence_tests {
     use crate::net::payload::IcmpPayloadMeta;
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-reply-packet-bound-cross-worker|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::flow_state::icmp_sequence::session_binding::reply_sequence_tests::delayed_reply_uses_its_admitted_packet_sequence_across_worker_capabilities"]
+    #[doc = "pkthere-evidence|icmp-reply-packet-bound-cross-worker|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
     fn delayed_reply_uses_its_admitted_packet_sequence_across_worker_capabilities() {
         let state = IcmpSequenceArenaOwnerV1::new();
         let first_worker = state.worker_capability();
@@ -582,7 +582,7 @@ mod reply_sequence_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-reply-stale-generation|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::flow_state::icmp_sequence::session_binding::reply_sequence_tests::reset_rejects_old_packet_reply_evidence_before_same_sequence_is_reused"]
+    #[doc = "pkthere-evidence|icmp-reply-stale-generation|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
     fn reset_rejects_old_packet_reply_evidence_before_same_sequence_is_reused() {
         let state = IcmpSequenceArenaOwnerV1::new();
         let capability = state.worker_capability();
@@ -673,7 +673,7 @@ mod session_binding_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|session-binding-owned-control|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::production_session_binding_prevents_rebind_while_control_owns_old_session"]
+    #[doc = "pkthere-evidence|session-binding-owned-control|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
     fn production_session_binding_prevents_rebind_while_control_owns_old_session() {
         check_model(|| {
             let binding = Arc::new(SessionBindingCoreV1::<LoomAtomicU64>::new_unbound());
@@ -690,7 +690,7 @@ mod session_binding_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|session-binding-cross-session-aba|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::production_session_binding_rejects_delayed_a_control_after_b_publication"]
+    #[doc = "pkthere-evidence|session-binding-cross-session-aba|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
     fn production_session_binding_rejects_delayed_a_control_after_b_publication() {
         const SESSION_A: u64 = 11;
         const SESSION_B: u64 = 22;
@@ -770,20 +770,20 @@ mod session_binding_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|sequence-observation-explicit-terminal-loom|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::normal_observation_terminal_allows_waiting_generation_reuse"]
+    #[doc = "pkthere-evidence|sequence-observation-explicit-terminal-loom|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
     fn normal_observation_terminal_allows_waiting_generation_reuse() {
         check_observation_finality(true);
     }
 
     #[test]
     #[should_panic(expected = "normal observation stranded its binding reader")]
-    #[doc = "pkthere-evidence|sequence-observation-abandonment-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::weakened_normal_observation_drop_strands_generation_reuse"]
+    #[doc = "pkthere-evidence|sequence-observation-abandonment-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
     fn weakened_normal_observation_drop_strands_generation_reuse() {
         check_observation_finality(false);
     }
 
     #[test]
-    #[doc = "pkthere-evidence|session-binding-rebind-contenders|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::production_session_binding_has_one_generation_owner_across_contenders"]
+    #[doc = "pkthere-evidence|session-binding-rebind-contenders|SEND-COMPLETION-CORE-001|production-core|loom"]
     fn production_session_binding_has_one_generation_owner_across_contenders() {
         check_model(|| {
             let binding = Arc::new(SessionBindingCoreV1::<LoomAtomicU64>::new_unbound());
@@ -811,7 +811,7 @@ mod session_binding_loom {
 
     #[test]
     #[should_panic(expected = "weakened session reuse let an A control mutate B storage")]
-    #[doc = "pkthere-evidence|session-binding-weakened-cross-session-aba|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::flow_state::icmp_sequence::session_binding::session_binding_loom::weakened_session_reuse_without_binding_aliases_a_delayed_control"]
+    #[doc = "pkthere-evidence|session-binding-weakened-cross-session-aba|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
     fn weakened_session_reuse_without_binding_aliases_a_delayed_control() {
         check_bounded_model(|| {
             const SESSION_A: u64 = 31;

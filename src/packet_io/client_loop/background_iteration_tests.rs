@@ -691,7 +691,7 @@ fn model_failed_prestage_background(suppress_failed_prestage_background: bool) {
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|actual-worker-failed-prestage-background-progress|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::client_loop::background_iteration_tests::actual_worker_yields_background_after_failed_prestage_probe"]
+#[doc = "pkthere-evidence|actual-worker-failed-prestage-background-progress|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
 fn actual_worker_yields_background_after_failed_prestage_probe() {
     model_failed_prestage_background(false);
 }
@@ -699,14 +699,14 @@ fn actual_worker_yields_background_after_failed_prestage_probe() {
 #[cfg(loom)]
 #[test]
 #[should_panic(expected = "failed preparation probe excluded ready ingress")]
-#[doc = "pkthere-evidence|actual-worker-failed-prestage-background-progress-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|net::packet_transaction::client_loop::background_iteration_tests::weakened_failed_prestage_arbitration_reenters_slot_before_ready_ingress"]
+#[doc = "pkthere-evidence|actual-worker-failed-prestage-background-progress-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
 fn weakened_failed_prestage_arbitration_reenters_slot_before_ready_ingress() {
     model_failed_prestage_background(true);
 }
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|actual-worker-transient-topology-prestage-retry|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::client_loop::background_iteration_tests::actual_worker_retries_preparation_after_transient_topology_publication"]
+#[doc = "pkthere-evidence|actual-worker-transient-topology-prestage-retry|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
 fn actual_worker_retries_preparation_after_transient_topology_publication() {
     model_transient_topology_retry();
 }
@@ -743,7 +743,7 @@ fn model_background_liveness(exclude_prepared_background: bool) {
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|actual-worker-retained-background-progress|ICMP-TIMING-CERTIFICATION-001|production-core|loom|net::packet_transaction::client_loop::background_iteration_tests::actual_complete_worker_services_reset_and_kernel_ingress_while_prepared"]
+#[doc = "pkthere-evidence|actual-worker-retained-background-progress|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
 fn actual_complete_worker_services_reset_and_kernel_ingress_while_prepared() {
     model_background_liveness(false);
 }
@@ -751,7 +751,7 @@ fn actual_complete_worker_services_reset_and_kernel_ingress_while_prepared() {
 #[cfg(loom)]
 #[test]
 #[should_panic(expected = "actual loop excluded reset or ingress while prepared")]
-#[doc = "pkthere-evidence|actual-worker-retained-background-exclusion-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|net::packet_transaction::client_loop::background_iteration_tests::weakened_actual_loop_preparation_exclusion_starves_reset_and_kernel_ingress"]
+#[doc = "pkthere-evidence|actual-worker-retained-background-exclusion-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
 fn weakened_actual_loop_preparation_exclusion_starves_reset_and_kernel_ingress() {
     model_background_liveness(true);
 }

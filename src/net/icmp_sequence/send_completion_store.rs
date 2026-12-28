@@ -422,7 +422,7 @@ mod send_completion_store_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|send-completion-bounded-ring-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::occupied_physical_slot_never_advances_or_overwrites_the_next_sequence"]
+    #[doc = "pkthere-evidence|send-completion-bounded-ring-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     fn occupied_physical_slot_never_advances_or_overwrites_the_next_sequence() {
         let core: ProductionCompletionCore = SendCompletionV1::new(4, 1);
         assert_eq!(core.reserve_next().expect("reserve first sequence"), 0);
@@ -453,7 +453,7 @@ mod send_completion_store_tests {
     #[test]
     #[doc = "pkthere-allocation-supplement|completion-read-generation-normal-terminal-v1"]
     #[doc = "pkthere-miri|Completion read holds exact history through physical and numerical reuse then releases once|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::completion_read_retains_history_until_exact_generation_release_without_allocation"]
-    #[doc = "pkthere-evidence|completion-read-retirement-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::completion_read_retains_history_until_exact_generation_release_without_allocation"]
+    #[doc = "pkthere-evidence|completion-read-retirement-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     fn completion_read_retains_history_until_exact_generation_release_without_allocation() {
         for succeeded in [false, true] {
             let core: ProductionCompletionCore = SendCompletionV1::new(4, 1);
@@ -495,7 +495,7 @@ mod send_completion_store_tests {
     #[test]
     #[doc = "pkthere-allocation-supplement|completion-read-generation-abandonment-v1"]
     #[doc = "pkthere-miri|Abandoned completion read excludes successor history reuse without cleanup|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::abandoned_completion_read_retains_generation_instead_of_recycling_history"]
-    #[doc = "pkthere-evidence|completion-read-abandonment-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native|net::flow_state::icmp_sequence::send_completion_store::send_completion_store_tests::abandoned_completion_read_retains_generation_instead_of_recycling_history"]
+    #[doc = "pkthere-evidence|completion-read-abandonment-generation-native|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     fn abandoned_completion_read_retains_generation_instead_of_recycling_history() {
         let core: ProductionCompletionCore = SendCompletionV1::new(2, 1);
         let sequence = core.reserve_next().expect("original sequence");

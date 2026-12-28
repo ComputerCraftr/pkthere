@@ -6,7 +6,7 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|writer-count-announcement|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom|atomic_core::writer_count_loom::primitive_writer_count_cannot_lose_a_concurrent_announcement"]
+#[doc = "pkthere-evidence|writer-count-announcement|ATOMIC-PUBLICATION-CATALOG-001|primitive-only|loom"]
 fn primitive_writer_count_cannot_lose_a_concurrent_announcement() {
     loom::model(|| {
         let count = Arc::new(AtomicU64::new(1));

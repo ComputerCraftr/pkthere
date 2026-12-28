@@ -5,7 +5,7 @@ use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|tx-rollover-owned-completion|LIFECYCLE-API-SURFACE-001|production-core|loom|control_plane::session_controls::rollover_loom_tests::production_rollover_cancellation_returns_only_to_its_owned_flow_lane"]
+#[doc = "pkthere-evidence|tx-rollover-owned-completion|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_rollover_cancellation_returns_only_to_its_owned_flow_lane() {
     loom::model(|| {
         let (completion, mut worker) =
@@ -43,7 +43,7 @@ fn production_rollover_cancellation_returns_only_to_its_owned_flow_lane() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-rollover-shutdown-closed-consumer|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom|control_plane::session_controls::rollover_loom_tests::shutdown_returns_exact_completion_lane_after_worker_consumer_closes"]
+#[doc = "pkthere-evidence|tx-rollover-shutdown-closed-consumer|PROCESS-SHUTDOWN-FINALITY-001|production-core|loom"]
 fn shutdown_returns_exact_completion_lane_after_worker_consumer_closes() {
     loom::model(|| {
         let (completion, worker) =
@@ -65,7 +65,7 @@ fn shutdown_returns_exact_completion_lane_after_worker_consumer_closes() {
 
 #[test]
 #[should_panic(expected = "weakened rollover result crossed its flow owner")]
-#[doc = "pkthere-evidence|tx-rollover-wrong-flow-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom|control_plane::session_controls::rollover_loom_tests::weakened_copied_flow_and_fabricated_result_can_cross_completion_lanes"]
+#[doc = "pkthere-evidence|tx-rollover-wrong-flow-weakened|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn weakened_copied_flow_and_fabricated_result_can_cross_completion_lanes() {
     loom::model(|| {
         let (mut lane_zero, mut worker_zero) =

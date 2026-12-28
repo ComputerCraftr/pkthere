@@ -68,7 +68,7 @@ mod admission_tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    #[doc = "pkthere-evidence|receive-before-publication-admission|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::receive::poll::admission_tests::publication_contention_preserves_queued_datagram_and_receive_authority"]
+    #[doc = "pkthere-evidence|receive-before-publication-admission|WORKER-PACKET-FINALITY-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|receive-before-publication-admission"]
     fn publication_contention_preserves_queued_datagram_and_receive_authority() {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();

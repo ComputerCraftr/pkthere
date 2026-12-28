@@ -34,7 +34,7 @@ fn shutdown_evidence() -> RecoveryShutdownEvidenceV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-payload-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native|net::flow_state::recovery_core::abandonment_tests::armed_recovery_custody_drop_is_allocation_free_and_retains_the_physical_payload"]
+#[doc = "pkthere-evidence|recovery-payload-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-recovery-core-recoveryphysicalpayload-drop|drop"]
 fn armed_recovery_custody_drop_is_allocation_free_and_retains_the_physical_payload() {
     // First measure the armed physical owner itself, then the complete
@@ -59,7 +59,7 @@ fn armed_recovery_custody_drop_is_allocation_free_and_retains_the_physical_paylo
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-reset-finality-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native|net::flow_state::recovery_core::abandonment_tests::armed_reset_finality_drop_is_allocation_free_and_retains_both_authorities"]
+#[doc = "pkthere-evidence|recovery-reset-finality-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-recovery-core-boundrecoveryresetfinality-drop|drop"]
 fn armed_reset_finality_drop_is_allocation_free_and_retains_both_authorities() {
     assert_ne!(
@@ -82,7 +82,7 @@ fn armed_reset_finality_drop_is_allocation_free_and_retains_both_authorities() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-payload-explicit-terminal|RECOVERY-SEND-CORE-001|production-core|native|net::flow_state::recovery_core::abandonment_tests::normal_recovery_terminal_explicitly_releases_the_physical_payload"]
+#[doc = "pkthere-evidence|recovery-payload-explicit-terminal|RECOVERY-SEND-CORE-001|production-core|native"]
 fn normal_recovery_terminal_explicitly_releases_the_physical_payload() {
     let physical = Arc::new(());
     let owner = awaiting_payload(Arc::clone(&physical));
@@ -112,7 +112,7 @@ fn reset_finality_extracts_each_retained_owner_exactly_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-bound-slot-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native|net::flow_state::recovery_core::abandonment_tests::abandoned_bound_recovery_slot_retains_custody_without_allocation_or_storage_rewrite"]
+#[doc = "pkthere-evidence|recovery-bound-slot-abandonment-retains|RECOVERY-SEND-CORE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-recovery-core-boundrecoverycustodyslot-drop|drop"]
 fn abandoned_bound_recovery_slot_retains_custody_without_allocation_or_storage_rewrite() {
     let physical = Arc::new(());

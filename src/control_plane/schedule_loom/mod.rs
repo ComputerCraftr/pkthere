@@ -2,7 +2,7 @@ use crate::control_plane::schedule::DnsDeadlineOwnerV1;
 use std::time::Duration;
 
 #[test]
-#[doc = "pkthere-evidence|dns-absolute-deadline|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom|control_plane::schedule_loom::production_dns_deadline_is_utc_aligned"]
+#[doc = "pkthere-evidence|dns-absolute-deadline|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom"]
 fn production_dns_deadline_is_utc_aligned() {
     loom::model(|| {
         loom::thread::spawn(|| {
@@ -19,7 +19,7 @@ fn production_dns_deadline_is_utc_aligned() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|dns-deadline-coalescing|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom|control_plane::schedule_loom::production_dns_deadline_skips_late_boundaries_without_catchup"]
+#[doc = "pkthere-evidence|dns-deadline-coalescing|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom"]
 fn production_dns_deadline_skips_late_boundaries_without_catchup() {
     loom::model(|| {
         let mut owner =
@@ -31,7 +31,7 @@ fn production_dns_deadline_skips_late_boundaries_without_catchup() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|dns-deadline-exhaustion|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom|control_plane::schedule_loom::production_dns_deadline_rejects_exhaustion"]
+#[doc = "pkthere-evidence|dns-deadline-exhaustion|DNS-ABSOLUTE-SCHEDULE-001|production-core|loom"]
 fn production_dns_deadline_rejects_exhaustion() {
     loom::model(|| {
         let result = DnsDeadlineOwnerV1::new(Duration::from_nanos(u64::MAX), u64::MAX);
@@ -41,7 +41,7 @@ fn production_dns_deadline_rejects_exhaustion() {
 
 #[test]
 #[should_panic(expected = "weakened DNS schedule replayed a missed absolute boundary")]
-#[doc = "pkthere-evidence|dns-deadline-coalescing-weakened|DNS-ABSOLUTE-SCHEDULE-001|negative-control|loom|control_plane::schedule_loom::weakened_dns_deadline_without_coalescing_replays_a_missed_boundary"]
+#[doc = "pkthere-evidence|dns-deadline-coalescing-weakened|DNS-ABSOLUTE-SCHEDULE-001|negative-control|loom"]
 fn weakened_dns_deadline_without_coalescing_replays_a_missed_boundary() {
     loom::model(|| {
         let owner =

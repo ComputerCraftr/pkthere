@@ -51,7 +51,7 @@ fn execute_real_reset(state: &FlowRuntimeStateV1) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-topology-publication|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_flow_topology_typestate_publishes_only_after_session_commit"]
+#[doc = "pkthere-evidence|flow-topology-publication|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_flow_topology_typestate_publishes_only_after_session_commit() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -79,7 +79,7 @@ fn production_flow_topology_typestate_publishes_only_after_session_commit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|parked-flow-contender-release-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_parked_publication_contender_cannot_poison_fifo"]
+#[doc = "pkthere-evidence|parked-flow-contender-release-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_parked_publication_contender_cannot_poison_fifo() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -125,7 +125,7 @@ fn production_parked_publication_contender_cannot_poison_fifo() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|prepared-flow-socket-contention-retains-gate|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_prepared_socket_contention_cannot_reopen_flow_admission"]
+#[doc = "pkthere-evidence|prepared-flow-socket-contention-retains-gate|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_prepared_socket_contention_cannot_reopen_flow_admission() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -161,7 +161,7 @@ fn production_prepared_socket_contention_cannot_reopen_flow_admission() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reresolve-pre-manager-contention-rollback-loom|MANAGER-ACK-FINALITY-001|production-core|loom|net::flow_state::topology_typestate_loom::production_reresolve_manager_contention_returns_the_exact_flow_owner_before_retry"]
+#[doc = "pkthere-evidence|reresolve-pre-manager-contention-rollback-loom|MANAGER-ACK-FINALITY-001|production-core|loom"]
 fn production_reresolve_manager_contention_returns_the_exact_flow_owner_before_retry() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -211,7 +211,7 @@ fn production_reresolve_manager_contention_returns_the_exact_flow_owner_before_r
 
 #[test]
 #[should_panic(expected = "weakened pre-manager contention poisoned the retry")]
-#[doc = "pkthere-evidence|reresolve-pre-manager-contention-rollback-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom|net::flow_state::topology_typestate_loom::weakened_reresolve_contention_drops_the_decomposed_topology_writer"]
+#[doc = "pkthere-evidence|reresolve-pre-manager-contention-rollback-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom"]
 fn weakened_reresolve_contention_drops_the_decomposed_topology_writer() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -238,7 +238,7 @@ fn weakened_reresolve_contention_drops_the_decomposed_topology_writer() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-nonblocking-close-generation-guard-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_nonblocking_writer_preserves_snapshot_generation_until_the_old_reader_releases"]
+#[doc = "pkthere-evidence|flow-nonblocking-close-generation-guard-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_nonblocking_writer_preserves_snapshot_generation_until_the_old_reader_releases() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -291,7 +291,7 @@ fn production_nonblocking_writer_preserves_snapshot_generation_until_the_old_rea
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-topology-unwind|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_unwind_during_flow_topology_transaction_fails_closed"]
+#[doc = "pkthere-evidence|flow-topology-unwind|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_unwind_during_flow_topology_transaction_fails_closed() {
     loom::model(|| {
         execute_on_sized_topology_actor(|| {
@@ -324,7 +324,7 @@ fn production_unwind_during_flow_topology_transaction_fails_closed() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-topology-armed-drop-owner-retention-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom|net::flow_state::topology_typestate_loom::production_owned_topology_abandonment_retains_the_bound_arc_and_excludes_a_successor"]
+#[doc = "pkthere-evidence|flow-topology-armed-drop-owner-retention-loom|FLOW-TOPOLOGY-TYPESTATE-001|production-core|loom"]
 fn production_owned_topology_abandonment_retains_the_bound_arc_and_excludes_a_successor() {
     loom::model(|| {
         thread::Builder::new()
@@ -379,7 +379,7 @@ fn production_owned_topology_abandonment_retains_the_bound_arc_and_excludes_a_su
 
 #[test]
 #[should_panic(expected = "weakened armed drop released its physical owner")]
-#[doc = "pkthere-evidence|flow-topology-armed-drop-owner-retention-weakened|FLOW-TOPOLOGY-TYPESTATE-001|negative-control|loom|net::flow_state::topology_typestate_loom::weakened_topology_drop_implicitly_releases_its_arc_owner"]
+#[doc = "pkthere-evidence|flow-topology-armed-drop-owner-retention-weakened|FLOW-TOPOLOGY-TYPESTATE-001|negative-control|loom"]
 fn weakened_topology_drop_implicitly_releases_its_arc_owner() {
     struct WeakenedTopologyOwnerV1 {
         _owner: std::sync::Arc<FlowTopologyV1>,

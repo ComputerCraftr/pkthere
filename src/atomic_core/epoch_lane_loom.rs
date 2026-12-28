@@ -6,7 +6,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
-#[doc = "pkthere-evidence|epoch-lane-cancelled-close|SEQCST-DEPENDENCY-001|primitive-only|loom|atomic_core::epoch_lane_loom::production_epoch_lane_cancelled_close_invalidates_old_reader_without_waiting"]
+#[doc = "pkthere-evidence|epoch-lane-cancelled-close|SEQCST-DEPENDENCY-001|primitive-only|loom"]
 fn production_epoch_lane_cancelled_close_invalidates_old_reader_without_waiting() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -46,7 +46,7 @@ fn production_epoch_lane_cancelled_close_invalidates_old_reader_without_waiting(
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-gate-bound-cancel|FLOW-LANE-ADMISSION-001|production-core|loom|atomic_core::epoch_lane_loom::production_bound_gate_close_and_cancel_serialize_without_foreign_terminalization"]
+#[doc = "pkthere-evidence|epoch-gate-bound-cancel|FLOW-LANE-ADMISSION-001|production-core|loom"]
 fn production_bound_gate_close_and_cancel_serialize_without_foreign_terminalization() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -72,7 +72,7 @@ fn production_bound_gate_close_and_cancel_serialize_without_foreign_terminalizat
 }
 
 #[test]
-#[doc = "pkthere-evidence|epoch-gate-bound-reopen|FLOW-LANE-ADMISSION-001|production-core|loom|atomic_core::epoch_lane_loom::production_bound_closed_permit_reopens_only_its_owned_gate_after_drain"]
+#[doc = "pkthere-evidence|epoch-gate-bound-reopen|FLOW-LANE-ADMISSION-001|production-core|loom"]
 fn production_bound_closed_permit_reopens_only_its_owned_gate_after_drain() {
     loom::model(|| {
         let gate = Arc::new(AtomicU64::new(0));
@@ -103,7 +103,7 @@ fn production_bound_closed_permit_reopens_only_its_owned_gate_after_drain() {
 
 #[test]
 #[should_panic(expected = "forgeable epoch scalar closed a foreign gate")]
-#[doc = "pkthere-evidence|epoch-gate-forgeable-token|FLOW-LANE-ADMISSION-001|negative-control|loom|atomic_core::epoch_lane_loom::weakened_forgeable_epoch_scalar_can_terminalize_a_foreign_gate"]
+#[doc = "pkthere-evidence|epoch-gate-forgeable-token|FLOW-LANE-ADMISSION-001|negative-control|loom"]
 fn weakened_forgeable_epoch_scalar_can_terminalize_a_foreign_gate() {
     loom::model(|| {
         let exact_gate = AtomicU64::new(0);

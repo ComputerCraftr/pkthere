@@ -76,7 +76,7 @@ mod runtime_retention_tests {
     use std::sync::Arc;
 
     #[test]
-    #[doc = "pkthere-evidence|worker-runtime-retention-panic|WORKER-RESOURCE-RETURN-001|production-core|native|app_runtime::tasks::runtime_retention_tests::panic_after_actual_worker_runtime_initialization_retains_physical_owners"]
+    #[doc = "pkthere-evidence|worker-runtime-retention-panic|WORKER-RESOURCE-RETURN-001|production-core|native"]
     fn panic_after_actual_worker_runtime_initialization_retains_physical_owners() {
         let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
         let observer = WorkerFlowCapabilityV1::mint(&flow);

@@ -34,7 +34,7 @@ fn readiness_core() -> RuntimeReadinessCoreV1<LoomAtomicU8> {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-readiness-all-workers|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_runtime_serving_requires_every_worker_ready"]
+#[doc = "pkthere-evidence|runtime-readiness-all-workers|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_runtime_serving_requires_every_worker_ready() {
     loom::model(|| {
         let core = Arc::new(readiness_core());
@@ -64,7 +64,7 @@ fn loom_readiness_runtime_serving_requires_every_worker_ready() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-readiness-worker-loss|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_worker_loss_is_terminal_even_after_ready_publication"]
+#[doc = "pkthere-evidence|runtime-readiness-worker-loss|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_worker_loss_is_terminal_even_after_ready_publication() {
     loom::model(|| {
         let core = Arc::new(readiness_core());
@@ -95,7 +95,7 @@ fn loom_readiness_worker_loss_is_terminal_even_after_ready_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-readiness-serving-race|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_worker_loss_and_serving_have_one_winner"]
+#[doc = "pkthere-evidence|runtime-readiness-serving-race|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_worker_loss_and_serving_have_one_winner() {
     loom::model(|| {
         let core = Arc::new(readiness_core());
@@ -124,7 +124,7 @@ fn loom_readiness_worker_loss_and_serving_have_one_winner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-readiness-identity-and-duplicate|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_rejects_wrong_identity_and_duplicate_publication"]
+#[doc = "pkthere-evidence|runtime-readiness-identity-and-duplicate|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_rejects_wrong_identity_and_duplicate_publication() {
     loom::model(|| {
         let core = readiness_core();
@@ -154,7 +154,7 @@ fn loom_readiness_rejects_wrong_identity_and_duplicate_publication() {
 
 #[test]
 #[should_panic(expected = "weakened readiness publication admitted the wrong worker identity")]
-#[doc = "pkthere-evidence|runtime-readiness-unbound-identity-weakened|RUNTIME-READINESS-001|negative-control|loom|runtime_support::readiness::loom_tests::weakened_readiness_publication_without_identity_binding_admits_wrong_worker"]
+#[doc = "pkthere-evidence|runtime-readiness-unbound-identity-weakened|RUNTIME-READINESS-001|negative-control|loom"]
 fn weakened_readiness_publication_without_identity_binding_admits_wrong_worker() {
     loom::model(|| {
         let core = readiness_core();
@@ -179,7 +179,7 @@ fn weakened_readiness_publication_without_identity_binding_admits_wrong_worker()
 }
 
 #[test]
-#[doc = "pkthere-evidence|loom-readiness-control-plane-required|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_control_plane_is_required_for_runtime_serving"]
+#[doc = "pkthere-evidence|loom-readiness-control-plane-required|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_control_plane_is_required_for_runtime_serving() {
     loom::model(|| {
         let core = readiness_core();
@@ -201,7 +201,7 @@ fn loom_readiness_control_plane_is_required_for_runtime_serving() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|loom-readiness-control-plane-failure|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_control_plane_failure_prevents_runtime_serving"]
+#[doc = "pkthere-evidence|loom-readiness-control-plane-failure|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_control_plane_failure_prevents_runtime_serving() {
     loom::model(|| {
         let core = Arc::new(readiness_core());
@@ -223,7 +223,7 @@ fn loom_readiness_control_plane_failure_prevents_runtime_serving() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-readiness-retained-drop|RUNTIME-READINESS-001|production-core|loom|runtime_support::readiness::loom_tests::loom_readiness_abandonment_fact_excludes_serving_without_cleanup_or_wake"]
+#[doc = "pkthere-evidence|runtime-readiness-retained-drop|RUNTIME-READINESS-001|production-core|loom"]
 fn loom_readiness_abandonment_fact_excludes_serving_without_cleanup_or_wake() {
     loom::model(|| {
         let core = readiness_core();

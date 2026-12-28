@@ -132,7 +132,7 @@ fn watchdog_snapshot_consumes_its_exact_topology_read_permit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|watchdog-manager-index-workspace-no-allocation|HOTPATH-ALLOC-001|production-core|native|control_plane::publication::watchdog::tests::watchdog_manager_index_workspace_allocates_nothing_in_serving_modes"]
+#[doc = "pkthere-evidence|watchdog-manager-index-workspace-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|watchdog-manager-index-workspace-v1"]
 fn watchdog_manager_index_workspace_allocates_nothing_in_serving_modes() {
     let ((shared, independent), allocations) = count_allocations(|| {
@@ -316,7 +316,7 @@ fn actual_watchdog_sequence_reset_failure_retires_every_temporary_worker_capabil
 }
 
 #[test]
-#[doc = "pkthere-evidence|watchdog-bound-ordinary-payload-and-publication-finality|LIFECYCLE-API-SURFACE-001|production-core|native|control_plane::publication::watchdog::tests::ordinary_watchdog_transaction_binds_payload_sequence_and_publication_authority_once"]
+#[doc = "pkthere-evidence|watchdog-bound-ordinary-payload-and-publication-finality|LIFECYCLE-API-SURFACE-001|production-core|native"]
 fn ordinary_watchdog_transaction_binds_payload_sequence_and_publication_authority_once() {
     let mut fixture = PublicationFixtureV1::new();
     fixture.cfg.options.timeout_secs = 0;

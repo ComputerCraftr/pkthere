@@ -317,7 +317,7 @@ fn handshake_start_moves_control_proxy_once_to_the_tx_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-start-sequence-installation|SESSION-POOL-TX-LIFECYCLE-001|production-core|native|control_plane::session_controls::tests::handshake_start_installs_physical_sequence_before_send_publication"]
+#[doc = "pkthere-evidence|handshake-start-sequence-installation|SESSION-POOL-TX-LIFECYCLE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-session-controls-send-publication-boundtxcontrolsendtaskpublication-drop|drop"]
 fn handshake_start_installs_physical_sequence_before_send_publication() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
@@ -396,7 +396,7 @@ fn handshake_start_installs_physical_sequence_before_send_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-control-worker-shutdown-return|WORKER-PACKET-FINALITY-001|production-core|native|control_plane::session_controls::tests::worker_shutdown_returns_prepared_control_before_tx_storage_recycling"]
+#[doc = "pkthere-evidence|tx-control-worker-shutdown-return|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn worker_shutdown_returns_prepared_control_before_tx_storage_recycling() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let mut bootstrap = tx_pool_control_lanes_v1(2, &wake).expect("Tx-control lanes");
@@ -466,7 +466,7 @@ fn worker_shutdown_returns_prepared_control_before_tx_storage_recycling() {
 
 #[test]
 #[cfg(not(miri))]
-#[doc = "pkthere-evidence|tx-control-worker-shutdown-duplicate-owner-retention|WORKER-PACKET-FINALITY-001|production-core|native|control_plane::session_controls::tests::worker_shutdown_duplicate_send_returns_one_and_explicitly_retains_the_other"]
+#[doc = "pkthere-evidence|tx-control-worker-shutdown-duplicate-owner-retention|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn worker_shutdown_duplicate_send_returns_one_and_explicitly_retains_the_other() {
     let failure = duplicate_control_send_retention_process_failure();
     assert_eq!(
@@ -538,7 +538,7 @@ pub(crate) fn duplicate_control_send_retention_process_failure() -> RuntimeFailu
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-start-reader-contention|CONTROL-PLANE-NONBLOCKING-HANDOFF-001|production-core|native|control_plane::session_controls::tests::handshake_start_retains_payload_while_an_admitted_reader_drains"]
+#[doc = "pkthere-evidence|handshake-start-reader-contention|CONTROL-PLANE-NONBLOCKING-HANDOFF-001|production-core|native"]
 fn handshake_start_retains_payload_while_an_admitted_reader_drains() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let mut bootstrap = tx_pool_control_lanes_v1(2, &wake).expect("Tx-control lanes");
@@ -606,7 +606,7 @@ fn handshake_start_retains_payload_while_an_admitted_reader_drains() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|deferred-control-owner-transfer|CONTROL-PLANE-NONBLOCKING-HANDOFF-001|production-core|native|control_plane::session_controls::tests::deferred_control_moves_once_from_worker_to_control_owner"]
+#[doc = "pkthere-evidence|deferred-control-owner-transfer|CONTROL-PLANE-NONBLOCKING-HANDOFF-001|production-core|native"]
 fn deferred_control_moves_once_from_worker_to_control_owner() {
     let (wake, _wake_consumer) = pending_control_wake_v1();
     let mut bootstrap =
@@ -814,7 +814,7 @@ fn deferred_activation_retires_temporary_sequence_capability_on_success_and_erro
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|reserve-ack-pending-abandonment-no-cleanup|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|control_plane::session_controls::tests::armed_pending_reserve_ack_drop_retains_owners_without_allocation"]
+#[doc = "pkthere-evidence|reserve-ack-pending-abandonment-no-cleanup|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-session-controls-boundpendingtxhandshakeackpublication-drop|drop"]
 fn armed_pending_reserve_ack_drop_retains_owners_without_allocation() {
     let flow =

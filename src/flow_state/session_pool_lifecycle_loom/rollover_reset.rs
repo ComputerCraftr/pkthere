@@ -10,7 +10,7 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rollover-reset|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::rollover_reset::production_control_owner_orders_tx_rollover_and_reset_with_one_terminal_active_owner"]
+#[doc = "pkthere-evidence|session-pool-rollover-reset|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_control_owner_orders_tx_rollover_and_reset_with_one_terminal_active_owner() {
     loom::model(|| {
         thread::Builder::new()
@@ -84,7 +84,7 @@ fn production_control_owner_orders_tx_rollover_and_reset_with_one_terminal_activ
 
 #[test]
 #[should_panic(expected = "weakened runway retention reclosed admission after handoff")]
-#[doc = "pkthere-evidence|icmp-runway-handoff-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::rollover_reset::weakened_runway_retention_recloses_admission_after_handoff"]
+#[doc = "pkthere-evidence|icmp-runway-handoff-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
 fn weakened_runway_retention_recloses_admission_after_handoff() {
     loom::model(|| {
         let admitted = thread::Builder::new()

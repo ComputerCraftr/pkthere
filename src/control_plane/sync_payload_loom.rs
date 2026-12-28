@@ -77,7 +77,7 @@ fn candidate_payload(
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-initial-activation-expiry-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom|control_plane::sync_payload_loom::production_initial_ack_activation_cannot_renew_or_resurrect_an_expired_worker_local_packet"]
+#[doc = "pkthere-evidence|sync-initial-activation-expiry-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom"]
 fn production_initial_ack_activation_cannot_renew_or_resurrect_an_expired_worker_local_packet() {
     loom::model(|| {
         let freshness = std::time::Duration::from_millis(10);
@@ -154,7 +154,7 @@ fn production_initial_ack_activation_cannot_renew_or_resurrect_an_expired_worker
 
 #[test]
 #[should_panic(expected = "weakened activation renewed the packet receive deadline")]
-#[doc = "pkthere-evidence|sync-initial-activation-freshness-weakened|SYNC-PAYLOAD-FRESHNESS-001|negative-control|loom|control_plane::sync_payload_loom::weakened_activation_uses_ack_time_as_packet_receive_time"]
+#[doc = "pkthere-evidence|sync-initial-activation-freshness-weakened|SYNC-PAYLOAD-FRESHNESS-001|negative-control|loom"]
 fn weakened_activation_uses_ack_time_as_packet_receive_time() {
     let renewed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&renewed);
@@ -196,7 +196,7 @@ fn weakened_activation_uses_ack_time_as_packet_receive_time() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-reset-send-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom|control_plane::sync_payload_loom::production_worker_local_sync_payload_has_one_owner_during_reset_and_send"]
+#[doc = "pkthere-evidence|sync-payload-reset-send-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom"]
 fn production_worker_local_sync_payload_has_one_owner_during_reset_and_send() {
     let mut model = loom::model::Builder::new();
     model.max_threads = 3;
@@ -256,7 +256,7 @@ fn production_worker_local_sync_payload_has_one_owner_during_reset_and_send() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-timeout-cause|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_handshake_timeout_retirement_preserves_worker_terminal_cause"]
+#[doc = "pkthere-evidence|worker-packet-finality-timeout-cause|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_handshake_timeout_retirement_preserves_worker_terminal_cause() {
     let mut model = loom::model::Builder::new();
     model.max_threads = 3;
@@ -307,7 +307,7 @@ fn production_handshake_timeout_retirement_preserves_worker_terminal_cause() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-reset-replacement-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom|control_plane::sync_payload_loom::production_worker_local_replacement_and_reset_preserve_both_packet_owners"]
+#[doc = "pkthere-evidence|sync-payload-reset-replacement-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom"]
 fn production_worker_local_replacement_and_reset_preserve_both_packet_owners() {
     let mut model = loom::model::Builder::new();
     model.max_threads = 3;
@@ -367,7 +367,7 @@ fn production_worker_local_replacement_and_reset_preserve_both_packet_owners() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-reset-expiry-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom|control_plane::sync_payload_loom::production_worker_local_expiry_and_reset_have_one_terminal_packet_owner"]
+#[doc = "pkthere-evidence|sync-payload-reset-expiry-race|SYNC-PAYLOAD-FRESHNESS-001|production-core|loom"]
 fn production_worker_local_expiry_and_reset_have_one_terminal_packet_owner() {
     let mut model = loom::model::Builder::new();
     model.max_threads = 3;
@@ -432,7 +432,7 @@ fn production_worker_local_expiry_and_reset_have_one_terminal_packet_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-reset-race|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_worker_shutdown_and_reset_return_the_packet_exactly_once_before_stats_sealing"]
+#[doc = "pkthere-evidence|worker-packet-finality-reset-race|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_worker_shutdown_and_reset_return_the_packet_exactly_once_before_stats_sealing() {
     let mut model = loom::model::Builder::new();
     model.max_threads = 3;
@@ -480,7 +480,7 @@ fn production_worker_shutdown_and_reset_return_the_packet_exactly_once_before_st
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-armed-send-rejection|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_worker_shutdown_rejects_an_armed_send_lease_instead_of_silently_sealing"]
+#[doc = "pkthere-evidence|worker-packet-finality-armed-send-rejection|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_worker_shutdown_rejects_an_armed_send_lease_instead_of_silently_sealing() {
     loom::model(|| {
         run_actor(|| {
@@ -509,7 +509,7 @@ fn production_worker_shutdown_rejects_an_armed_send_lease_instead_of_silently_se
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-send-success|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_successful_send_returns_packet_before_worker_finality"]
+#[doc = "pkthere-evidence|worker-packet-finality-send-success|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_successful_send_returns_packet_before_worker_finality() {
     loom::model(|| {
         run_actor(|| {
@@ -543,7 +543,7 @@ fn production_successful_send_returns_packet_before_worker_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-send-failure|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_failed_send_restores_packet_before_worker_finality"]
+#[doc = "pkthere-evidence|worker-packet-finality-send-failure|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_failed_send_restores_packet_before_worker_finality() {
     loom::model(|| {
         run_actor(|| {
@@ -587,7 +587,7 @@ fn production_failed_send_restores_packet_before_worker_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-sync-terminal-bound-at-execution|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_sync_backend_execution_binds_each_exact_task_before_return"]
+#[doc = "pkthere-evidence|worker-sync-terminal-bound-at-execution|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_sync_backend_execution_binds_each_exact_task_before_return() {
     loom::model(|| {
         run_actor(|| {
@@ -642,7 +642,7 @@ fn production_sync_backend_execution_binds_each_exact_task_before_return() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-sync-payload-permit-cross-lane|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_sync_payload_permit_restores_only_its_borrowed_exact_lane_with_equal_tokens"]
+#[doc = "pkthere-evidence|worker-sync-payload-permit-cross-lane|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_sync_payload_permit_restores_only_its_borrowed_exact_lane_with_equal_tokens() {
     loom::model(|| {
         run_actor(|| {
@@ -710,7 +710,7 @@ fn production_sync_payload_permit_restores_only_its_borrowed_exact_lane_with_equ
 
 #[test]
 #[should_panic(expected = "weakened unbound sync payload crossed worker lanes")]
-#[doc = "pkthere-evidence|worker-sync-payload-permit-cross-lane-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|control_plane::sync_payload_loom::weakened_unbound_sync_payload_can_cross_equal_token_worker_lanes"]
+#[doc = "pkthere-evidence|worker-sync-payload-permit-cross-lane-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_unbound_sync_payload_can_cross_equal_token_worker_lanes() {
     loom::model(|| {
         run_actor(|| {
@@ -765,7 +765,7 @@ fn weakened_unbound_sync_payload_can_cross_equal_token_worker_lanes() {
 
 #[test]
 #[should_panic(expected = "weakened sync terminal crossed worker lanes")]
-#[doc = "pkthere-evidence|worker-sync-terminal-cross-lane-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|control_plane::sync_payload_loom::weakened_sync_terminal_without_lane_identity_accepts_equal_numeric_token"]
+#[doc = "pkthere-evidence|worker-sync-terminal-cross-lane-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_sync_terminal_without_lane_identity_accepts_equal_numeric_token() {
     let crossed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&crossed);
@@ -817,7 +817,7 @@ fn weakened_sync_terminal_without_lane_identity_accepts_equal_numeric_token() {
 
 #[test]
 #[should_panic(expected = "weakened caller fabricated sync submission")]
-#[doc = "pkthere-evidence|worker-sync-caller-result-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|control_plane::sync_payload_loom::weakened_caller_provided_sync_result_can_replace_backend_disposition"]
+#[doc = "pkthere-evidence|worker-sync-caller-result-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_caller_provided_sync_result_can_replace_backend_disposition() {
     let fabricated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&fabricated);
@@ -863,7 +863,7 @@ fn weakened_caller_provided_sync_result_can_replace_backend_disposition() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-freshness-expiry|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_freshness_expiry_consumes_packet_before_worker_finality"]
+#[doc = "pkthere-evidence|worker-packet-finality-freshness-expiry|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_freshness_expiry_consumes_packet_before_worker_finality() {
     loom::model(|| {
         run_actor(|| {
@@ -892,7 +892,7 @@ fn production_freshness_expiry_consumes_packet_before_worker_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-replacement|WORKER-PACKET-FINALITY-001|production-core|loom|control_plane::sync_payload_loom::production_replacement_returns_old_packet_and_finalizes_new_packet"]
+#[doc = "pkthere-evidence|worker-packet-finality-replacement|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_replacement_returns_old_packet_and_finalizes_new_packet() {
     loom::model(|| {
         run_actor(|| {

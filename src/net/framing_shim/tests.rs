@@ -370,7 +370,7 @@ fn framing_shim_encodes_compact_session_control() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|ingress-wire-grammar-roundtrip|INGRESS-WIRE-GRAMMAR-001|production-core|native|net::framing_shim::tests::largest_v3_control_exactly_fills_shared_scratch_and_rejects_trailing_bytes"]
+#[doc = "pkthere-evidence|ingress-wire-grammar-roundtrip|INGRESS-WIRE-GRAMMAR-001|production-core|native"]
 fn largest_v3_control_exactly_fills_shared_scratch_and_rejects_trailing_bytes() {
     let rejected =
         SessionKey::new(7, 9, SessionId::new(11).expect("rejected session")).expect("rejected key");

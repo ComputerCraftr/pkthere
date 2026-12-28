@@ -117,7 +117,7 @@ impl ShutdownControllerV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|thread-stack-budget-native|THREAD-STACK-BUDGET-001|production-core|native|runtime_support::tests::production_thread_stack_profiles_hold_maximum_receive_frames"]
+#[doc = "pkthere-evidence|thread-stack-budget-native|THREAD-STACK-BUDGET-001|production-core|native"]
 fn production_thread_stack_profiles_hold_maximum_receive_frames() {
     fn touch_maximum_frame() -> usize {
         let mut frame = [0_u8; MAX_RECEIVE_CAPTURE];
@@ -176,7 +176,7 @@ fn supervised_terminal_guard_publishes_normal_completion_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|thread-terminal-no-allocation-native|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::tests::supervised_terminal_publication_and_abandonment_allocate_nothing"]
+#[doc = "pkthere-evidence|thread-terminal-no-allocation-native|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-runtime-support-panic-boundary-panicterminalguard-drop|drop"]
 fn supervised_terminal_publication_and_abandonment_allocate_nothing() {
     let shutdown = ShutdownControllerV1::new(2).expect("shutdown controller");
@@ -217,7 +217,7 @@ fn supervised_terminal_evidence_rejects_wrong_role_and_generation() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|thread-terminal-owner-binding|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::tests::production_thread_terminal_evidence_rejects_wrong_role_and_generation"]
+#[doc = "pkthere-evidence|thread-terminal-owner-binding|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn production_thread_terminal_evidence_rejects_wrong_role_and_generation() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -243,7 +243,7 @@ fn production_thread_terminal_evidence_rejects_wrong_role_and_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|supervised-thread-panic-abandonment|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::tests::every_started_role_publishes_panic_abandonment_without_normal_cleanup"]
+#[doc = "pkthere-evidence|supervised-thread-panic-abandonment|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn every_started_role_publishes_panic_abandonment_without_normal_cleanup() {
     for role in [
         ThreadRole::ClientWorker,
@@ -273,7 +273,7 @@ fn every_started_role_publishes_panic_abandonment_without_normal_cleanup() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|panic-abandonment-immediate-supervisor-wake|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::tests::panic_abandonment_immediately_publishes_the_supervisor_wake"]
+#[doc = "pkthere-evidence|panic-abandonment-immediate-supervisor-wake|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn panic_abandonment_immediately_publishes_the_supervisor_wake() {
     let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown controller");
     let supervisor_wake = wake.0.transfer();

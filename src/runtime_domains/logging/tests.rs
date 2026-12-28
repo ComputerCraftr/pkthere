@@ -141,7 +141,7 @@ fn degraded_printer_handoff_consumes_the_bound_consumer_and_queued_detail() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-drop-no-allocation|OUTPUT-SINK-EXCLUSIVE-001|production-core|native|runtime_domains::logging::tests::armed_printer_bootstrap_drop_is_allocation_free"]
+#[doc = "pkthere-evidence|diagnostic-sink-bootstrap-drop-no-allocation|OUTPUT-SINK-EXCLUSIVE-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-logging-printerbootstrap-drop|drop"]
 fn armed_printer_bootstrap_drop_is_allocation_free() {
     let startup = StartupSinkTransactionV1::new_with_sink_for_test(Box::new(NoopSinkV1));
@@ -171,7 +171,7 @@ fn armed_printer_readiness_drop_retains_both_shared_anchors() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|bound-diagnostic-bootstrap-drop-no-allocation|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_domains::logging::tests::bound_printer_and_consumer_abandonment_is_allocation_free"]
+#[doc = "pkthere-evidence|bound-diagnostic-bootstrap-drop-no-allocation|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-logging-boundprinterbootstrap-drop|drop"]
 fn bound_printer_and_consumer_abandonment_is_allocation_free() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("diagnostic runtime");
@@ -276,7 +276,7 @@ impl DiagnosticSinkBackendV1 for BlockingSinkV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-blocked-sink-independence|DIAGNOSTIC-SINK-INDEPENDENCE-001|production-core|native|runtime_domains::logging::tests::blocked_sink_cannot_block_publication_or_fatal_shutdown"]
+#[doc = "pkthere-evidence|diagnostic-blocked-sink-independence|DIAGNOSTIC-SINK-INDEPENDENCE-001|production-core|native"]
 fn blocked_sink_cannot_block_publication_or_fatal_shutdown() {
     let mut runtime = DiagnosticRuntimeV1::bootstrap(1).expect("diagnostic runtime");
     let mut producer = runtime.take_worker(0).expect("diagnostic producer");
@@ -337,7 +337,7 @@ fn blocked_sink_cannot_block_publication_or_fatal_shutdown() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|blocked-diagnostic-sink-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_domains::logging::tests::blocked_diagnostic_sink_is_detached_before_process_exit"]
+#[doc = "pkthere-evidence|blocked-diagnostic-sink-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn blocked_diagnostic_sink_is_detached_before_process_exit() {
     const CHILD_MODE: &str = "PKTHERE_BLOCKED_DIAGNOSTIC_CHILD";
     if std::env::var(CHILD_MODE).as_deref() == Ok("1") {

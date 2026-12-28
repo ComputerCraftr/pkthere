@@ -184,7 +184,7 @@ fn flow_with_promotable_rx() -> (
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-prelock-reserve-publication|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_prelock_anchor_admits_and_ack_completes_same_generation_receive_reserve"]
+#[doc = "pkthere-evidence|session-pool-rx-prelock-reserve-publication|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn production_prelock_anchor_admits_and_ack_completes_same_generation_receive_reserve() {
     loom::model(|| {
         thread::Builder::new()
@@ -241,7 +241,7 @@ fn production_prelock_anchor_admits_and_ack_completes_same_generation_receive_re
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-prelock-foreign-generation-rejection|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_prelock_anchor_rejects_foreign_generation_without_pool_or_anchor_mutation"]
+#[doc = "pkthere-evidence|session-pool-rx-prelock-foreign-generation-rejection|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn production_prelock_anchor_rejects_foreign_generation_without_pool_or_anchor_mutation() {
     loom::model(|| {
         thread::Builder::new()
@@ -292,7 +292,7 @@ fn production_prelock_anchor_rejects_foreign_generation_without_pool_or_anchor_m
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-admission-reset|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_control_owner_orders_rx_candidate_admission_and_reset_without_stale_pool_ownership"]
+#[doc = "pkthere-evidence|session-pool-rx-admission-reset|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom"]
 fn production_control_owner_orders_rx_candidate_admission_and_reset_without_stale_pool_ownership() {
     loom::model(|| {
         thread::Builder::new()
@@ -364,7 +364,7 @@ fn production_control_owner_orders_rx_candidate_admission_and_reset_without_stal
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-admission-replay-rollback|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_rx_candidate_rejection_rolls_back_exact_replay_registration"]
+#[doc = "pkthere-evidence|session-pool-rx-admission-replay-rollback|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom"]
 fn production_rx_candidate_rejection_rolls_back_exact_replay_registration() {
     loom::model(|| {
         thread::Builder::new()
@@ -394,7 +394,7 @@ fn production_rx_candidate_rejection_rolls_back_exact_replay_registration() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-promotion|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_rx_promotion_consumes_one_promotable_candidate_exactly_once"]
+#[doc = "pkthere-evidence|session-pool-rx-promotion|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom"]
 fn production_rx_promotion_consumes_one_promotable_candidate_exactly_once() {
     loom::model(|| {
         thread::Builder::new()
@@ -453,7 +453,7 @@ fn production_rx_promotion_consumes_one_promotable_candidate_exactly_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-rx-reset|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom|net::flow_state::tests::session_pool_rx_loom::production_control_owner_orders_rx_promotion_and_reset_without_stale_candidate_resurrection"]
+#[doc = "pkthere-evidence|session-pool-rx-reset|SESSION-POOL-RX-LIFECYCLE-001|production-core|loom"]
 fn production_control_owner_orders_rx_promotion_and_reset_without_stale_candidate_resurrection() {
     loom::model(|| {
         thread::Builder::new()

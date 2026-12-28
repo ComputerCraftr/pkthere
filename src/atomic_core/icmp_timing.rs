@@ -369,7 +369,7 @@ mod loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|icmp-tuning-coherent-publication|ICMP-TIMING-CERTIFICATION-001|production-core|loom|atomic_core::icmp_timing::loom_tests::packed_timing_publication_is_coherent"]
+    #[doc = "pkthere-evidence|icmp-tuning-coherent-publication|ICMP-TIMING-CERTIFICATION-001|production-core|loom"]
     fn packed_timing_publication_is_coherent() {
         loom::model(|| {
             exercise(Arc::new(LoomAtomicU64::new(
@@ -380,7 +380,7 @@ mod loom_tests {
 
     #[test]
     #[should_panic(expected = "timing generation and settings tore across publication")]
-    #[doc = "pkthere-evidence|icmp-tuning-split-publication-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom|atomic_core::icmp_timing::loom_tests::split_timing_publication_tears_exactly"]
+    #[doc = "pkthere-evidence|icmp-tuning-split-publication-weakened|ICMP-TIMING-CERTIFICATION-001|negative-control|loom"]
     fn split_timing_publication_tears_exactly() {
         loom::model(|| {
             exercise(Arc::new(SplitWord {

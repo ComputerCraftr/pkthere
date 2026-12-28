@@ -510,26 +510,21 @@ fn contains_evidence_marker(syntax: &syn::File) -> bool {
     presence.0
 }
 
-// During the selector migration, legacy markers remain accepted only when
-// their selector equals the canonical identity. The selector-free form has the
-// same requirement for an unambiguous Cargo/module identity.
+// Evidence identity comes from the attached Cargo-owned test, not a duplicated selector.
 fn authority_marker_fields<'a>(
     marker: &'a str,
     selector: Option<&str>,
 ) -> Result<Vec<&'a str>, &'static str> {
     let fields = marker.split('|').collect::<Vec<_>>();
-    if !matches!(fields.len(), 5 | 6)
+    if fields.len() != 5
         || fields.iter().any(|field| field.is_empty())
         || fields[0] != "pkthere-evidence"
     {
         return Err("malformed authority evidence marker");
     }
-    let selector = selector
+    selector
         .filter(|selector| !selector.is_empty())
         .ok_or("authority evidence has no exact test identity")?;
-    if fields.len() == 6 && fields[5] != selector {
-        return Err("authority selector does not name its exact test");
-    }
     Ok(fields)
 }
 
@@ -1211,9 +1206,9 @@ mod authority_marker_tests {
     }
 
     #[test]
-    fn transitional_legacy_selector_must_equal_derived_identity() {
+    fn duplicated_legacy_selector_is_rejected_even_when_it_matches() {
         let marker = "pkthere-evidence|renamed-proof|INVARIANT-7|negative-control|loom|nested::renamed::proof";
-        assert!(authority_marker_fields(marker, Some("nested::renamed::proof")).is_ok());
+        assert!(authority_marker_fields(marker, Some("nested::renamed::proof")).is_err());
         assert!(authority_marker_fields(marker, Some("other::renamed::proof")).is_err());
         assert!(authority_marker_fields(marker, None).is_err());
     }

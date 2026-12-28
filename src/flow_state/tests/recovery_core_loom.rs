@@ -182,14 +182,14 @@ fn initial_backend_failure_requires_retry(weakened: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|initial-backend-causal-retry|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::initial_failed_backend_mints_retry_from_actual_completion"]
+#[doc = "pkthere-evidence|initial-backend-causal-retry|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn initial_failed_backend_mints_retry_from_actual_completion() {
     initial_backend_failure_requires_retry(false);
 }
 
 #[test]
 #[should_panic(expected = "failed actual initial backend was relabelled as sent")]
-#[doc = "pkthere-evidence|initial-backend-relabel-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_initial_backend_relabels_failure_as_sent"]
+#[doc = "pkthere-evidence|initial-backend-relabel-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_initial_backend_relabels_failure_as_sent() {
     initial_backend_failure_requires_retry(true);
 }
@@ -314,7 +314,7 @@ fn apply_completion<Payload>(
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-send-lifecycle|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_core_timeout_and_completion_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|recovery-send-lifecycle|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_core_timeout_and_completion_have_one_terminal_owner() {
     loom::model(|| {
         let (initial, lease) = sending_core();
@@ -352,7 +352,7 @@ fn production_recovery_core_timeout_and_completion_have_one_terminal_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-recognition-completion|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_core_recognition_and_send_completion_do_not_lose_ownership"]
+#[doc = "pkthere-evidence|recovery-recognition-completion|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_core_recognition_and_send_completion_do_not_lose_ownership() {
     loom::model(|| {
         let (initial, lease) = sending_core();
@@ -395,7 +395,7 @@ fn production_recovery_core_recognition_and_send_completion_do_not_lose_ownershi
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-recognition-send-shutdown-race|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_typestates_have_one_terminal_owner_across_recognition_send_and_shutdown"]
+#[doc = "pkthere-evidence|recovery-recognition-send-shutdown-race|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_typestates_have_one_terminal_owner_across_recognition_send_and_shutdown() {
     loom::model(|| {
         let (initial, lease) = sending_core();
@@ -463,7 +463,7 @@ fn production_recovery_typestates_have_one_terminal_owner_across_recognition_sen
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-deferred-reset|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_core_deferred_reset_is_returned_exactly_once"]
+#[doc = "pkthere-evidence|recovery-deferred-reset|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_core_deferred_reset_is_returned_exactly_once() {
     loom::model(|| {
         let (initial, lease) = sending_core();
@@ -506,7 +506,7 @@ fn production_recovery_core_deferred_reset_is_returned_exactly_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-custody-nonce|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_flow_nonce_rejects_wrong_custody_with_equal_session_attempt"]
+#[doc = "pkthere-evidence|recovery-custody-nonce|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_flow_nonce_rejects_wrong_custody_with_equal_session_attempt() {
     loom::model(|| {
         let (_owner_a, lease_a) = sending_core_for(FlowOwnershipIdV1::modeled_for_test(71));
@@ -517,7 +517,7 @@ fn production_flow_nonce_rejects_wrong_custody_with_equal_session_attempt() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-session-identity|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_session_identity_rejects_wrong_custody_with_equal_flow_attempt"]
+#[doc = "pkthere-evidence|recovery-session-identity|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_session_identity_rejects_wrong_custody_with_equal_flow_attempt() {
     loom::model(|| {
         let flow = FlowOwnershipIdV1::modeled_for_test(73);
@@ -531,7 +531,7 @@ fn production_session_identity_rejects_wrong_custody_with_equal_flow_attempt() {
 
 #[test]
 #[should_panic(expected = "weakened due transaction installed into foreign storage")]
-#[doc = "pkthere-evidence|recovery-due-storage-binding-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_due_transaction_can_install_into_foreign_storage_only_after_rebinding_its_carried_slot"]
+#[doc = "pkthere-evidence|recovery-due-storage-binding-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_due_transaction_can_install_into_foreign_storage_only_after_rebinding_its_carried_slot()
 {
     loom::model(|| {
@@ -560,7 +560,7 @@ fn weakened_due_transaction_can_install_into_foreign_storage_only_after_rebindin
 
 #[test]
 #[should_panic(expected = "weakened recovery session identity crossed custody")]
-#[doc = "pkthere-evidence|recovery-session-identity-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_session_check_allows_equal_flow_attempt_to_cross_custody"]
+#[doc = "pkthere-evidence|recovery-session-identity-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_session_check_allows_equal_flow_attempt_to_cross_custody() {
     loom::model(|| {
         let flow = FlowOwnershipIdV1::modeled_for_test(74);
@@ -580,7 +580,7 @@ fn weakened_session_check_allows_equal_flow_attempt_to_cross_custody() {
 
 #[test]
 #[should_panic(expected = "weakened recovery owner duplicated")]
-#[doc = "pkthere-evidence|recovery-owner-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_recovery_owner_without_consuming_transition_can_terminalize_twice"]
+#[doc = "pkthere-evidence|recovery-owner-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_recovery_owner_without_consuming_transition_can_terminalize_twice() {
     loom::model(|| {
         let terminalizations = thread::Builder::new()
@@ -618,7 +618,7 @@ fn weakened_recovery_owner_without_consuming_transition_can_terminalize_twice() 
 
 #[test]
 #[should_panic(expected = "weakened recovery completion crossed lease identity")]
-#[doc = "pkthere-evidence|recovery-lease-pairing-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_completion_without_exact_lease_identity_crosses_transactions"]
+#[doc = "pkthere-evidence|recovery-lease-pairing-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_completion_without_exact_lease_identity_crosses_transactions() {
     loom::model(|| {
         let (core, lease) = sending_core();
@@ -640,7 +640,7 @@ fn weakened_completion_without_exact_lease_identity_crosses_transactions() {
 
 #[test]
 #[should_panic(expected = "weakened recovery custody accepted a foreign flow nonce")]
-#[doc = "pkthere-evidence|recovery-custody-nonce-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_flow_nonce_check_allows_wrong_custody_pairing_with_equal_session_attempt"]
+#[doc = "pkthere-evidence|recovery-custody-nonce-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_flow_nonce_check_allows_wrong_custody_pairing_with_equal_session_attempt() {
     loom::model(|| {
         let (_owner_a, lease_a) = sending_core_for(FlowOwnershipIdV1::modeled_for_test(71));
@@ -658,7 +658,7 @@ fn weakened_flow_nonce_check_allows_wrong_custody_pairing_with_equal_session_att
 
 #[test]
 #[should_panic(expected = "fabricated recognition bypassed packet-bound sequence evidence")]
-#[doc = "pkthere-evidence|recovery-recognition-evidence-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_fabricated_recognition_without_sequence_evidence_is_rejected"]
+#[doc = "pkthere-evidence|recovery-recognition-evidence-weakened-control|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_fabricated_recognition_without_sequence_evidence_is_rejected() {
     loom::model(|| {
         let (owner, _lease) = sending_core();
@@ -676,7 +676,7 @@ fn weakened_fabricated_recognition_without_sequence_evidence_is_rejected() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-expiry-bound-clock|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_expiry_evidence_is_exact_before_at_and_after_bound_deadline"]
+#[doc = "pkthere-evidence|recovery-expiry-bound-clock|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_expiry_evidence_is_exact_before_at_and_after_bound_deadline() {
     loom::model(|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -706,7 +706,7 @@ fn production_recovery_expiry_evidence_is_exact_before_at_and_after_bound_deadli
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-expiry-send-race|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_expiry_and_send_completion_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|recovery-expiry-send-race|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_expiry_and_send_completion_have_one_terminal_owner() {
     loom::model(|| {
         let deadline = std::time::Instant::now();
@@ -754,7 +754,7 @@ fn production_recovery_expiry_and_send_completion_have_one_terminal_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-expiry-deadline-identity|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_expiry_rejects_swapped_bound_deadline"]
+#[doc = "pkthere-evidence|recovery-expiry-deadline-identity|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_expiry_rejects_swapped_bound_deadline() {
     loom::model(|| {
         let first_deadline = std::time::Instant::now();
@@ -775,7 +775,7 @@ fn production_recovery_expiry_rejects_swapped_bound_deadline() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-expiry-session-identity|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_expiry_rejects_swapped_bound_session"]
+#[doc = "pkthere-evidence|recovery-expiry-session-identity|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_expiry_rejects_swapped_bound_session() {
     loom::model(|| {
         let deadline = std::time::Instant::now();
@@ -799,7 +799,7 @@ fn production_recovery_expiry_rejects_swapped_bound_session() {
 
 #[test]
 #[should_panic(expected = "caller-selected recovery expiry was accepted")]
-#[doc = "pkthere-evidence|recovery-expiry-caller-time-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_caller_selected_recovery_expiry_bypasses_bound_clock"]
+#[doc = "pkthere-evidence|recovery-expiry-caller-time-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_caller_selected_recovery_expiry_bypasses_bound_clock() {
     loom::model(|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -819,7 +819,7 @@ fn weakened_caller_selected_recovery_expiry_bypasses_bound_clock() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-restart-bound-session|RECOVERY-SEND-CORE-001|production-core|loom|net::flow_state::tests::recovery_core_loom::production_recovery_restart_permit_binds_selected_ready_session_and_scheduler_time"]
+#[doc = "pkthere-evidence|recovery-restart-bound-session|RECOVERY-SEND-CORE-001|production-core|loom"]
 fn production_recovery_restart_permit_binds_selected_ready_session_and_scheduler_time() {
     loom::model(|| {
         let now = std::time::Instant::now();
@@ -845,7 +845,7 @@ fn production_recovery_restart_permit_binds_selected_ready_session_and_scheduler
 
 #[test]
 #[should_panic(expected = "swapped recovery restart session was accepted")]
-#[doc = "pkthere-evidence|recovery-restart-session-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_recovery_restart_permit_allows_selected_session_swap"]
+#[doc = "pkthere-evidence|recovery-restart-session-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_recovery_restart_permit_allows_selected_session_swap() {
     loom::model(|| {
         let now = std::time::Instant::now();
@@ -880,7 +880,7 @@ fn weakened_recovery_restart_permit_allows_selected_session_swap() {
 
 #[test]
 #[should_panic(expected = "weakened restart installed into foreign storage")]
-#[doc = "pkthere-evidence|recovery-restart-storage-binding-weakened|RECOVERY-SEND-CORE-001|negative-control|loom|net::flow_state::tests::recovery_core_loom::weakened_restart_can_install_into_foreign_storage_only_after_rebinding_its_carried_slot"]
+#[doc = "pkthere-evidence|recovery-restart-storage-binding-weakened|RECOVERY-SEND-CORE-001|negative-control|loom"]
 fn weakened_restart_can_install_into_foreign_storage_only_after_rebinding_its_carried_slot() {
     loom::model(|| {
         let now = std::time::Instant::now();

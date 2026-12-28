@@ -69,7 +69,7 @@ fn receive_backed_payload(recorder: &mut StatsRecorder) -> BufferedPayload {
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
-#[doc = "pkthere-evidence|control-proxy-failure-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::client_process::outbound_tests::missing_control_proxy_destination_preserves_primary_cause_when_recovery_return_also_fails"]
+#[doc = "pkthere-evidence|control-proxy-failure-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn missing_control_proxy_destination_preserves_primary_cause_when_recovery_return_also_fails() {
     let flow = Arc::new(FlowRuntimeStateV1::new());
     let manager = unused_manager("127.0.0.1:43991".parse().expect("unused upstream"));
@@ -184,7 +184,7 @@ fn missing_control_proxy_destination_preserves_primary_cause_when_recovery_retur
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-start-ownership-rejection-finality|PACKET-THREAD-AFFINITY-001|production-core|native|net::packet_transaction::client_process::outbound_tests::handshake_start_ownership_rejection_consumes_only_a_control_proxy"]
+#[doc = "pkthere-evidence|handshake-start-ownership-rejection-finality|PACKET-THREAD-AFFINITY-001|production-core|native"]
 fn handshake_start_ownership_rejection_consumes_only_a_control_proxy() {
     let source = std::sync::Arc::new(FlowRuntimeStateV1::new());
     let target = FlowRuntimeStateV1::new();

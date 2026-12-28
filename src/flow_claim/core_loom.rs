@@ -31,7 +31,7 @@ fn enter_manager(core: &FlowClaimOwnershipV1<LoomAtomicU64>) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-manager-success|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_manager_success_is_one_closed_lifecycle"]
+#[doc = "pkthere-evidence|flow-claim-manager-success|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_manager_success_is_one_closed_lifecycle() {
     loom::model(|| {
         let core = core();
@@ -44,7 +44,7 @@ fn production_flow_claim_manager_success_is_one_closed_lifecycle() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-manager-failure|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_manager_failure_disposes_after_manager_exit"]
+#[doc = "pkthere-evidence|flow-claim-manager-failure|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_manager_failure_disposes_after_manager_exit() {
     loom::model(|| {
         let core = core();
@@ -60,7 +60,7 @@ fn production_flow_claim_manager_failure_disposes_after_manager_exit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-publication-vs-failure|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_manager_publication_and_failure_have_one_exact_winner"]
+#[doc = "pkthere-evidence|flow-claim-publication-vs-failure|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_manager_publication_and_failure_have_one_exact_winner() {
     loom::model(|| {
         let core = core();
@@ -89,7 +89,7 @@ fn production_manager_publication_and_failure_have_one_exact_winner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-foreign-publication-receipt|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::foreign_manager_publication_receipt_cannot_activate_exact_claim"]
+#[doc = "pkthere-evidence|flow-claim-foreign-publication-receipt|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn foreign_manager_publication_receipt_cannot_activate_exact_claim() {
     loom::model(|| {
         let core = core();
@@ -107,7 +107,7 @@ fn foreign_manager_publication_receipt_cannot_activate_exact_claim() {
 
 #[test]
 #[should_panic(expected = "weakened foreign receipt activated the wrong claim")]
-#[doc = "pkthere-evidence|flow-claim-foreign-publication-receipt-weakened|FLOW-CLAIM-OWNERSHIP-001|negative-control|loom|flow_claim::core_loom::weakened_manager_publication_without_receipt_identity_is_detected"]
+#[doc = "pkthere-evidence|flow-claim-foreign-publication-receipt-weakened|FLOW-CLAIM-OWNERSHIP-001|negative-control|loom"]
 fn weakened_manager_publication_without_receipt_identity_is_detected() {
     loom::model(|| {
         let core = core();
@@ -124,7 +124,7 @@ fn weakened_manager_publication_without_receipt_identity_is_detected() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-shutdown-cancel|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_shutdown_before_manager_cancels_reserved_owner"]
+#[doc = "pkthere-evidence|flow-claim-shutdown-cancel|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_shutdown_before_manager_cancels_reserved_owner() {
     loom::model(|| {
         let core = core();
@@ -138,7 +138,7 @@ fn production_flow_claim_shutdown_before_manager_cancels_reserved_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-unwind|FATAL-SHUTDOWN-LIVENESS|production-core|loom|flow_claim::core_loom::production_flow_claim_unwind_after_manager_entry_becomes_fail_closed"]
+#[doc = "pkthere-evidence|flow-claim-unwind|FATAL-SHUTDOWN-LIVENESS|production-core|loom"]
 fn production_flow_claim_unwind_after_manager_entry_becomes_fail_closed() {
     loom::model(|| {
         let core = core();
@@ -151,7 +151,7 @@ fn production_flow_claim_unwind_after_manager_entry_becomes_fail_closed() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-emergency-race|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_emergency_abandon_races_active_release_exactly_once"]
+#[doc = "pkthere-evidence|flow-claim-emergency-race|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_emergency_abandon_races_active_release_exactly_once() {
     loom::model(|| {
         let core = core();
@@ -170,7 +170,7 @@ fn production_flow_claim_emergency_abandon_races_active_release_exactly_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-abandonment|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_abandonment_is_fail_closed"]
+#[doc = "pkthere-evidence|flow-claim-abandonment|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_abandonment_is_fail_closed() {
     loom::model(|| {
         let core = core();
@@ -188,7 +188,7 @@ fn production_flow_claim_abandonment_is_fail_closed() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-retained-drop|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_retained_abandonment_excludes_every_successor_without_cleanup"]
+#[doc = "pkthere-evidence|flow-claim-retained-drop|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_retained_abandonment_excludes_every_successor_without_cleanup() {
     loom::model(|| {
         let core = core();
@@ -205,7 +205,7 @@ fn production_flow_claim_retained_abandonment_excludes_every_successor_without_c
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-stale-release|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::delayed_old_flow_claim_release_cannot_clear_a_new_generation"]
+#[doc = "pkthere-evidence|flow-claim-stale-release|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn delayed_old_flow_claim_release_cannot_clear_a_new_generation() {
     loom::model(|| {
         let core = core();
@@ -232,7 +232,7 @@ fn delayed_old_flow_claim_release_cannot_clear_a_new_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-manager-phase-terminal|FLOW-CLAIM-OWNERSHIP-001|production-core|loom|flow_claim::core_loom::production_flow_claim_rejects_terminal_disposition_during_manager_phase"]
+#[doc = "pkthere-evidence|flow-claim-manager-phase-terminal|FLOW-CLAIM-OWNERSHIP-001|production-core|loom"]
 fn production_flow_claim_rejects_terminal_disposition_during_manager_phase() {
     loom::model(|| {
         let core = core();
@@ -249,7 +249,7 @@ fn production_flow_claim_rejects_terminal_disposition_during_manager_phase() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-recoverable-cleanup|RECOVERABLE-CLEANUP-LIVENESS|production-core|loom|flow_claim::core_loom::production_claim_manager_cleanup_recoverable_failure_preserves_both_protocols"]
+#[doc = "pkthere-evidence|flow-claim-recoverable-cleanup|RECOVERABLE-CLEANUP-LIVENESS|production-core|loom"]
 fn production_claim_manager_cleanup_recoverable_failure_preserves_both_protocols() {
     loom::model(|| {
         let claim = core();
@@ -286,7 +286,7 @@ fn production_claim_manager_cleanup_recoverable_failure_preserves_both_protocols
 }
 
 #[test]
-#[doc = "pkthere-evidence|flow-claim-fatal-cleanup|FATAL-SHUTDOWN-LIVENESS|production-core|loom|flow_claim::core_loom::production_claim_manager_cleanup_fatal_unwind_only_preserves_shutdown_liveness"]
+#[doc = "pkthere-evidence|flow-claim-fatal-cleanup|FATAL-SHUTDOWN-LIVENESS|production-core|loom"]
 fn production_claim_manager_cleanup_fatal_unwind_only_preserves_shutdown_liveness() {
     loom::model(|| {
         let claim = core();
@@ -321,7 +321,7 @@ fn production_claim_manager_cleanup_fatal_unwind_only_preserves_shutdown_livenes
 
 #[test]
 #[should_panic(expected = "weakened fatal cleanup reopened the abandoned claim")]
-#[doc = "pkthere-evidence|flow-claim-fatal-cleanup-weakened|FATAL-SHUTDOWN-LIVENESS|negative-control|loom|flow_claim::core_loom::weakened_fatal_cleanup_releases_instead_of_abandoning_claim"]
+#[doc = "pkthere-evidence|flow-claim-fatal-cleanup-weakened|FATAL-SHUTDOWN-LIVENESS|negative-control|loom"]
 fn weakened_fatal_cleanup_releases_instead_of_abandoning_claim() {
     loom::model(|| {
         let claim = core();
@@ -343,7 +343,7 @@ fn weakened_fatal_cleanup_releases_instead_of_abandoning_claim() {
 
 #[test]
 #[should_panic(expected = "weakened recoverable cleanup poisoned its successor")]
-#[doc = "pkthere-evidence|flow-claim-recoverable-cleanup-weakened|RECOVERABLE-CLEANUP-LIVENESS|negative-control|loom|flow_claim::core_loom::weakened_recoverable_cleanup_uses_fatal_manager_disposition"]
+#[doc = "pkthere-evidence|flow-claim-recoverable-cleanup-weakened|RECOVERABLE-CLEANUP-LIVENESS|negative-control|loom"]
 fn weakened_recoverable_cleanup_uses_fatal_manager_disposition() {
     loom::model(|| {
         let manager = manager_core::<3>();

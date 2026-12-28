@@ -3,7 +3,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-#[doc = "pkthere-evidence|worker-packet-finality-bound-terminal-permit|WORKER-PACKET-FINALITY-001|production-core|loom|net::packet_transaction::finality::loom_tests::production_terminal_permit_consumes_exact_worker_owner"]
+#[doc = "pkthere-evidence|worker-packet-finality-bound-terminal-permit|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_terminal_permit_consumes_exact_worker_owner() {
     loom::model(|| {
         let terminal_publications = Arc::new(AtomicUsize::new(0));
@@ -30,7 +30,7 @@ fn production_terminal_permit_consumes_exact_worker_owner() {
 
 #[test]
 #[should_panic(expected = "cloneable weakened permits published duplicate packet finality")]
-#[doc = "pkthere-evidence|worker-packet-finality-duplicate-permit-negative|WORKER-PACKET-FINALITY-001|negative-control|loom|net::packet_transaction::finality::loom_tests::weakened_cloneable_permit_publishes_duplicate_packet_finality"]
+#[doc = "pkthere-evidence|worker-packet-finality-duplicate-permit-negative|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_cloneable_permit_publishes_duplicate_packet_finality() {
     loom::model(|| {
         let terminal_publications = Arc::new(AtomicUsize::new(0));

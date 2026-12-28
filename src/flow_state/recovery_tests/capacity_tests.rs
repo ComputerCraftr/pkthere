@@ -9,7 +9,7 @@ use crate::worker_support::ScriptedControlSendHarnessV1;
 use std::time::Instant;
 
 #[test]
-#[doc = "pkthere-evidence|prelock-receive-reserve-admission|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::recovery_tests::capacity_tests::prelock_initial_candidate_anchors_same_generation_receive_reserves"]
+#[doc = "pkthere-evidence|prelock-receive-reserve-admission|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn prelock_initial_candidate_anchors_same_generation_receive_reserves() {
     let state = FlowRuntimeStateV1::with_ready_session_target(4);
     let initial = pending_client_lock();

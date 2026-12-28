@@ -271,7 +271,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    #[doc = "pkthere-evidence|consuming-runtime-timing-summary|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::consuming_schedule_terminal_publishes_exact_runtime_summary"]
+    #[doc = "pkthere-evidence|consuming-runtime-timing-summary|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|runtime-timing-summary-terminal-v1"]
     fn consuming_schedule_terminal_publishes_exact_runtime_summary() {
         let mut runtime = DiagnosticRuntimeV1::bootstrap(1).unwrap();
@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|unprepared-slot-tuning-continuity|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::unprepared_failure_records_old_settings_before_local_adaptation"]
+    #[doc = "pkthere-evidence|unprepared-slot-tuning-continuity|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn unprepared_failure_records_old_settings_before_local_adaptation() {
         let mut runtime = DiagnosticRuntimeV1::bootstrap(1).unwrap();
         let mut consumer = runtime.take_consumer().unwrap();
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|preparation-rejection-terminal-clock|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::late_preparation_terminal_samples_after_reached_revalidation"]
+    #[doc = "pkthere-evidence|preparation-rejection-terminal-clock|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn late_preparation_terminal_samples_after_reached_revalidation() {
         let mut runtime = DiagnosticRuntimeV1::bootstrap(1).unwrap();
         let mut consumer = runtime.take_consumer().unwrap();
@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|retained-missed-slot-idle-tuning-return|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::missed_retained_assignment_releases_only_its_old_tuning_marker"]
+    #[doc = "pkthere-evidence|retained-missed-slot-idle-tuning-return|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn missed_retained_assignment_releases_only_its_old_tuning_marker() {
         let now = Instant::now();
         let mut schedule = IcmpRealtimeScheduleV1::new(
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|causal-slot-primary-categories|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::actual_slot_terminal_classifies_each_causal_stage_once"]
+    #[doc = "pkthere-evidence|causal-slot-primary-categories|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn actual_slot_terminal_classifies_each_causal_stage_once() {
         for category in 0..7 {
             let now = Instant::now();
@@ -801,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|missed-claim-causal-stage|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::packet_transaction::pacing::timing_record::tests::missed_claim_preserves_actual_stage_cause_and_skipped_assignments"]
+    #[doc = "pkthere-evidence|missed-claim-causal-stage|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
     fn missed_claim_preserves_actual_stage_cause_and_skipped_assignments() {
         for stage in [3, 5, 7] {
             let now = Instant::now();

@@ -125,7 +125,7 @@ mod single_consumer_loom {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
-    #[doc = "pkthere-evidence|single-consumer-bootstrap|SINGLE-CONSUMER-TRANSFER-001|production-core|loom|authority::single_consumer_loom::single_consumer_bootstrap_moves_payload_to_exactly_one_runtime_owner"]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap|SINGLE-CONSUMER-TRANSFER-001|production-core|loom"]
     fn single_consumer_bootstrap_moves_payload_to_exactly_one_runtime_owner() {
         loom::model(|| {
             let consumed = Arc::new(AtomicUsize::new(0));
@@ -140,7 +140,7 @@ mod single_consumer_loom {
 
     #[test]
     #[should_panic(expected = "weakened bootstrap retained a second payload owner")]
-    #[doc = "pkthere-evidence|single-consumer-bootstrap-clone-weakened|SINGLE-CONSUMER-TRANSFER-001|negative-control|loom|authority::single_consumer_loom::weakened_single_consumer_bootstrap_retains_caller_payload_clone"]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap-clone-weakened|SINGLE-CONSUMER-TRANSFER-001|negative-control|loom"]
     fn weakened_single_consumer_bootstrap_retains_caller_payload_clone() {
         loom::model(|| {
             let payload = Arc::new(());
@@ -158,7 +158,7 @@ mod single_consumer_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|single-consumer-bootstrap-unwind|SINGLE-CONSUMER-TRANSFER-001|production-core|loom|authority::single_consumer_loom::single_consumer_bootstrap_worker_unwind_drops_untransferred_payload_once"]
+    #[doc = "pkthere-evidence|single-consumer-bootstrap-unwind|SINGLE-CONSUMER-TRANSFER-001|production-core|loom"]
     fn single_consumer_bootstrap_worker_unwind_drops_untransferred_payload_once() {
         loom::model(|| {
             let payload = Arc::new(());

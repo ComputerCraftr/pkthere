@@ -33,7 +33,7 @@ fn stage_ready_candidate(state: &FlowRuntimeStateV1, session_key: SessionKey) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|ready-publication-two-generation-finality-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|net::flow_state::reservation::ready_finality_tests::two_ready_publications_complete_in_order_without_incomplete_evidence"]
+#[doc = "pkthere-evidence|ready-publication-two-generation-finality-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn two_ready_publications_complete_in_order_without_incomplete_evidence() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(2, 1);
     stage_ready_candidate(
@@ -70,7 +70,7 @@ fn two_ready_publications_complete_in_order_without_incomplete_evidence() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|ready-publication-complete-transaction-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::flow_state::reservation::ready_finality_tests::ready_publication_complete_transaction_is_allocation_free"]
+#[doc = "pkthere-evidence|ready-publication-complete-transaction-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|ready-publication-complete-transaction-v1"]
 fn ready_publication_complete_transaction_is_allocation_free() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);

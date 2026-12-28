@@ -467,7 +467,7 @@ mod allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|control-deadline-fixed-heap-no-growth|CONTROL-DEADLINE-INDEX-001|production-core|native|control_plane::deadline_index::allocation_tests::fixed_deadline_heap_fill_order_and_exhaustion_allocate_nothing"]
+    #[doc = "pkthere-evidence|control-deadline-fixed-heap-no-growth|CONTROL-DEADLINE-INDEX-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|control-deadline-fixed-heap-v1"]
     fn fixed_deadline_heap_fill_order_and_exhaustion_allocate_nothing() {
         let base = Instant::now();
@@ -491,7 +491,7 @@ mod allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|planned-control-deadline-byte-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native|control_plane::deadline_index::allocation_tests::consumed_deadline_dimension_matches_actual_allocation_bytes"]
+    #[doc = "pkthere-evidence|planned-control-deadline-byte-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
     fn consumed_deadline_dimension_matches_actual_allocation_bytes() {
         for slots in [1, 3, MAX_WORKER_PAIRS] {
             let (index, actual_bytes) = count_allocation_bytes(|| {
@@ -532,7 +532,7 @@ mod allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|planned-control-deadline-refresh-no-growth|RUNTIME-WORKSPACE-PLAN-001|production-core|native|control_plane::deadline_index::allocation_tests::planned_index_refresh_rebuild_and_due_extraction_do_not_allocate"]
+    #[doc = "pkthere-evidence|planned-control-deadline-refresh-no-growth|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|planned-control-deadline-refresh-v1"]
     fn planned_index_refresh_rebuild_and_due_extraction_do_not_allocate() {
         let flows = [Arc::new(FlowRuntimeStateV1::new())];

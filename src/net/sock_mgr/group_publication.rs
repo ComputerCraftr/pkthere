@@ -400,7 +400,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preallocated_client_flow_publication_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-evidence|client-flow-publication-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-publication-gate-v1"]
     fn preallocated_client_flow_publication_allocates_nothing_after_gate_closure() {
         let mut manager = make_mgr_with_slot(0);
@@ -453,7 +453,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-preparation-failure-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preallocated_client_flow_preparation_rejections_allocate_nothing"]
+    #[doc = "pkthere-evidence|client-flow-preparation-failure-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-preparation-rejections-v1"]
     fn preallocated_client_flow_preparation_rejections_allocate_nothing() {
         struct OverlongExactIteratorV1 {
@@ -567,7 +567,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-preparation-capacity-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_preparation_max_near_full_and_cleanup_allocate_nothing"]
+    #[doc = "pkthere-evidence|client-flow-preparation-capacity-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-preparation-capacity-v1"]
     fn client_flow_preparation_max_near_full_and_cleanup_allocate_nothing() {
         let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54_010));
@@ -651,7 +651,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-preparation-configured-maximum-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_preparation_at_configured_manager_maximum_allocates_nothing"]
+    #[doc = "pkthere-evidence|client-flow-preparation-configured-maximum-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-preparation-manager-maximum-v1"]
     fn client_flow_preparation_at_configured_manager_maximum_allocates_nothing() {
         let manager_count = MAX_WORKER_PAIRS;
@@ -699,7 +699,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-clear-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_client_flow_clear_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-evidence|client-flow-clear-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-clear-gate-v1"]
     fn preflighted_client_flow_clear_allocates_nothing_after_gate_closure() {
         reset_topology_reservation_abandonments_v1();
@@ -757,7 +757,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-flow-clear-preflight-cancellation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::client_flow_clear_preflight_cancellation_retires_prepared_replacements_without_allocation"]
+    #[doc = "pkthere-evidence|client-flow-clear-preflight-cancellation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|client-flow-clear-preflight-cancellation-v1"]
     fn client_flow_clear_preflight_cancellation_retires_prepared_replacements_without_allocation() {
         let mut manager = make_mgr_with_slot(0);
@@ -775,7 +775,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|reresolve-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_listener_replacement_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-evidence|reresolve-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|listener-replacement-gate-v1"]
     fn preflighted_listener_replacement_allocates_nothing_after_gate_closure() {
         let mut manager = make_mgr_with_slot(0);
@@ -808,7 +808,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-native|MANAGER-ACK-FINALITY-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::listener_topology_contention_retires_the_prepared_replacement_before_retry"]
+    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-native|MANAGER-ACK-FINALITY-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|listener-topology-contention-retirement-v1"]
     fn listener_topology_contention_retires_the_prepared_replacement_before_retry() {
         let mut manager = make_mgr_with_slot(0);
@@ -862,7 +862,7 @@ mod publication_allocation_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|upstream-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native|net::sock_mgr::group_publication::publication_allocation_tests::preflighted_upstream_replacement_allocates_nothing_after_gate_closure"]
+    #[doc = "pkthere-evidence|upstream-replacement-no-allocation-native|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|upstream-replacement-gate-v1"]
     fn preflighted_upstream_replacement_allocates_nothing_after_gate_closure() {
         let receiver =

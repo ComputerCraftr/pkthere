@@ -703,7 +703,7 @@ mod realtime_send_loom {
     use std::time::{Duration, Instant};
 
     #[test]
-    #[doc = "pkthere-evidence|managed-realtime-prestage-production-core|ICMP-REALTIME-SLOT-001|production-core|loom|net::managed_socket::realtime_send::realtime_send_loom::production_managed_socket_prestage_binds_due_authorizes_and_enters_backend_once"]
+    #[doc = "pkthere-evidence|managed-realtime-prestage-production-core|ICMP-REALTIME-SLOT-001|production-core|loom"]
     fn production_managed_socket_prestage_binds_due_authorizes_and_enters_backend_once() {
         let mut model = loom::model::Builder::new();
         model.max_threads = 3;
@@ -814,7 +814,7 @@ mod realtime_send_loom {
 
     #[test]
     #[should_panic(expected = "weakened early claim entered backend after the window closed")]
-    #[doc = "pkthere-evidence|scheduled-realtime-prestage-early-claim-weakened|ICMP-REALTIME-SLOT-001|negative-control|loom|net::managed_socket::realtime_send::realtime_send_loom::weakened_claim_before_final_preparation_can_submit_after_concurrent_window_close"]
+    #[doc = "pkthere-evidence|scheduled-realtime-prestage-early-claim-weakened|ICMP-REALTIME-SLOT-001|negative-control|loom"]
     fn weakened_claim_before_final_preparation_can_submit_after_concurrent_window_close() {
         let mut model = loom::model::Builder::new();
         model.max_threads = 3;

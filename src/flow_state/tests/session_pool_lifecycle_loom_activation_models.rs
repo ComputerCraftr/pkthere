@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 const MODELED_SEQUENCE_OWNER_STACK_BYTES: usize = 4 * 1024 * 1024;
 
 #[test]
-#[doc = "pkthere-evidence|session-activation-concurrent-fresh-epochs|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom|net::flow_state::tests::session_pool_lifecycle_loom_activation_models::production_session_activation_control_owner_publishes_fresh_epochs_sequentially"]
+#[doc = "pkthere-evidence|session-activation-concurrent-fresh-epochs|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom"]
 fn production_session_activation_control_owner_publishes_fresh_epochs_sequentially() {
     loom::model(|| {
         thread::Builder::new()
@@ -62,7 +62,7 @@ fn production_session_activation_control_owner_publishes_fresh_epochs_sequential
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-activation-exact-flow-binding|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom|net::flow_state::tests::session_pool_lifecycle_loom_activation_models::production_session_activation_same_numeric_epochs_remain_bound_to_their_exact_flow"]
+#[doc = "pkthere-evidence|session-activation-exact-flow-binding|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom"]
 fn production_session_activation_same_numeric_epochs_remain_bound_to_their_exact_flow() {
     loom::model(|| {
         let first_actor = thread::Builder::new()
@@ -104,7 +104,7 @@ fn production_session_activation_same_numeric_epochs_remain_bound_to_their_exact
 
 #[test]
 #[should_panic(expected = "weakened activation accepted a foreign same-numbered epoch")]
-#[doc = "pkthere-evidence|session-activation-exact-flow-binding-weakened|SESSION-POOL-GROUP-PUBLICATION-001|negative-control|loom|net::flow_state::tests::session_pool_lifecycle_loom_activation_models::weakened_unbound_activation_accepts_a_foreign_same_numbered_epoch"]
+#[doc = "pkthere-evidence|session-activation-exact-flow-binding-weakened|SESSION-POOL-GROUP-PUBLICATION-001|negative-control|loom"]
 fn weakened_unbound_activation_accepts_a_foreign_same_numbered_epoch() {
     loom::model(|| {
         let source = thread::Builder::new()
@@ -142,7 +142,7 @@ fn weakened_unbound_activation_accepts_a_foreign_same_numbered_epoch() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-activation-staging-unwind|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom|net::flow_state::tests::session_pool_lifecycle_loom_activation_models::production_session_activation_staging_unwind_keeps_admission_closed"]
+#[doc = "pkthere-evidence|session-activation-staging-unwind|SESSION-POOL-GROUP-PUBLICATION-001|production-core|loom"]
 fn production_session_activation_staging_unwind_keeps_admission_closed() {
     loom::model(|| {
         thread::Builder::new()

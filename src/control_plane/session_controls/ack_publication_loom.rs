@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|primary-ack-before-topology-writer|MANAGER-ACK-FINALITY-001|production-core|loom|control_plane::session_controls::ack_publication_loom::primary_matched_ack_completes_while_initial_handshake_writer_remains_held"]
+#[doc = "pkthere-evidence|primary-ack-before-topology-writer|MANAGER-ACK-FINALITY-001|production-core|loom"]
 fn primary_matched_ack_completes_while_initial_handshake_writer_remains_held() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -113,7 +113,7 @@ fn primary_matched_ack_completes_while_initial_handshake_writer_remains_held() {
 
 #[test]
 #[should_panic(expected = "weakened writer-first primary ACK cannot pass its held initial writer")]
-#[doc = "pkthere-evidence|primary-ack-before-topology-writer-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom|control_plane::session_controls::ack_publication_loom::weakened_writer_first_primary_ack_cannot_pass_held_initial_writer"]
+#[doc = "pkthere-evidence|primary-ack-before-topology-writer-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom"]
 fn weakened_writer_first_primary_ack_cannot_pass_held_initial_writer() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -210,7 +210,7 @@ fn weakened_writer_first_primary_ack_cannot_pass_held_initial_writer() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-busy-duplicate-consumption|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::ack_publication_loom::duplicate_ack_while_exact_owner_is_held_consumes_only_duplicate_observation"]
+#[doc = "pkthere-evidence|reserve-ack-busy-duplicate-consumption|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn duplicate_ack_while_exact_owner_is_held_consumes_only_duplicate_observation() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -308,7 +308,7 @@ fn duplicate_ack_while_exact_owner_is_held_consumes_only_duplicate_observation()
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-bounded|ICMP-SESSION-RESERVE-CAPACITY-001|bounded-model|loom|control_plane::session_controls::ack_publication_loom::reserve_ack_retains_exact_observation_until_stale_reader_drains_and_snapshot_publishes"]
+#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-bounded|ICMP-SESSION-RESERVE-CAPACITY-001|bounded-model|loom"]
 fn reserve_ack_retains_exact_observation_until_stale_reader_drains_and_snapshot_publishes() {
     std::thread::Builder::new()
         .stack_size(MODEL_OWNER_STACK_BYTES)
@@ -498,7 +498,7 @@ fn reserve_ack_retains_exact_observation_until_stale_reader_drains_and_snapshot_
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-deep|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::ack_publication_loom::uncapped_exact_reservation_core_excludes_stale_reader_before_publication"]
+#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-deep|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn uncapped_exact_reservation_core_excludes_stale_reader_before_publication() {
     std::thread::Builder::new()
         .stack_size(MODEL_OWNER_STACK_BYTES)
@@ -605,7 +605,7 @@ fn uncapped_exact_reservation_core_excludes_stale_reader_before_publication() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-pending-cancellation|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::ack_publication_loom::pending_ack_cancellation_releases_exact_fifo_writer"]
+#[doc = "pkthere-evidence|reserve-ack-pending-cancellation|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn pending_ack_cancellation_releases_exact_fifo_writer() {
     std::thread::Builder::new()
         .stack_size(MODEL_OWNER_STACK_BYTES)
@@ -697,7 +697,7 @@ fn pending_ack_cancellation_releases_exact_fifo_writer() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::ack_publication_loom::ack_overlapping_existing_flow_writer_retains_then_publishes_and_closes_lane"]
+#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn ack_overlapping_existing_flow_writer_retains_then_publishes_and_closes_lane() {
     std::thread::Builder::new()
         .stack_size(MODEL_OWNER_STACK_BYTES)
@@ -794,7 +794,7 @@ fn ack_overlapping_existing_flow_writer_retains_then_publishes_and_closes_lane()
 
 #[test]
 #[should_panic(expected = "weakened contention terminal discarded the exact ACK publication")]
-#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|control_plane::session_controls::ack_publication_loom::weakened_retryable_writer_contention_terminalizes_instead_of_retaining_ack"]
+#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
 fn weakened_retryable_writer_contention_terminalizes_instead_of_retaining_ack() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -863,7 +863,7 @@ fn weakened_retryable_writer_contention_terminalizes_instead_of_retaining_ack() 
 
 #[test]
 #[should_panic(expected = "weakened ACK mutation reopened admission without its ready snapshot")]
-#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|control_plane::session_controls::ack_publication_loom::weakened_ack_mutation_reopens_admission_without_publishing_ready_snapshot"]
+#[doc = "pkthere-evidence|reserve-ack-snapshot-publication-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
 fn weakened_ack_mutation_reopens_admission_without_publishing_ready_snapshot() {
     std::thread::Builder::new()
         .stack_size(MODEL_OWNER_STACK_BYTES)

@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|owned-recovery-endpoint-cancellation|LIFECYCLE-API-SURFACE-001|production-core|native|control_plane::recovery_payload::owned_task::tests::cancellation_returns_only_the_claimed_endpoint_and_completes_actual_task"]
+    #[doc = "pkthere-evidence|owned-recovery-endpoint-cancellation|LIFECYCLE-API-SURFACE-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|owned-recovery-cancellation"]
     fn cancellation_returns_only_the_claimed_endpoint_and_completes_actual_task() {
         let (wake, wake_consumer) = pending_control_wake_v1();

@@ -112,7 +112,7 @@ mod tests {
     use crate::flow_state::{FlowRuntimeStateV1, reply_payload_task_for_test};
 
     #[test]
-    #[doc = "pkthere-evidence|owned-reply-endpoint-cancellation|LIFECYCLE-API-SURFACE-001|production-core|native|control_plane::reply_payload::owned_task::tests::reply_task_retains_exact_endpoint_until_causal_cancellation_publishes"]
+    #[doc = "pkthere-evidence|owned-reply-endpoint-cancellation|LIFECYCLE-API-SURFACE-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|owned-reply-cancellation"]
     fn reply_task_retains_exact_endpoint_until_causal_cancellation_publishes() {
         let (wake, wake_consumer) = pending_control_wake_v1();

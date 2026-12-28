@@ -163,7 +163,7 @@ fn successful_topology_failure_rollback_remains_retryable_without_fatal_exit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|upstream-failed-control-observation-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::upstream::ack_tests::failed_control_classification_releases_its_exact_observation_lane"]
+#[doc = "pkthere-evidence|upstream-failed-control-observation-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn failed_control_classification_releases_its_exact_observation_lane() {
     let state =
         std::sync::Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1));
@@ -221,7 +221,7 @@ fn failed_control_classification_releases_its_exact_observation_lane() {
 
 #[test]
 #[cfg(not(miri))]
-#[doc = "pkthere-evidence|upstream-expected-ack-destination-failure-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::upstream::ack_tests::missing_expected_ack_destination_releases_the_actual_verified_observation"]
+#[doc = "pkthere-evidence|upstream-expected-ack-destination-failure-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn missing_expected_ack_destination_releases_the_actual_verified_observation() {
     let mut handles = unresolved_ack_destination_handles();
     let mut send_capability = WorkerSendCapabilityV1::new(true, 0, &handles)

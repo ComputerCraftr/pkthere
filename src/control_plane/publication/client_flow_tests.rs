@@ -91,7 +91,7 @@ fn synchronized_client_publication_uses_actual_icmp_manager_and_both_workers() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|client-publication-actual-worker-ack-finality|LIFECYCLE-API-SURFACE-001|production-core|native|control_plane::publication::client_flow::tests::actual_client_publication_restores_exact_lane_after_both_worker_acks"]
+#[doc = "pkthere-evidence|client-publication-actual-worker-ack-finality|LIFECYCLE-API-SURFACE-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|client-publication-gate-closed-completion-v1"]
 fn actual_client_publication_restores_exact_lane_after_both_worker_acks() {
     let mut fixture = ClientPublicationFixture::new();
@@ -162,13 +162,13 @@ fn wrong_retirement<const WEAKENED: bool>() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|client-publication-exact-retirement|SEALED-EVIDENCE-NONFRAGMENTATION-001|production-core|native|control_plane::publication::client_flow::tests::actual_later_retirement_cannot_complete_prior_client_request"]
+#[doc = "pkthere-evidence|client-publication-exact-retirement|SEALED-EVIDENCE-NONFRAGMENTATION-001|production-core|native"]
 fn actual_later_retirement_cannot_complete_prior_client_request() {
     wrong_retirement::<false>();
 }
 
 #[test]
-#[doc = "pkthere-evidence|client-publication-retirement-weakened|SEALED-EVIDENCE-NONFRAGMENTATION-001|negative-control|native|control_plane::publication::client_flow::tests::weakened_retirement_identity_completes_wrong_client_generation"]
+#[doc = "pkthere-evidence|client-publication-retirement-weakened|SEALED-EVIDENCE-NONFRAGMENTATION-001|negative-control|native"]
 #[should_panic(expected = "foreign generation completed actual client request")]
 fn weakened_retirement_identity_completes_wrong_client_generation() {
     wrong_retirement::<true>();

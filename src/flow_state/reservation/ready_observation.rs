@@ -620,13 +620,13 @@ mod loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|completed-reserve-metrics-coherent-loom|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::reservation::ready_observation::loom_tests::completed_metrics_publish_one_coherent_generation"]
+    #[doc = "pkthere-evidence|completed-reserve-metrics-coherent-loom|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
     fn completed_metrics_publish_one_coherent_generation() {
         model_completed_observation(false);
     }
 
     #[test]
-    #[doc = "pkthere-evidence|ready-observation-newest-generation-wins|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::reservation::ready_observation::loom_tests::delayed_older_finality_cannot_overwrite_a_newer_publication"]
+    #[doc = "pkthere-evidence|ready-observation-newest-generation-wins|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
     fn delayed_older_finality_cannot_overwrite_a_newer_publication() {
         loom::model(|| {
             let core: Arc<ReadyPublicationObservationV1<ProjectedWord, 3>> =
@@ -652,7 +652,7 @@ mod loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|ready-publication-finality-gate-serializes-candidates|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::reservation::ready_observation::loom_tests::ready_finality_gate_defers_a_second_candidate_until_exact_release"]
+    #[doc = "pkthere-evidence|ready-publication-finality-gate-serializes-candidates|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
     fn ready_finality_gate_defers_a_second_candidate_until_exact_release() {
         loom::model(|| {
             let core: Arc<super::ReadyPublicationFinalityCoreV1<_, _, 3>> =
@@ -684,7 +684,7 @@ mod loom_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|ready-publication-two-finality-reader-race|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|net::flow_state::reservation::ready_observation::loom_tests::reader_and_second_publisher_observe_two_exact_serialized_finalities"]
+    #[doc = "pkthere-evidence|ready-publication-two-finality-reader-race|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
     fn reader_and_second_publisher_observe_two_exact_serialized_finalities() {
         loom::model(|| {
             let core: Arc<super::ReadyPublicationFinalityCoreV1<_, _, 3>> =
@@ -731,7 +731,7 @@ mod loom_tests {
 
     #[test]
     #[should_panic(expected = "weakened gate admitted overlapping ready finalities")]
-    #[doc = "pkthere-evidence|ready-publication-finality-gate-early-release-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|net::flow_state::reservation::ready_observation::loom_tests::weakened_early_gate_release_admits_two_ready_finalities"]
+    #[doc = "pkthere-evidence|ready-publication-finality-gate-early-release-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
     fn weakened_early_gate_release_admits_two_ready_finalities() {
         loom::model(|| {
             let gate = ReadyPublicationGateCoreV1 {
@@ -748,7 +748,7 @@ mod loom_tests {
 
     #[test]
     #[should_panic(expected = "weakened observation overwrote a newer finality")]
-    #[doc = "pkthere-evidence|ready-observation-overwrite-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|net::flow_state::reservation::ready_observation::loom_tests::weakened_unconditional_store_overwrites_newer_finality"]
+    #[doc = "pkthere-evidence|ready-observation-overwrite-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
     fn weakened_unconditional_store_overwrites_newer_finality() {
         loom::model(|| {
             let core = ReadyPublicationObservationV1::with_words(|| ProjectedWord::new(0));
@@ -771,7 +771,7 @@ mod loom_tests {
 
     #[test]
     #[should_panic(expected = "completed reserve metrics mixed publication generations")]
-    #[doc = "pkthere-evidence|completed-reserve-metrics-coherence-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|net::flow_state::reservation::ready_observation::loom_tests::weakened_payload_without_generation_check_mixes_completions"]
+    #[doc = "pkthere-evidence|completed-reserve-metrics-coherence-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
     fn weakened_payload_without_generation_check_mixes_completions() {
         model_completed_observation(true);
     }

@@ -28,7 +28,7 @@ fn not_submitted(
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-success-evidence|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_keeps_ack_evidence_during_success_completion"]
+#[doc = "pkthere-evidence|handshake-control-success-evidence|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_keeps_ack_evidence_during_success_completion() {
     loom::model(|| {
         let transaction = thread::Builder::new()
@@ -87,7 +87,7 @@ fn production_control_send_core_keeps_ack_evidence_during_success_completion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-ack-before-completion|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_ack_before_completion_closes_recyclable_storage"]
+#[doc = "pkthere-evidence|handshake-control-ack-before-completion|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_ack_before_completion_closes_recyclable_storage() {
     loom::model(|| {
         let now = Instant::now();
@@ -135,7 +135,7 @@ fn production_control_send_core_ack_before_completion_closes_recyclable_storage(
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-old-ack-newer-send|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_old_ack_cannot_recycle_or_alias_a_newer_in_flight_attempt"]
+#[doc = "pkthere-evidence|handshake-control-old-ack-newer-send|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_old_ack_cannot_recycle_or_alias_a_newer_in_flight_attempt() {
     loom::model(|| {
         let now = Instant::now();
@@ -191,7 +191,7 @@ fn production_old_ack_cannot_recycle_or_alias_a_newer_in_flight_attempt() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-expiry-completion-ownership|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_expiry_never_recycles_live_completion_storage"]
+#[doc = "pkthere-evidence|handshake-expiry-completion-ownership|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_expiry_never_recycles_live_completion_storage() {
     loom::model(|| {
         let now = Instant::now();
@@ -236,7 +236,7 @@ fn production_control_send_core_expiry_never_recycles_live_completion_storage() 
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-control-shutdown-completion-ownership|WORKER-PACKET-FINALITY-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_shutdown_waits_for_exact_control_completion_before_recycling_storage"]
+#[doc = "pkthere-evidence|tx-control-shutdown-completion-ownership|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn production_shutdown_waits_for_exact_control_completion_before_recycling_storage() {
     loom::model(|| {
         let now = Instant::now();
@@ -283,7 +283,7 @@ fn production_shutdown_waits_for_exact_control_completion_before_recycling_stora
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-failure-retry|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_failure_and_retry_retain_one_lease_owner"]
+#[doc = "pkthere-evidence|handshake-control-failure-retry|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_failure_and_retry_retain_one_lease_owner() {
     loom::model(|| {
         let transaction = thread::Builder::new()
@@ -337,7 +337,7 @@ fn production_control_send_core_failure_and_retry_retain_one_lease_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-restart|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_restart_cannot_clear_an_owned_send"]
+#[doc = "pkthere-evidence|handshake-control-restart|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_restart_cannot_clear_an_owned_send() {
     loom::model(|| {
         let transaction = thread::Builder::new()
@@ -393,7 +393,7 @@ fn production_control_send_core_restart_cannot_clear_an_owned_send() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-unsequenced-release|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_control_send_core_unsequenced_release_consumes_its_attempt"]
+#[doc = "pkthere-evidence|handshake-control-unsequenced-release|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_control_send_core_unsequenced_release_consumes_its_attempt() {
     loom::model(|| {
         let now = Instant::now();
@@ -410,7 +410,7 @@ fn production_control_send_core_unsequenced_release_consumes_its_attempt() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-control-cross-owner-exclusion|HANDSHAKE-CONTROL-SEND-001|production-core|loom|net::flow_state::handshake::control_send_core_loom::production_same_numeric_attempt_and_sequence_cannot_complete_a_foreign_control_owner"]
+#[doc = "pkthere-evidence|handshake-control-cross-owner-exclusion|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_same_numeric_attempt_and_sequence_cannot_complete_a_foreign_control_owner() {
     loom::model(|| {
         let now = Instant::now();
@@ -454,7 +454,7 @@ fn production_same_numeric_attempt_and_sequence_cannot_complete_a_foreign_contro
 
 #[test]
 #[should_panic(expected = "weakened numerical identity aliased a foreign control owner")]
-#[doc = "pkthere-evidence|handshake-control-cross-owner-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom|net::flow_state::handshake::control_send_core_loom::weakened_numeric_attempt_and_sequence_without_physical_owner_identity_aliases"]
+#[doc = "pkthere-evidence|handshake-control-cross-owner-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom"]
 fn weakened_numeric_attempt_and_sequence_without_physical_owner_identity_aliases() {
     loom::model(|| {
         let first_numeric_identity = (1_u32, 0_u64, 77_u16);
@@ -468,7 +468,7 @@ fn weakened_numeric_attempt_and_sequence_without_physical_owner_identity_aliases
 
 #[test]
 #[should_panic(expected = "weakened caller fabricated a successful control send")]
-#[doc = "pkthere-evidence|handshake-control-fabricated-success-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom|net::flow_state::handshake::control_send_core_loom::weakened_caller_provided_result_can_fabricate_success_without_backend_submission"]
+#[doc = "pkthere-evidence|handshake-control-fabricated-success-weakened|HANDSHAKE-CONTROL-SEND-001|negative-control|loom"]
 fn weakened_caller_provided_result_can_fabricate_success_without_backend_submission() {
     loom::model(|| {
         let backend_observed_submission = false;

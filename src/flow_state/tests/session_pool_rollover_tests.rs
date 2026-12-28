@@ -75,7 +75,7 @@ fn parse_control(wire: &[u8]) -> IcmpTunnelControl {
 
 #[cfg(not(miri))]
 #[test]
-#[doc = "pkthere-evidence|session-pool-real-wire-fault-script-native|SESSION-POOL-FAULT-PEER-001|production-core|native|net::flow_state::tests::session_pool_rollover_tests::lossy_icmp_peer_applies_bounded_faults_to_real_control_wire"]
+#[doc = "pkthere-evidence|session-pool-real-wire-fault-script-native|SESSION-POOL-FAULT-PEER-001|production-core|native"]
 fn lossy_icmp_peer_applies_bounded_faults_to_real_control_wire() {
     let negotiation = ReplyIdNegotiation::negotiate_with_key(
         2002,
@@ -118,7 +118,7 @@ fn maintain_candidates(
 
 #[cfg(not(miri))]
 #[test]
-#[doc = "pkthere-evidence|session-pool-lossy-six-space-rollover-native|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|native|net::flow_state::tests::session_pool_rollover_tests::six_sequence_spaces_roll_over_while_repeated_negotiations_are_lost"]
+#[doc = "pkthere-evidence|session-pool-lossy-six-space-rollover-native|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|native"]
 fn six_sequence_spaces_roll_over_while_repeated_negotiations_are_lost() {
     let state = FlowRuntimeStateV1::with_ready_session_target(2);
     let mut active = SessionId::new(17).expect("active session");

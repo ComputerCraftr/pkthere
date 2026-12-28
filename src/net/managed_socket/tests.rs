@@ -420,7 +420,7 @@ fn unwind_after_irreversible_boundary_never_runs_normal_rollback() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|topology-reservation-abandonment-retains-physical-owners|ASSOCIATION-UNWIND-FINALITY-001|production-core|native|net::managed_socket::tests::lexical_abandonment_never_runs_rich_drop_cleanup"]
+#[doc = "pkthere-evidence|topology-reservation-abandonment-retains-physical-owners|ASSOCIATION-UNWIND-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|managed-topology-reservation-abandonment-v1|drop"]
 fn lexical_abandonment_never_runs_rich_drop_cleanup() {
     let backend = Arc::new(FakeBackend::default());

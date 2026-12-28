@@ -84,7 +84,7 @@ fn unreadable_poll_does_not_pin_timed_control_state() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-receive-finality-abandonment-negative|STATS-FINALITY-001|negative-control|native|net::packet_transaction::receive::blocking_tests::armed_post_receive_finality_abandonment_latches_the_exact_fatal_identity"]
+#[doc = "pkthere-evidence|worker-receive-finality-abandonment-negative|STATS-FINALITY-001|negative-control|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-receive-finality-receivestatsfinality-drop|drop"]
 fn armed_post_receive_finality_abandonment_latches_the_exact_fatal_identity() {
     reset_receive_composite_abandonments_v1();
@@ -180,7 +180,7 @@ fn armed_bound_packet_no_send_drops_are_fixed_and_retain_composite_owners() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|admitted-buffer-composite-transfer-v1"]
-#[doc = "pkthere-evidence|admitted-buffer-composite-transfer|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::receive::blocking_tests::admitted_buffer_conversion_transfers_exact_storage_and_stats_without_allocation"]
+#[doc = "pkthere-evidence|admitted-buffer-composite-transfer|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn admitted_buffer_conversion_transfers_exact_storage_and_stats_without_allocation() {
     let mut stats = Stats::with_worker_shards(1);
     let mut recorder = stats.recorder(0);
@@ -227,7 +227,7 @@ fn armed_packet_receiver_drop_is_fixed_and_retains_transport_owners() {
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-receive-boundpreclassificationreceiverejection-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-worker-support-receive-boundclassifiedreceiverejection-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-hot-worker-support-receive-boundreceivesyscall-execute|invoke"]
-#[doc = "pkthere-evidence|bound-receive-syscall-zero-allocation|LIFECYCLE-API-SURFACE-001|production-core|native|net::packet_transaction::receive::blocking_tests::bound_receive_syscall_and_composite_terminal_allocate_nothing"]
+#[doc = "pkthere-evidence|bound-receive-syscall-zero-allocation|LIFECYCLE-API-SURFACE-001|production-core|native"]
 fn bound_receive_syscall_and_composite_terminal_allocate_nothing() {
     let socket =
         Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("create receive socket");

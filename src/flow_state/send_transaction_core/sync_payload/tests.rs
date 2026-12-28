@@ -358,7 +358,7 @@ fn cancelled_preparation_requires_prior_finality(weakened: bool, queued_reset: b
 
 #[cfg(not(loom))]
 #[test]
-#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-admission|WORKER-PACKET-FINALITY-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::cancelled_preparation_finalizes_old_packet_before_next_task"]
+#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-admission|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn cancelled_preparation_finalizes_old_packet_before_next_task() {
     for queued_reset in [false, true] {
         assert!(cancelled_preparation_requires_prior_finality(
@@ -370,7 +370,7 @@ fn cancelled_preparation_finalizes_old_packet_before_next_task() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-model|WORKER-PACKET-FINALITY-001|production-core|loom|net::flow_state::send_transaction_core::sync_payload::tests::modeled_cancelled_preparation_finalizes_before_successor"]
+#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-model|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn modeled_cancelled_preparation_finalizes_before_successor() {
     loom::model(|| {
         run_actor(|| {
@@ -383,7 +383,7 @@ fn modeled_cancelled_preparation_finalizes_before_successor() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "required prior packet finality was skipped")]
-#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::flow_state::send_transaction_core::sync_payload::tests::weakened_preparation_skips_required_prior_finality"]
+#[doc = "pkthere-evidence|sync-cancelled-preparation-finality-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_preparation_skips_required_prior_finality() {
     let success = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&success);
@@ -403,7 +403,7 @@ fn weakened_preparation_skips_required_prior_finality() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-retained-send-next-ingress|WORKER-PACKET-FINALITY-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::retained_send_allows_next_ingress_without_overwriting_either_packet"]
+#[doc = "pkthere-evidence|sync-retained-send-next-ingress|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|sync-retained-send-ingress-progress-v1"]
 fn retained_send_allows_next_ingress_without_overwriting_either_packet() {
     let mut bootstrap = sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("lanes");
@@ -542,7 +542,7 @@ fn retained_task_cannot_be_displaced_by_older_or_foreign_ingress() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-worker-affinity|PACKET-THREAD-AFFINITY-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::sync_payload_remains_worker_local_through_send_and_completion"]
+#[doc = "pkthere-evidence|sync-worker-affinity|PACKET-THREAD-AFFINITY-001|production-core|native"]
 fn sync_payload_remains_worker_local_through_send_and_completion() {
     let mut bootstrap =
         sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");
@@ -605,7 +605,7 @@ fn sync_payload_permit_normal_terminal_restores_exact_owner_once() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-exact-permit-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::exact_sync_payload_claim_and_restore_allocates_nothing"]
+#[doc = "pkthere-evidence|sync-payload-exact-permit-zero-allocation|WORKER-PACKET-FINALITY-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadpermit-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncpayloadabsent-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-sync-payload-workersyncsendtask-drop|drop"]
@@ -663,7 +663,7 @@ fn exact_sync_payload_claim_and_restore_allocates_nothing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-reset-terminal-exclusion|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::control_reset_returns_physical_packet_to_worker_retirement"]
+#[doc = "pkthere-evidence|sync-payload-reset-terminal-exclusion|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn control_reset_returns_physical_packet_to_worker_retirement() {
     let mut bootstrap =
         sync_payload_lanes_v1(1, std::time::Duration::from_secs(1)).expect("sync lanes");
@@ -766,7 +766,7 @@ fn reset_publication_wakes_after_empty_poll(weakened: bool) -> bool {
 
 #[cfg(not(miri))]
 #[test]
-#[doc = "pkthere-evidence|sync-retirement-publication-wakes-exact-worker|WORKER-PACKET-FINALITY-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::reset_publication_wakes_parked_packet_owner"]
+#[doc = "pkthere-evidence|sync-retirement-publication-wakes-exact-worker|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn reset_publication_wakes_parked_packet_owner() {
     let woke = reset_publication_wakes_after_empty_poll(false);
     assert!(woke);
@@ -774,7 +774,7 @@ fn reset_publication_wakes_parked_packet_owner() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|sync-retirement-publication-wake-model|WORKER-PACKET-FINALITY-001|production-core|loom|net::flow_state::send_transaction_core::sync_payload::tests::modeled_reset_publication_wakes_parked_packet_owner"]
+#[doc = "pkthere-evidence|sync-retirement-publication-wake-model|WORKER-PACKET-FINALITY-001|production-core|loom"]
 fn modeled_reset_publication_wakes_parked_packet_owner() {
     loom::model(|| {
         run_actor(|| {
@@ -787,7 +787,7 @@ fn modeled_reset_publication_wakes_parked_packet_owner() {
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "queued retirement stranded a parked packet owner")]
-#[doc = "pkthere-evidence|sync-retirement-without-wake-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::flow_state::send_transaction_core::sync_payload::tests::weakened_reset_without_wake_strands_packet_owner"]
+#[doc = "pkthere-evidence|sync-retirement-without-wake-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
 fn weakened_reset_without_wake_strands_packet_owner() {
     // Return the observation from the bounded-stack actor so the exact
     // weakened assertion, not an actor-join error, is the failure authority.
@@ -879,7 +879,7 @@ fn armed_retired_and_expired_datagram_drop_is_fixed_and_retains_packet_ownership
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-original-receive-deadline|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::retry_and_schedule_rebase_cannot_renew_the_original_receive_deadline"]
+#[doc = "pkthere-evidence|sync-payload-original-receive-deadline|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn retry_and_schedule_rebase_cannot_renew_the_original_receive_deadline() {
     let freshness = std::time::Duration::from_millis(10);
     let received_at = std::time::Instant::now();
@@ -933,7 +933,7 @@ fn retry_and_schedule_rebase_cannot_renew_the_original_receive_deadline() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-payload-exact-supersession-identity|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::only_a_newer_exact_flow_transition_user_datagram_can_supersede"]
+#[doc = "pkthere-evidence|sync-payload-exact-supersession-identity|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn only_a_newer_exact_flow_transition_user_datagram_can_supersede() {
     let received_at = std::time::Instant::now();
     let mut bootstrap =
@@ -987,7 +987,7 @@ fn only_a_newer_exact_flow_transition_user_datagram_can_supersede() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-initial-candidate-ack-activation|SYNC-PAYLOAD-FRESHNESS-001|production-core|native|net::flow_state::send_transaction_core::sync_payload::tests::successful_candidate_ack_releases_the_exact_worker_local_packet_without_renewing_freshness"]
+#[doc = "pkthere-evidence|sync-initial-candidate-ack-activation|SYNC-PAYLOAD-FRESHNESS-001|production-core|native"]
 fn successful_candidate_ack_releases_the_exact_worker_local_packet_without_renewing_freshness() {
     let freshness = std::time::Duration::from_millis(25);
     let received_at = std::time::Instant::now();

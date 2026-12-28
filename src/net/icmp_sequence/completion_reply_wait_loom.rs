@@ -44,20 +44,20 @@ fn register_and_terminal(close_before_publication: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reply-registration-terminal-wake|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::completion_reply_wait_loom::reply_registration_races_exact_durable_terminal_without_lost_wake"]
+#[doc = "pkthere-evidence|reply-registration-terminal-wake|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn reply_registration_races_exact_durable_terminal_without_lost_wake() {
     register_and_terminal(false);
 }
 
 #[test]
 #[should_panic(expected = "closed reply registration must observe durable terminal")]
-#[doc = "pkthere-evidence|reply-registration-early-close-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom|net::flow_state::icmp_sequence::completion_reply_wait_loom::weakened_early_close_strands_reply_before_completion"]
+#[doc = "pkthere-evidence|reply-registration-early-close-weakened|ICMP-REPLY-SEQUENCE-EVIDENCE-001|negative-control|loom"]
 fn weakened_early_close_strands_reply_before_completion() {
     register_and_terminal(true);
 }
 
 #[test]
-#[doc = "pkthere-evidence|reply-registration-reused-slot-identity|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::completion_reply_wait_loom::old_sequence_registration_cannot_steal_reused_physical_slot_wake"]
+#[doc = "pkthere-evidence|reply-registration-reused-slot-identity|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn old_sequence_registration_cannot_steal_reused_physical_slot_wake() {
     loom::model(|| {
         let core = Arc::new(CompletionReplyWaitV1::<AtomicU32>::new());
@@ -86,7 +86,7 @@ fn old_sequence_registration_cannot_steal_reused_physical_slot_wake() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reply-registration-single-packet-owner|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom|net::flow_state::icmp_sequence::completion_reply_wait_loom::competing_reply_workers_leave_one_registered_packet_owner"]
+#[doc = "pkthere-evidence|reply-registration-single-packet-owner|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|loom"]
 fn competing_reply_workers_leave_one_registered_packet_owner() {
     loom::model(|| {
         let core = Arc::new(CompletionReplyWaitV1::<AtomicU32>::new());

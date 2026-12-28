@@ -596,7 +596,7 @@ fn activation_retains_exact_binding_through_actual_reset_publication() {
 
 #[test]
 #[should_panic(expected = "activation reset publication reached a successor incarnation")]
-#[doc = "pkthere-evidence|activation-reset-interval-early-release|SESSION-ACTIVATION-SEQUENCE-001|negative-control|native|net::packet_transaction::receive::authority::activation_tests::weakened_pool_to_reset_retention_publishes_reset_after_exact_window_rebind"]
+#[doc = "pkthere-evidence|activation-reset-interval-early-release|SESSION-ACTIVATION-SEQUENCE-001|negative-control|native"]
 fn weakened_pool_to_reset_retention_publishes_reset_after_exact_window_rebind() {
     received_activation_composition(Scenario::PoolResetIntervalWeak);
 }

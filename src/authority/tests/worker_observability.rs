@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|terminal-audit-planned-record-storage|RUNTIME-WORKSPACE-PLAN-001|production-core|native|authority::tests::worker_observability::terminal_audit_aggregation_never_grows_or_allocates_auxiliary_storage"]
+#[doc = "pkthere-evidence|terminal-audit-planned-record-storage|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|terminal-audit-planned-record-storage"]
 fn terminal_audit_aggregation_never_grows_or_allocates_auxiliary_storage() {
     let registry = WorkerAuditRegistry::new(2).expect("worker audit registry");
@@ -86,7 +86,7 @@ fn terminal_audit_aggregation_never_grows_or_allocates_auxiliary_storage() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|diagnostic-idle-wait-policy|WORKER-IDLE-WAIT-001|production-core|native|authority::tests::worker_observability::serving_worker_allows_readiness_wait_but_rejects_runnable_work_sleep"]
+#[doc = "pkthere-evidence|diagnostic-idle-wait-policy|WORKER-IDLE-WAIT-001|production-core|native"]
 fn serving_worker_allows_readiness_wait_but_rejects_runnable_work_sleep() {
     let registry = Arc::new(WorkerAuditRegistry::new(1).expect("worker audit registry"));
     let identity = WorkerAuditIdentity {

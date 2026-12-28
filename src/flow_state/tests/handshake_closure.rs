@@ -386,7 +386,7 @@ fn initial_control_cannot_be_leased_at_its_deadline() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-expiry-awaits-local-completion|HANDSHAKE-CONTROL-SEND-001|production-core|native|net::flow_state::tests::handshake_closure::expired_handshake_retains_control_storage_until_local_completion"]
+#[doc = "pkthere-evidence|handshake-expiry-awaits-local-completion|HANDSHAKE-CONTROL-SEND-001|production-core|native"]
 fn expired_handshake_retains_control_storage_until_local_completion() {
     let state = FlowRuntimeStateV1::new();
     let session = SessionId::new(350).expect("test session");

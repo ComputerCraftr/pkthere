@@ -503,7 +503,7 @@ fn thread_owned_recorder_batches_and_explicitly_flushes() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|local-recorder-thread-owned|LOCAL-RECORDER-OWNERSHIP-001|production-core|native|stats::tests::thread_owned_recorder_packet_updates_use_no_allocation_or_queue_rmw"]
+#[doc = "pkthere-evidence|local-recorder-thread-owned|LOCAL-RECORDER-OWNERSHIP-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|local-recorder-packet-updates-v1"]
 fn thread_owned_recorder_packet_updates_use_no_allocation_or_queue_rmw() {
     let mut stats = Stats::with_worker_shards(1);
@@ -849,7 +849,7 @@ fn explicit_stats_sealing_completes_without_allocation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|local-recorder-panic-drop-is-noncleaning|LOCAL-RECORDER-OWNERSHIP-001|production-core|native|stats::tests::worker_panic_drop_does_not_run_stats_cleanup"]
+#[doc = "pkthere-evidence|local-recorder-panic-drop-is-noncleaning|LOCAL-RECORDER-OWNERSHIP-001|production-core|native"]
 fn worker_panic_drop_does_not_run_stats_cleanup() {
     let mut stats = Stats::with_worker_shards(1);
     let mut recorder = stats.recorder(0);

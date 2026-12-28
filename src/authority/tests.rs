@@ -306,7 +306,7 @@ fn transitive_trait_helper_cannot_hide_a_forbidden_operation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-logging-reservation-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native|authority::tests::negative_smoke_logging_is_rejected_under_flow_and_manager_authorities"]
+#[doc = "pkthere-evidence|authority-logging-reservation-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native"]
 fn negative_smoke_logging_is_rejected_under_flow_and_manager_authorities() {
     let flow_read = AuthorityScope::<tags::FlowRead>::enter(AuthorityInstance {
         id: AuthorityId::FlowRead,
@@ -557,7 +557,7 @@ fn canonical_send_order_accepts_flow_socket_protocol_and_rejects_inversion() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-order-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native|authority::tests::negative_smoke_reversed_send_order_is_rejected_by_authority_graph"]
+#[doc = "pkthere-evidence|authority-order-negative-smoke|AUTHORITY-NEGATIVE-SMOKE-001|negative-control|native"]
 fn negative_smoke_reversed_send_order_is_rejected_by_authority_graph() {
     let protocol_instance = AuthorityInstance {
         id: AuthorityId::ProtocolTransmit,
@@ -611,7 +611,7 @@ fn one_thread_cannot_cohold_two_directional_protocol_instances() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|authority-unwind-abandonment|AUTH-UNWIND-001|production-core|native|authority::tests::unwind_retains_the_exact_audit_instance_and_excludes_successor"]
+#[doc = "pkthere-evidence|authority-unwind-abandonment|AUTH-UNWIND-001|production-core|native"]
 fn unwind_retains_the_exact_audit_instance_and_excludes_successor() {
     std::thread::spawn(|| {
         reset_scope_abandonments_for_test();
@@ -661,7 +661,7 @@ fn armed_authority_scope_drop_allocates_nothing_and_retains_authority() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|operation-scope-abandonment|AUTH-UNWIND-001|production-core|native|authority::tests::armed_operation_and_poll_wait_drops_publish_only_fixed_local_evidence"]
+#[doc = "pkthere-evidence|operation-scope-abandonment|AUTH-UNWIND-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-authority-scopes-auditedoperationscope-drop|drop"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-authority-scopes-auditedpollwait-drop|drop"]
 fn armed_operation_and_poll_wait_drops_publish_only_fixed_local_evidence() {

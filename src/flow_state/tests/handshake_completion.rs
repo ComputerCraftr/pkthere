@@ -109,7 +109,7 @@ fn full_session_key_prevents_stale_generation_ack_with_reused_session_id() {
     ));
 }
 #[test]
-#[doc = "pkthere-evidence|payload-copy-initial-handshake|PAYLOAD-COPY-001|production-core|native|net::flow_state::tests::handshake_completion::send_failure_retries_from_internal_state_without_duplicate_ack"]
+#[doc = "pkthere-evidence|payload-copy-initial-handshake|PAYLOAD-COPY-001|production-core|native"]
 fn send_failure_retries_from_internal_state_without_duplicate_ack() {
     const INSTANCE: u64 = 33;
     let state = FlowRuntimeStateV1::new();
@@ -215,7 +215,7 @@ fn unlocked_pending_client_negotiation_expires_without_deadline_refresh() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-exact-binding|ICMP-OBS-BINDING-001|production-core|native|net::flow_state::tests::handshake_completion::only_the_exact_pending_client_control_transaction_can_delay_expiry"]
+#[doc = "pkthere-evidence|observation-exact-binding|ICMP-OBS-BINDING-001|production-core|native"]
 fn only_the_exact_pending_client_control_transaction_can_delay_expiry() {
     const EXPECTED_SEQUENCE: u16 = 17;
     let exercise = |observed_sequence, should_block| {

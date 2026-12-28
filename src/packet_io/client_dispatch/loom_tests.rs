@@ -31,7 +31,7 @@ fn trace() -> PacketTraceId {
 }
 
 #[test]
-#[doc = "pkthere-evidence|c2u-dispatch-exact-terminal-owner|LIFECYCLE-API-SURFACE-001|production-core|loom|net::packet_transaction::dispatch::packet_finality::finality::loom_tests::production_c2u_terminal_consumes_the_exact_stats_completed_owner_once"]
+#[doc = "pkthere-evidence|c2u-dispatch-exact-terminal-owner|LIFECYCLE-API-SURFACE-001|production-core|loom"]
 fn production_c2u_terminal_consumes_the_exact_stats_completed_owner_once() {
     loom::model(|| {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -56,7 +56,7 @@ fn production_c2u_terminal_consumes_the_exact_stats_completed_owner_once() {
 
 #[test]
 #[should_panic(expected = "abandoned actual terminal cannot count as completed packet finality")]
-#[doc = "pkthere-evidence|c2u-dispatch-abandoned-terminal-negative|LIFECYCLE-API-SURFACE-001|negative-control|loom|net::packet_transaction::dispatch::packet_finality::finality::loom_tests::abandoning_actual_terminal_cannot_be_reported_as_completed"]
+#[doc = "pkthere-evidence|c2u-dispatch-abandoned-terminal-negative|LIFECYCLE-API-SURFACE-001|negative-control|loom"]
 fn abandoning_actual_terminal_cannot_be_reported_as_completed() {
     loom::model(|| {
         let drops = Arc::new(AtomicUsize::new(0));

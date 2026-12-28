@@ -906,7 +906,7 @@ mod transaction_identity_tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|client-response-sequence-physical-publication|WORKER-SEND-PUBLICATION-001|production-core|native|net::flow_state::icmp_sequence::reservation::transaction_identity_tests::grouped_reset_installs_the_published_client_response_session"]
+    #[doc = "pkthere-evidence|client-response-sequence-physical-publication|WORKER-SEND-PUBLICATION-001|production-core|native"]
     fn grouped_reset_installs_the_published_client_response_session() {
         let (mut client, mut upstream) = directional_replay_owners_for_test();
         let request = SessionId::new(81).expect("request session");

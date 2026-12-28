@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|watchdog-publication-retained-flow-completion|SEALED-EVIDENCE-NONFRAGMENTATION-001|production-core|native|control_plane::publication::watchdog::complete_publication::tests::completed_watchdog_uses_retained_flow_without_caller_authority"]
+    #[doc = "pkthere-evidence|watchdog-publication-retained-flow-completion|SEALED-EVIDENCE-NONFRAGMENTATION-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|watchdog-publication-retained-flow-completion-v1"]
     fn completed_watchdog_uses_retained_flow_without_caller_authority() {
         let flow = std::sync::Arc::new(FlowRuntimeStateV1::new());
@@ -439,13 +439,13 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|watchdog-publication-exact-retirement|LIFECYCLE-API-SURFACE-001|production-core|native|control_plane::publication::watchdog::complete_publication::tests::actual_next_generation_retirement_cannot_release_prior_watchdog_visibility"]
+    #[doc = "pkthere-evidence|watchdog-publication-exact-retirement|LIFECYCLE-API-SURFACE-001|production-core|native"]
     fn actual_next_generation_retirement_cannot_release_prior_watchdog_visibility() {
         foreign_retirement::<false>();
     }
 
     #[test]
-    #[doc = "pkthere-evidence|watchdog-publication-retirement-weakened|LIFECYCLE-API-SURFACE-001|negative-control|native|control_plane::publication::watchdog::complete_publication::tests::weakened_identity_check_releases_watchdog_on_foreign_retirement"]
+    #[doc = "pkthere-evidence|watchdog-publication-retirement-weakened|LIFECYCLE-API-SURFACE-001|negative-control|native"]
     #[should_panic(expected = "foreign retirement released watchdog visibility")]
     fn weakened_identity_check_releases_watchdog_on_foreign_retirement() {
         foreign_retirement::<true>();

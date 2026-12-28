@@ -138,7 +138,7 @@ fn dispatch_transport_relay_request(
 
 #[test]
 #[doc = "pkthere-allocation-supplement|locked-udp-u2c-production-send-v1"]
-#[doc = "pkthere-evidence|hotpath-udp-u2c-allocation|HOTPATH-ALLOC-001|production-core|native|net::packet_transaction::upstream::tests::locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_free"]
+#[doc = "pkthere-evidence|hotpath-udp-u2c-allocation|HOTPATH-ALLOC-001|production-core|native"]
 fn locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;
     const TOTAL_PACKETS: usize = COUNTED_PACKETS + 1;
@@ -270,7 +270,7 @@ fn locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_f
 }
 
 #[test]
-#[doc = "pkthere-evidence|transport-origin-icmp-listener-sequence|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::packet_transaction::upstream::tests::udp_upstream_payload_to_icmp_listener_uses_client_transmit_sequence"]
+#[doc = "pkthere-evidence|transport-origin-icmp-listener-sequence|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|transport-origin-relay-reply-v1"]
 fn udp_upstream_payload_to_icmp_listener_uses_client_transmit_sequence() {
     let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind ICMP client sink");
@@ -527,7 +527,7 @@ fn udp_upstream_payload_to_icmp_listener_uses_client_transmit_sequence() {
 
 #[test]
 #[doc = "pkthere-allocation-supplement|active-icmp-u2c-production-send-v1"]
-#[doc = "pkthere-evidence|hotpath-icmp-u2c-allocation|HOTPATH-ALLOC-001|production-core|native|net::packet_transaction::upstream::tests::active_icmp_u2c_production_send_path_is_allocation_copy_and_global_authority_free"]
+#[doc = "pkthere-evidence|hotpath-icmp-u2c-allocation|HOTPATH-ALLOC-001|production-core|native"]
 fn active_icmp_u2c_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;
     const TOTAL_PACKETS: usize = COUNTED_PACKETS + 1;

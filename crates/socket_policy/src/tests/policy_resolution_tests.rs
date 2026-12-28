@@ -52,7 +52,7 @@ fn post_bind_setup_is_owned_by_the_protocol_zero_creation_path() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|serving-receive-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::serving_receive_errors_require_exact_realized_socket_evidence"]
+#[doc = "pkthere-evidence|serving-receive-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native"]
 fn serving_receive_errors_require_exact_realized_socket_evidence() {
     let mut policy = exact_test_policy(
         SocketRole::Upstream,
@@ -159,7 +159,7 @@ fn serving_receive_errors_require_exact_realized_socket_evidence() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|serving-send-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::destination_required_requires_exact_realized_socket_evidence"]
+#[doc = "pkthere-evidence|serving-send-exact-error-policy|SERVING-RECEIVE-ERROR-EVIDENCE-001|production-core|native"]
 fn destination_required_requires_exact_realized_socket_evidence() {
     let mut policy = exact_test_policy(
         SocketRole::Upstream,
@@ -654,7 +654,7 @@ fn receive_syscall_policy_optimizes_safe_connected_roles_and_preserves_listener_
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-oversize-policy-resolution|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native|tests::policy_resolution_tests::receive_oversize_policy_requires_full_capture_until_exact_native_evidence_selects_an_api_mechanism"]
+#[doc = "pkthere-evidence|receive-oversize-policy-resolution|RECEIVE-TRUNCATION-EVIDENCE-001|production-core|native"]
 fn receive_oversize_policy_requires_full_capture_until_exact_native_evidence_selects_an_api_mechanism()
  {
     for family in [Domain::IPV4, Domain::IPV6] {

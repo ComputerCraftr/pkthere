@@ -62,7 +62,7 @@ fn execute_bound_maintenance<'owners, 'state>(
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ready-composed-ack-window-rebind-loom|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom|control_plane::session_controls::ack_sequence_composition_loom::production_reserve_ready_ack_returns_owner_after_retirement_and_reuses_exact_window"]
+#[doc = "pkthere-evidence|reserve-ready-composed-ack-window-rebind-loom|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|loom"]
 fn production_reserve_ready_ack_returns_owner_after_retirement_and_reuses_exact_window() {
     loom::model(|| {
         thread::Builder::new()
@@ -274,7 +274,7 @@ fn production_reserve_ready_ack_returns_owner_after_retirement_and_reuses_exact_
 #[should_panic(
     expected = "weakened ACK returned the flow owner before retiring its completion window"
 )]
-#[doc = "pkthere-evidence|reserve-ready-owner-return-before-retirement-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom|control_plane::session_controls::ack_sequence_composition_loom::weakened_early_owner_return_without_retirement_blocks_exact_window_reuse"]
+#[doc = "pkthere-evidence|reserve-ready-owner-return-before-retirement-weakened|ICMP-SESSION-RESERVE-CAPACITY-001|negative-control|loom"]
 fn weakened_early_owner_return_without_retirement_blocks_exact_window_reuse() {
     loom::model(|| {
         thread::Builder::new()

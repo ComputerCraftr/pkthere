@@ -140,7 +140,7 @@ impl StableSocketTerminalV1 for ModeledAuthority {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stable-send-reset|STALE-SEND-001|production-core|loom|net::flow_state::send_transaction_core::stable_send_loom::production_stable_send_core_releases_protocol_socket_then_flow"]
+#[doc = "pkthere-evidence|stable-send-reset|STALE-SEND-001|production-core|loom"]
 fn production_stable_send_core_releases_protocol_socket_then_flow() {
     loom::model(|| {
         let gate = Arc::new(LoomU64(AtomicU64::new(1)));
@@ -202,7 +202,7 @@ fn production_stable_send_core_releases_protocol_socket_then_flow() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stable-send-reservation-failure|STALE-SEND-001|production-core|loom|net::flow_state::send_transaction_core::stable_send_loom::production_stable_send_reservation_failure_releases_socket_and_unblocks_writer"]
+#[doc = "pkthere-evidence|stable-send-reservation-failure|STALE-SEND-001|production-core|loom"]
 fn production_stable_send_reservation_failure_releases_socket_and_unblocks_writer() {
     loom::model(|| {
         let gate = Arc::new(LoomU64(AtomicU64::new(1)));
@@ -255,7 +255,7 @@ fn production_stable_send_reservation_failure_releases_socket_and_unblocks_write
 }
 
 #[test]
-#[doc = "pkthere-evidence|stable-send-prepared-session|STALE-SEND-001|production-core|loom|net::flow_state::send_transaction_core::stable_send_loom::production_prepared_session_reservation_cannot_cross_flow_publication"]
+#[doc = "pkthere-evidence|stable-send-prepared-session|STALE-SEND-001|production-core|loom"]
 fn production_prepared_session_reservation_cannot_cross_flow_publication() {
     loom::model(|| {
         let gate = Arc::new(LoomU64(AtomicU64::new(1)));
@@ -321,7 +321,7 @@ fn production_prepared_session_reservation_cannot_cross_flow_publication() {
 
 #[test]
 #[should_panic(expected = "weakened prepared send crossed a changed flow generation")]
-#[doc = "pkthere-evidence|stable-send-prepared-session-weakened|STALE-SEND-001|negative-control|loom|net::flow_state::send_transaction_core::stable_send_loom::weakened_prepared_send_omits_generation_revalidation"]
+#[doc = "pkthere-evidence|stable-send-prepared-session-weakened|STALE-SEND-001|negative-control|loom"]
 fn weakened_prepared_send_omits_generation_revalidation() {
     loom::model(|| {
         let generation = Arc::new(AtomicU64::new(7));

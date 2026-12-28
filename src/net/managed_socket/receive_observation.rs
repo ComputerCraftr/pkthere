@@ -496,7 +496,7 @@ mod receive_observation_core_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|managed-receive-exact-consuming-owner|WORKER-PACKET-FINALITY-001|production-core|loom|net::managed_socket::receive_observation::receive_observation_core_loom::production_managed_receive_observation_has_one_exact_terminal_owner"]
+    #[doc = "pkthere-evidence|managed-receive-exact-consuming-owner|WORKER-PACKET-FINALITY-001|production-core|loom"]
     fn production_managed_receive_observation_has_one_exact_terminal_owner() {
         loom::model(|| {
             let start = Arc::new(AtomicBool::new(false));
@@ -531,7 +531,7 @@ mod receive_observation_core_loom {
 
     #[test]
     #[should_panic(expected = "weakened detached receive evidence reached two terminal owners")]
-    #[doc = "pkthere-evidence|managed-receive-detached-evidence-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom|net::managed_socket::receive_observation::receive_observation_core_loom::weakened_detached_repeatable_receive_evidence_can_duplicate_terminal_ownership"]
+    #[doc = "pkthere-evidence|managed-receive-detached-evidence-weakened|WORKER-PACKET-FINALITY-001|negative-control|loom"]
     fn weakened_detached_repeatable_receive_evidence_can_duplicate_terminal_ownership() {
         loom::model(|| {
             #[derive(Clone, Copy)]

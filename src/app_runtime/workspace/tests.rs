@@ -495,7 +495,7 @@ fn synchronized_reply_horizon_is_bound_to_whole_runtime_replay_storage() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|runtime-workspace-default-max-overflow|RUNTIME-WORKSPACE-PLAN-001|production-core|native|app_runtime::workspace::tests::workspace_plan_checks_default_max_and_overflow_before_allocation"]
+#[doc = "pkthere-evidence|runtime-workspace-default-max-overflow|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
 fn workspace_plan_checks_default_max_and_overflow_before_allocation() {
     let capture_pair = MAX_RECEIVE_CAPTURE * 2;
     let default = RuntimeWorkspacePlanV1::resolve_dimensions(

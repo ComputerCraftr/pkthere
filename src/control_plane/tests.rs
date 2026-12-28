@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|control-lane-constructor-bytes|RUNTIME-WORKSPACE-PLAN-001|production-core|native|control_plane::tests::control_lane_budget_equals_constructor_bytes_in_each_ownership_domain"]
+#[doc = "pkthere-evidence|control-lane-constructor-bytes|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
 fn control_lane_budget_equals_constructor_bytes_in_each_ownership_domain() {
     for (pairs, shared_flow) in [(1, false), (3, false), (3, true)] {
         let forwarders = pairs * 2;
@@ -195,7 +195,7 @@ fn worker_publication_deadline_prevents_an_indefinite_control_plane_sleep() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-plane-failure-terminal-releases-preparation|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|control_plane::tests::terminal_preparation_release_unblocks_waiting_topology_thread"]
+#[doc = "pkthere-evidence|control-plane-failure-terminal-releases-preparation|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn terminal_preparation_release_unblocks_waiting_topology_thread() {
     let cfg = Arc::new(test_config(Default));
     let shutdown = ShutdownControllerV1::new(2).expect("topology preparation shutdown controller");
@@ -341,7 +341,7 @@ fn populated_control_plane_bootstrap() -> (
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|populated-control-plane-initialization-panic|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|control_plane::tests::populated_control_plane_retains_exact_owners_at_each_initialization_panic_boundary"]
+#[doc = "pkthere-evidence|populated-control-plane-initialization-panic|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn populated_control_plane_retains_exact_owners_at_each_initialization_panic_boundary() {
     for fault in [
         super::ControlPlaneInitializationFaultV1::BeforeOwnerConstruction,
@@ -406,7 +406,7 @@ fn populated_control_plane_early_failure_runs_explicit_normal_cleanup() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|control-plane-prestart-physical-retirement|MANAGER-ACK-FINALITY-001,WORKER-SEND-PUBLICATION-001,WORKER-RESOURCE-RETURN-001|production-core|native|control_plane::tests::populated_control_plane_prestart_cancellation_collects_worker_publication_and_retires_managers"]
+#[doc = "pkthere-evidence|control-plane-prestart-physical-retirement|MANAGER-ACK-FINALITY-001,WORKER-SEND-PUBLICATION-001,WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn populated_control_plane_prestart_cancellation_collects_worker_publication_and_retires_managers()
 {
     let (_shutdown, _flow, mut bootstrap) = populated_control_plane_bootstrap();
@@ -439,7 +439,7 @@ fn populated_control_plane_prestart_cancellation_collects_worker_publication_and
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|control-plane-retained-publication-deadline|PROCESS-SHUTDOWN-FINALITY-001,WORKER-RESOURCE-RETURN-001|production-core|native|control_plane::tests::expired_prestart_finality_retains_the_original_publication_graph_without_replacement"]
+#[doc = "pkthere-evidence|control-plane-retained-publication-deadline|PROCESS-SHUTDOWN-FINALITY-001,WORKER-RESOURCE-RETURN-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-control-plane-prestart-resource-return|invoke"]
 fn expired_prestart_finality_retains_the_original_publication_graph_without_replacement() {
     let (_shutdown, _flow, mut bootstrap) = populated_control_plane_bootstrap();
@@ -573,7 +573,7 @@ fn control_deadline_drives_tx_maintenance_without_worker_hint() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|control-transition-no-allocation|HOTPATH-ALLOCATION-001|production-core|native|control_plane::tests::retryable_client_flow_contention_retains_one_packet_owner_until_completion"]
+#[doc = "pkthere-evidence|control-transition-no-allocation|HOTPATH-ALLOCATION-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|control-transition-contention-v1"]
 fn retryable_client_flow_contention_retains_one_packet_owner_until_completion() {
     let flow = Arc::new(FlowRuntimeStateV1::new());

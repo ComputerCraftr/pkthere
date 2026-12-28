@@ -452,7 +452,7 @@ mod reresolve_preflight_loom {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-loom|MANAGER-ACK-FINALITY-001|production-core|loom|net::sock_mgr::manager_helpers::reresolve_preflight_loom::production_topology_contention_consumes_the_exact_prepared_listener_owner"]
+    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-loom|MANAGER-ACK-FINALITY-001|production-core|loom"]
     fn production_topology_contention_consumes_the_exact_prepared_listener_owner() {
         loom::model(|| {
             execute_on_sized_actor(|| {
@@ -484,7 +484,7 @@ mod reresolve_preflight_loom {
 
     #[test]
     #[should_panic(expected = "weakened contention retained the prepared listener owner")]
-    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom|net::sock_mgr::manager_helpers::reresolve_preflight_loom::weakened_topology_contention_drops_the_prepared_listener_vector"]
+    #[doc = "pkthere-evidence|reresolve-preflight-contention-retirement-weakened|MANAGER-ACK-FINALITY-001|negative-control|loom"]
     fn weakened_topology_contention_drops_the_prepared_listener_vector() {
         loom::model(|| {
             execute_on_sized_actor(|| {

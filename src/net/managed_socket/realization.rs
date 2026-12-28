@@ -368,7 +368,7 @@ mod constructor_tests {
 
     #[test]
     #[cfg(not(windows))]
-    #[doc = "pkthere-evidence|prepared-listener-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::managed_socket::realization::constructor_tests::prepared_listener_explicit_retirement_is_allocation_free_and_releases_descriptor_owner"]
+    #[doc = "pkthere-evidence|prepared-listener-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|prepared-listener-explicit-retirement-v1"]
     fn prepared_listener_explicit_retirement_is_allocation_free_and_releases_descriptor_owner() {
         let socket = fake_socket(Arc::new(FakeBackend::default()));
@@ -405,7 +405,7 @@ mod constructor_tests {
 
     #[test]
     #[cfg(not(windows))]
-    #[doc = "pkthere-evidence|worker-prepared-listener-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::managed_socket::realization::constructor_tests::worker_prepared_listener_explicit_retirement_is_allocation_free_and_releases_descriptor_owner"]
+    #[doc = "pkthere-evidence|worker-prepared-listener-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|worker-prepared-listener-explicit-retirement-v1"]
     fn worker_prepared_listener_explicit_retirement_is_allocation_free_and_releases_descriptor_owner()
      {
@@ -464,7 +464,7 @@ mod constructor_tests {
 
     #[test]
     #[cfg(not(windows))]
-    #[doc = "pkthere-evidence|prepared-upstream-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|net::managed_socket::realization::constructor_tests::prepared_upstream_explicit_retirement_is_allocation_free_and_releases_descriptor_owner"]
+    #[doc = "pkthere-evidence|prepared-upstream-explicit-retirement-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|prepared-upstream-explicit-retirement-v1"]
     fn prepared_upstream_explicit_retirement_is_allocation_free_and_releases_descriptor_owner() {
         let socket = fake_socket(Arc::new(FakeBackend::default()));

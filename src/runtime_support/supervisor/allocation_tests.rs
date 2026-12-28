@@ -190,7 +190,7 @@ fn panic_at_populated_startup_boundary(
 
 #[test]
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
-#[doc = "pkthere-evidence|supervisor-startup-transfer-release-acquire|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::supervisor::allocation_tests::startup_transfer_core_publishes_initialized_ownership_before_claim"]
+#[doc = "pkthere-evidence|supervisor-startup-transfer-release-acquire|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn startup_transfer_core_publishes_initialized_ownership_before_claim() {
     use super::{STARTUP_TRANSFER_EMPTY, StartupTaskTransferV1};
     use crate::atomic_core::LoomAtomicU8;
@@ -222,7 +222,7 @@ fn startup_transfer_core_publishes_initialized_ownership_before_claim() {
 #[test]
 #[should_panic(expected = "Causality violation: Concurrent read and write accesses")]
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
-#[doc = "pkthere-evidence|supervisor-startup-transfer-publish-before-initialize|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom|runtime_support::supervisor::allocation_tests::weakened_startup_publication_before_initialization_is_detected"]
+#[doc = "pkthere-evidence|supervisor-startup-transfer-publish-before-initialize|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom"]
 fn weakened_startup_publication_before_initialization_is_detected() {
     use super::{STARTUP_TRANSFER_EMPTY, StartupTaskTransferV1};
     use crate::atomic_core::LoomAtomicU8;
@@ -264,7 +264,7 @@ fn weakened_startup_publication_before_initialization_is_detected() {
 
 #[test]
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
-#[doc = "pkthere-evidence|supervisor-startup-transfer-single-publisher|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::supervisor::allocation_tests::startup_transfer_reservation_has_exactly_one_concurrent_publisher"]
+#[doc = "pkthere-evidence|supervisor-startup-transfer-single-publisher|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn startup_transfer_reservation_has_exactly_one_concurrent_publisher() {
     use super::{STARTUP_TRANSFER_EMPTY, StartupTaskTransferV1};
     use crate::atomic_core::LoomAtomicU8;
@@ -295,7 +295,7 @@ fn startup_transfer_reservation_has_exactly_one_concurrent_publisher() {
 
 #[test]
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
-#[doc = "pkthere-evidence|supervisor-startup-transfer-abort-publication-linearization|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::supervisor::allocation_tests::startup_transfer_abort_cannot_replace_completed_publication"]
+#[doc = "pkthere-evidence|supervisor-startup-transfer-abort-publication-linearization|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn startup_transfer_abort_cannot_replace_completed_publication() {
     use super::{
         STARTUP_TRANSFER_EMPTY, STARTUP_TRANSFER_PUBLISHED, STARTUP_TRANSFER_RESERVED,
@@ -432,7 +432,7 @@ fn assert_process_finality_child_exit(mode: &str, expected_status: i32) {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|wedged-role-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::wedged_correctness_role_forces_fixed_failure_process_exit"]
+#[doc = "pkthere-evidence|wedged-role-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn wedged_correctness_role_forces_fixed_failure_process_exit() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("wedged-role") {
         run_process_finality_child(ThreadRole::Watchdog, SupervisedTaskV1::DeadlineProbe);
@@ -442,7 +442,7 @@ fn wedged_correctness_role_forces_fixed_failure_process_exit() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|rejected-audit-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::fixed_exit_does_not_depend_on_rejected_audit_context"]
+#[doc = "pkthere-evidence|rejected-audit-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn fixed_exit_does_not_depend_on_rejected_audit_context() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("rejected-exit-audit") {
         let _held_authority = AuthorityScope::<FlowRead>::enter(AuthorityInstance {
@@ -462,7 +462,7 @@ fn fixed_exit_does_not_depend_on_rejected_audit_context() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|failed-partial-startup-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::failed_partial_startup_with_started_wedged_role_uses_original_deadline"]
+#[doc = "pkthere-evidence|failed-partial-startup-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn failed_partial_startup_with_started_wedged_role_uses_original_deadline() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("failed-partial-startup") {
         let (shutdown, wake) = ShutdownControllerV1::bootstrap(3).expect("shutdown");
@@ -511,7 +511,7 @@ pub(super) fn install_post_terminal_tls_probe() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|post-terminal-tls-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::post_terminal_tls_destructor_cannot_escape_process_deadline"]
+#[doc = "pkthere-evidence|post-terminal-tls-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn post_terminal_tls_destructor_cannot_escape_process_deadline() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("post-terminal-tls") {
         run_process_finality_child(ThreadRole::Watchdog, SupervisedTaskV1::PostTerminalTlsProbe);
@@ -521,7 +521,7 @@ fn post_terminal_tls_destructor_cannot_escape_process_deadline() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|diagnostic-post-terminal-tls-detached|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::diagnostic_tls_teardown_is_observational_after_terminal_publication"]
+#[doc = "pkthere-evidence|diagnostic-post-terminal-tls-detached|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn diagnostic_tls_teardown_is_observational_after_terminal_publication() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("diagnostic-tls") {
         run_process_finality_child(
@@ -534,7 +534,7 @@ fn diagnostic_tls_teardown_is_observational_after_terminal_publication() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|late-supervisor-preserves-process-budget|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::late_supervisor_diagnostic_grace_uses_the_original_shutdown_deadline"]
+#[doc = "pkthere-evidence|late-supervisor-preserves-process-budget|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn late_supervisor_diagnostic_grace_uses_the_original_shutdown_deadline() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("late-diagnostic-tls") {
         run_process_finality_child_after(
@@ -569,7 +569,7 @@ pub(super) fn block_diagnostic_write_for_test() -> ! {
 
 #[test]
 #[cfg(all(not(loom), unix))]
-#[doc = "pkthere-evidence|blocked-diagnostic-write-process-finality|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::blocked_diagnostic_write_cannot_retain_process_finality"]
+#[doc = "pkthere-evidence|blocked-diagnostic-write-process-finality|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn blocked_diagnostic_write_cannot_retain_process_finality() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("blocked-diagnostic-write") {
         run_process_finality_child(
@@ -582,7 +582,7 @@ fn blocked_diagnostic_write_cannot_retain_process_finality() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|returned-resource-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::returned_resource_retirement_cannot_escape_process_deadline"]
+#[doc = "pkthere-evidence|returned-resource-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn returned_resource_retirement_cannot_escape_process_deadline() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("returned-resource") {
         run_process_finality_child(ThreadRole::Watchdog, SupervisedTaskV1::ReturnedCleanupProbe);
@@ -592,7 +592,7 @@ fn returned_resource_retirement_cannot_escape_process_deadline() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|panic-payload-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::panic_payload_destructor_cannot_escape_process_deadline"]
+#[doc = "pkthere-evidence|panic-payload-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn panic_payload_destructor_cannot_escape_process_deadline() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("panic-payload") {
         run_process_finality_child(
@@ -605,7 +605,7 @@ fn panic_payload_destructor_cannot_escape_process_deadline() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|retirement-fatal-overrides-graceful-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::retirement_failure_cannot_inherit_graceful_join_status"]
+#[doc = "pkthere-evidence|retirement-fatal-overrides-graceful-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn retirement_failure_cannot_inherit_graceful_join_status() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref() == Ok("retirement-failure") {
         let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
@@ -633,7 +633,7 @@ fn retirement_failure_cannot_inherit_graceful_join_status() {
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
-#[doc = "pkthere-evidence|corrupted-publication-retention-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::corrupted_publication_retention_reaches_fixed_failure_exit"]
+#[doc = "pkthere-evidence|corrupted-publication-retention-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn corrupted_publication_retention_reaches_fixed_failure_exit() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref()
         == Ok("corrupted-publication-retention")
@@ -648,7 +648,7 @@ fn corrupted_publication_retention_reaches_fixed_failure_exit() {
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
-#[doc = "pkthere-evidence|duplicate-control-send-retention-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::duplicate_control_send_retention_reaches_fixed_failure_exit"]
+#[doc = "pkthere-evidence|duplicate-control-send-retention-fixed-process-exit|PROCESS-SHUTDOWN-FINALITY-001|production-core|native"]
 fn duplicate_control_send_retention_reaches_fixed_failure_exit() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref()
         == Ok("duplicate-control-send-retention")
@@ -663,7 +663,7 @@ fn duplicate_control_send_retention_reaches_fixed_failure_exit() {
 
 #[test]
 #[cfg(all(not(loom), not(miri)))]
-#[doc = "pkthere-evidence|populated-client-startup-failure-supervision|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::spawned_populated_client_publication_failure_reaches_exact_fixed_exit"]
+#[doc = "pkthere-evidence|populated-client-startup-failure-supervision|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn spawned_populated_client_publication_failure_reaches_exact_fixed_exit() {
     if std::env::var(PROCESS_FINALITY_CHILD_MODE).as_deref()
         == Ok("populated-client-startup-publication-failure")
@@ -697,7 +697,7 @@ fn bound_supervised_spawn_abandonment_allocates_nothing_and_retains_task() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|supervisor-unplanned-growth-rejected|RUNTIME-WORKSPACE-PLAN-001|production-core|native|runtime_support::supervisor::allocation_tests::unplanned_supervisor_storage_cannot_start_a_role_or_grow"]
+#[doc = "pkthere-evidence|supervisor-unplanned-growth-rejected|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
 fn unplanned_supervisor_storage_cannot_start_a_role_or_grow() {
     let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
     let mut supervisor = ThreadSupervisorV1::new(shutdown, wake);
@@ -776,7 +776,7 @@ fn injected_os_spawn_rejection_cancels_populated_topology_ownership() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|populated-stats-never-started-finality|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::injected_os_spawn_rejection_cancels_populated_stats_ownership"]
+#[doc = "pkthere-evidence|populated-stats-never-started-finality|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn injected_os_spawn_rejection_cancels_populated_stats_ownership() {
     let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
     let mut supervisor = ThreadSupervisorV1::planned_for_test(shutdown, wake);
@@ -986,7 +986,7 @@ fn auxiliary_diagnostic_install_rejection_cancels_the_populated_topology_task() 
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|populated-topology-startup-panic-boundaries|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::populated_topology_task_retains_owners_across_each_startup_panic_boundary"]
+#[doc = "pkthere-evidence|populated-topology-startup-panic-boundaries|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn populated_topology_task_retains_owners_across_each_startup_panic_boundary() {
     use crate::deferred_observability::DiagnosticRuntimeV1;
     use crate::worker_support::admission_test_support::test_config;
@@ -1055,7 +1055,7 @@ fn populated_topology_task_retains_owners_across_each_startup_panic_boundary() {
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|populated-stats-startup-panic-boundaries|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::populated_stats_task_retains_owners_and_publishes_one_terminal_across_initialization_panics"]
+#[doc = "pkthere-evidence|populated-stats-startup-panic-boundaries|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn populated_stats_task_retains_owners_and_publishes_one_terminal_across_initialization_panics() {
     for boundary in [
         PopulatedStartupPanicBoundaryV1::BeforeTaskExtraction,
@@ -1099,7 +1099,7 @@ fn populated_stats_task_retains_owners_and_publishes_one_terminal_across_initial
 
 #[test]
 #[cfg(not(loom))]
-#[doc = "pkthere-evidence|populated-stats-initialization-early-failure|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native|runtime_support::supervisor::allocation_tests::populated_stats_initialization_failure_retires_owners_and_publishes_one_failed_terminal"]
+#[doc = "pkthere-evidence|populated-stats-initialization-early-failure|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|native"]
 fn populated_stats_initialization_failure_retires_owners_and_publishes_one_failed_terminal() {
     for donor_producers in [1, 2] {
         let shutdown = ShutdownControllerV1::new(2).expect("shutdown");
@@ -1225,7 +1225,7 @@ fn bound_thread_execution_normal_terminal_releases_the_exact_task_once() {
 
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|supervised-bound-execution-retention|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::supervisor::allocation_tests::production_bound_execution_abandonment_retains_task_and_publishes_one_terminal"]
+#[doc = "pkthere-evidence|supervised-bound-execution-retention|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn production_bound_execution_abandonment_retains_task_and_publishes_one_terminal() {
     loom::model(|| {
         loom::thread::Builder::new()
@@ -1257,7 +1257,7 @@ fn production_bound_execution_abandonment_retains_task_and_publishes_one_termina
 #[cfg(all(loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "weakened execution abandonment released rich task cleanup")]
-#[doc = "pkthere-evidence|supervised-bound-execution-rich-drop-weakened|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom|runtime_support::supervisor::allocation_tests::weakened_execution_owner_without_retention_runs_rich_task_drop"]
+#[doc = "pkthere-evidence|supervised-bound-execution-rich-drop-weakened|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom"]
 fn weakened_execution_owner_without_retention_runs_rich_task_drop() {
     loom::model(|| {
         let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1272,7 +1272,7 @@ fn weakened_execution_owner_without_retention_runs_rich_task_drop() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|supervised-worker-audit-seal-owner|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom|runtime_support::supervisor::allocation_tests::bound_worker_audit_seal_consumes_the_exact_running_owner"]
+#[doc = "pkthere-evidence|supervised-worker-audit-seal-owner|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
 fn bound_worker_audit_seal_consumes_the_exact_running_owner() {
     #[cfg(all(loom, not(miri), not(target_env = "musl")))]
     loom::model(|| {

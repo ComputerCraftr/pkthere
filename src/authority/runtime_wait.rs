@@ -729,7 +729,7 @@ mod allocation_tests;
 
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|runtime-wait-modeled-registration|WAIT-PROTOCOL-CORE-001|primitive-only|loom|authority::runtime_wait::modeled_runtime_wait_registration_is_distinct_for_each_loom_actor"]
+#[doc = "pkthere-evidence|runtime-wait-modeled-registration|WAIT-PROTOCOL-CORE-001|primitive-only|loom"]
 fn modeled_runtime_wait_registration_is_distinct_for_each_loom_actor() {
     loom::model(|| {
         let register = || {
@@ -750,7 +750,7 @@ fn modeled_runtime_wait_registration_is_distinct_for_each_loom_actor() {
 
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 #[test]
-#[doc = "pkthere-evidence|runtime-wait-mutation-publication|WAIT-PROTOCOL-CORE-001|production-core|loom|authority::runtime_wait::production_wait_slot_mutation_blocks_stable_snapshot_until_exact_terminal"]
+#[doc = "pkthere-evidence|runtime-wait-mutation-publication|WAIT-PROTOCOL-CORE-001|production-core|loom"]
 fn production_wait_slot_mutation_blocks_stable_snapshot_until_exact_terminal() {
     loom::model(|| {
         let mutation_started = loom::sync::Arc::new(LoomAtomicBool::new(false));
@@ -805,7 +805,7 @@ fn production_wait_slot_mutation_blocks_stable_snapshot_until_exact_terminal() {
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 #[test]
 #[should_panic(expected = "weakened wait-slot publication exposed incomplete owner evidence")]
-#[doc = "pkthere-evidence|runtime-wait-mutation-split-publication-weakened|WAIT-PROTOCOL-CORE-001|negative-control|loom|authority::runtime_wait::weakened_wait_slot_releases_graph_before_completing_exact_evidence"]
+#[doc = "pkthere-evidence|runtime-wait-mutation-split-publication-weakened|WAIT-PROTOCOL-CORE-001|negative-control|loom"]
 fn weakened_wait_slot_releases_graph_before_completing_exact_evidence() {
     let exposed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&exposed);

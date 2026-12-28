@@ -52,7 +52,7 @@ fn primary_ack_observation(flow: &Arc<FlowRuntimeStateV1>) -> OwnedTxHandshakeOb
 }
 
 #[test]
-#[doc = "pkthere-evidence|primary-matched-ack-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|control_plane::session_controls::ack_publication_allocation_tests::primary_matched_ack_transaction_is_allocation_free_while_initial_writer_is_held"]
+#[doc = "pkthere-evidence|primary-matched-ack-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|primary-matched-ack-transaction-v1"]
 fn primary_matched_ack_transaction_is_allocation_free_while_initial_writer_is_held() {
     let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
@@ -122,7 +122,7 @@ fn primary_matched_ack_transaction_is_allocation_free_while_initial_writer_is_he
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ready-ack-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|control_plane::session_controls::ack_publication_allocation_tests::reserve_ready_ack_retirement_and_snapshot_publication_are_allocation_free"]
+#[doc = "pkthere-evidence|reserve-ready-ack-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|reserve-ready-ack-transaction-v1"]
 fn reserve_ready_ack_retirement_and_snapshot_publication_are_allocation_free() {
     let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
@@ -232,7 +232,7 @@ fn reserve_ready_ack_retirement_and_snapshot_publication_are_allocation_free() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|pending-reserve-ack-cancellation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|control_plane::session_controls::ack_publication_allocation_tests::pending_reserve_ack_cancellation_is_allocation_free_and_releases_exact_writer"]
+#[doc = "pkthere-evidence|pending-reserve-ack-cancellation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|pending-reserve-ack-cancellation-v1"]
 fn pending_reserve_ack_cancellation_is_allocation_free_and_releases_exact_writer() {
     let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
@@ -440,7 +440,7 @@ fn armed_pre_lane_ack_drop_retains_exact_owner_without_allocation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native|control_plane::session_controls::ack_publication_allocation_tests::retryable_existing_writer_retains_exact_ack_until_publication_and_clean_shutdown"]
+#[doc = "pkthere-evidence|reserve-ack-existing-writer-contention-native|ICMP-SESSION-RESERVE-CAPACITY-001|production-core|native"]
 fn retryable_existing_writer_retains_exact_ack_until_publication_and_clean_shutdown() {
     let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));
     activate_upstream_session(&flow, 17);
@@ -579,7 +579,7 @@ fn fatal_spsc_rejection_retains_complete_ack_without_allocation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|ready-ack-abandonment-retains-rich-owners|PUBLICATION-NO-ALLOC-001|production-core|native|control_plane::session_controls::ack_publication_allocation_tests::armed_ready_ack_drop_retains_exact_owner_without_allocation"]
+#[doc = "pkthere-evidence|ready-ack-abandonment-retains-rich-owners|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-control-plane-session-controls-readytxhandshakeackpublication-drop|drop"]
 fn armed_ready_ack_drop_retains_exact_owner_without_allocation() {
     let flow = Arc::new(FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1));

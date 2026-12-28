@@ -151,7 +151,7 @@ mod deadline_loom {
     use std::time::{Duration, Instant};
 
     #[test]
-    #[doc = "pkthere-evidence|stats-independent-render-deadline|STATS-DEADLINE-INDEPENDENCE-001|production-core|loom|stats::deadline_loom::production_stats_deadline_skips_late_periods_without_cadence_input"]
+    #[doc = "pkthere-evidence|stats-independent-render-deadline|STATS-DEADLINE-INDEPENDENCE-001|production-core|loom"]
     fn production_stats_deadline_skips_late_periods_without_cadence_input() {
         loom::model(|| {
             loom::thread::spawn(|| {
@@ -172,7 +172,7 @@ mod deadline_loom {
 
     #[test]
     #[should_panic(expected = "weakened stats deadline replayed a missed render period")]
-    #[doc = "pkthere-evidence|stats-independent-render-deadline-weakened|STATS-DEADLINE-INDEPENDENCE-001|negative-control|loom|stats::deadline_loom::weakened_stats_deadline_without_skip_replays_a_missed_render_period"]
+    #[doc = "pkthere-evidence|stats-independent-render-deadline-weakened|STATS-DEADLINE-INDEPENDENCE-001|negative-control|loom"]
     fn weakened_stats_deadline_without_skip_replays_a_missed_render_period() {
         loom::model(|| {
             let start = Instant::now();

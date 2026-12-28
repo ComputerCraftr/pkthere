@@ -8,7 +8,7 @@ use crate::net::icmp_sequence::IcmpSequenceArenaOwnerV1;
 use crate::worker_support::test_support::unused_manager;
 
 #[test]
-#[doc = "pkthere-evidence|worker-sequence-startup-rejection-retires-capabilities|WORKER-RESOURCE-RETURN-001|production-core|native|control_plane::sequence_startup::tests::topology_admission_rejection_retires_both_cloned_sequence_capabilities"]
+#[doc = "pkthere-evidence|worker-sequence-startup-rejection-retires-capabilities|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn topology_admission_rejection_retires_both_cloned_sequence_capabilities() {
     let flow = FlowRuntimeStateV1::new();
     let client = IcmpSequenceArenaOwnerV1::new_for_flow_for_test(&flow);
@@ -24,7 +24,7 @@ fn topology_admission_rejection_retires_both_cloned_sequence_capabilities() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-sequence-startup-receiver-rejection-retires-capabilities|WORKER-RESOURCE-RETURN-001|production-core|native|control_plane::sequence_startup::tests::receiver_construction_rejection_retires_handles_wake_and_both_sequence_capabilities"]
+#[doc = "pkthere-evidence|worker-sequence-startup-receiver-rejection-retires-capabilities|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn receiver_construction_rejection_retires_handles_wake_and_both_sequence_capabilities() {
     let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .expect("bind startup rejection peer")

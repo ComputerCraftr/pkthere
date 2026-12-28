@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[test]
-#[doc = "pkthere-evidence|managed-realtime-preparation-rejection-no-allocation|HOTPATH-ALLOC-001|production-core|native|net::managed_socket::worker_io_owner_tests::realtime_send_rejects_a_slot_owned_by_another_worker_before_backend_entry"]
+#[doc = "pkthere-evidence|managed-realtime-preparation-rejection-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|managed-realtime-wrong-owner-rejection-v1"]
 fn realtime_send_rejects_a_slot_owned_by_another_worker_before_backend_entry() {
     let backend = Arc::new(FakeBackend::default());
@@ -212,7 +212,7 @@ fn ready_realtime_send_armed_drop_retains_socket_and_due_slot_without_allocation
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-realtime-send-hotpath-no-allocation|HOTPATH-ALLOC-001|production-core|native|net::managed_socket::worker_io_owner_tests::realtime_prepare_and_successful_submit_allocate_nothing"]
+#[doc = "pkthere-evidence|managed-realtime-send-hotpath-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|managed-realtime-successful-submit-v1"]
 fn realtime_prepare_and_successful_submit_allocate_nothing() {
     let backend = Arc::new(FakeBackend::default());
@@ -282,7 +282,7 @@ fn realtime_prepare_and_successful_submit_allocate_nothing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-realtime-send-failure-hotpath-no-allocation|HOTPATH-ALLOC-001|production-core|native|net::managed_socket::worker_io_owner_tests::realtime_prepare_and_failed_submit_allocate_nothing"]
+#[doc = "pkthere-evidence|managed-realtime-send-failure-hotpath-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|managed-realtime-failed-submit-v1"]
 fn realtime_prepare_and_failed_submit_allocate_nothing() {
     let backend = Arc::new(FakeBackend::default());
@@ -362,7 +362,7 @@ fn realtime_prepare_and_failed_submit_allocate_nothing() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-realtime-poll-failure-finality|ICMP-REALTIME-SLOT-001|production-core|native|net::managed_socket::worker_io_owner_tests::realtime_poll_failure_retains_a_typed_fatal_schedule_and_never_enters_backend"]
+#[doc = "pkthere-evidence|managed-realtime-poll-failure-finality|ICMP-REALTIME-SLOT-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|managed-realtime-poll-failure-v1"]
 fn realtime_poll_failure_retains_a_typed_fatal_schedule_and_never_enters_backend() {
     let backend = Arc::new(FakeBackend::default());
@@ -424,7 +424,7 @@ fn realtime_poll_failure_retains_a_typed_fatal_schedule_and_never_enters_backend
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-socket-prepared-abandonment|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::managed_socket::worker_io_owner_tests::abandoned_realtime_socket_preparation_retains_authority_and_excludes_a_successor"]
+#[doc = "pkthere-evidence|icmp-realtime-socket-prepared-abandonment|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-realtime-send-prestagedmanagedrealtimesend-drop|drop"]
 fn abandoned_realtime_socket_preparation_retains_authority_and_excludes_a_successor() {
     thread::spawn(|| {
@@ -491,7 +491,7 @@ fn abandoned_realtime_socket_preparation_retains_authority_and_excludes_a_succes
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-realtime-scheduled-abandonment|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::managed_socket::worker_io_owner_tests::abandoned_schedule_bound_realtime_send_retains_socket_and_schedule_without_allocation"]
+#[doc = "pkthere-evidence|icmp-realtime-scheduled-abandonment|ICMP-TIMING-CERTIFICATION-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-realtime-send-scheduledprestagedmanagedrealtimesend-drop|drop"]
 fn abandoned_schedule_bound_realtime_send_retains_socket_and_schedule_without_allocation() {
     thread::spawn(|| {
@@ -720,7 +720,7 @@ fn logical_retirement_defers_physical_drop_to_worker_publication_return() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-socket-explicit-refcount-finality|PUBLICATION-NO-ALLOC-001|production-core|native|net::managed_socket::worker_io_owner_tests::managed_socket_terminal_release_is_allocation_free_and_decrements_exactly_once"]
+#[doc = "pkthere-evidence|managed-socket-explicit-refcount-finality|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|managed-socket-terminal-refcount-release-v1"]
 fn managed_socket_terminal_release_is_allocation_free_and_decrements_exactly_once() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));
@@ -737,7 +737,7 @@ fn managed_socket_terminal_release_is_allocation_free_and_decrements_exactly_onc
 }
 
 #[test]
-#[doc = "pkthere-evidence|managed-socket-abandonment-retains-owner|PUBLICATION-NO-ALLOC-001|production-core|native|net::managed_socket::worker_io_owner_tests::managed_socket_armed_drop_is_allocation_free_and_does_not_finalize_refcount"]
+#[doc = "pkthere-evidence|managed-socket-abandonment-retains-owner|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-net-managed-socket-managedsocket-drop|drop"]
 fn managed_socket_armed_drop_is_allocation_free_and_does_not_finalize_refcount() {
     let socket = fake_socket(Arc::new(FakeBackend::default()));

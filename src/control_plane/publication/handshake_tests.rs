@@ -83,7 +83,7 @@ impl HandshakePublicationFixtureV1 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-gate-closed-activation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native|control_plane::publication::handshake::tests::actual_handshake_publication_completes_retained_flow_after_both_worker_acks"]
+#[doc = "pkthere-evidence|handshake-gate-closed-activation-no-allocation|PUBLICATION-NO-ALLOC-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|handshake-publication-gate-closed-completion-v1"]
 fn actual_handshake_publication_completes_retained_flow_after_both_worker_acks() {
     let mut fixture = HandshakePublicationFixtureV1::new();
@@ -197,14 +197,14 @@ fn foreign_retirement<const WEAK: bool>() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-complete-owner-foreign-retirement|MANAGER-ACK-FINALITY-001|production-core|native|control_plane::publication::handshake::tests::actual_foreign_retirement_cannot_complete_retained_handshake"]
+#[doc = "pkthere-evidence|handshake-complete-owner-foreign-retirement|MANAGER-ACK-FINALITY-001|production-core|native"]
 fn actual_foreign_retirement_cannot_complete_retained_handshake() {
     foreign_retirement::<false>();
 }
 
 #[test]
 #[should_panic(expected = "foreign generation activated the exact handshake payload")]
-#[doc = "pkthere-evidence|handshake-complete-owner-foreign-retirement-weakened|MANAGER-ACK-FINALITY-001|negative-control|native|control_plane::publication::handshake::tests::weakened_foreign_retirement_activates_retained_handshake"]
+#[doc = "pkthere-evidence|handshake-complete-owner-foreign-retirement-weakened|MANAGER-ACK-FINALITY-001|negative-control|native"]
 fn weakened_foreign_retirement_activates_retained_handshake() {
     foreign_retirement::<true>();
 }

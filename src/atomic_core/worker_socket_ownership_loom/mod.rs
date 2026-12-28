@@ -3,7 +3,7 @@ use loom::sync::Arc;
 use loom::thread;
 
 #[test]
-#[doc = "pkthere-evidence|worker-socket-physical-owner-claim|WORKER-RESOURCE-RETURN-001|production-core|loom|atomic_core::worker_socket_ownership_loom::production_worker_socket_claim_has_one_prepared_owner"]
+#[doc = "pkthere-evidence|worker-socket-physical-owner-claim|WORKER-RESOURCE-RETURN-001|production-core|loom"]
 fn production_worker_socket_claim_has_one_prepared_owner() {
     loom::model(|| {
         let core = Arc::new(WorkerSocketOwnershipClaimV1::new(LoomAtomicBool::new(
@@ -23,7 +23,7 @@ fn production_worker_socket_claim_has_one_prepared_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-socket-physical-owner-retirement|WORKER-RESOURCE-RETURN-001|production-core|loom|atomic_core::worker_socket_ownership_loom::production_worker_socket_claim_reopens_only_after_control_plane_retirement"]
+#[doc = "pkthere-evidence|worker-socket-physical-owner-retirement|WORKER-RESOURCE-RETURN-001|production-core|loom"]
 fn production_worker_socket_claim_reopens_only_after_control_plane_retirement() {
     loom::model(|| {
         let core = WorkerSocketOwnershipClaimV1::new(LoomAtomicBool::new(false));

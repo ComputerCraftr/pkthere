@@ -10,7 +10,7 @@ use loom::thread;
 const MODELED_TOPOLOGY_CONTENTION_STACK_BYTES: usize = 4 * 1024 * 1024;
 
 #[test]
-#[doc = "pkthere-evidence|flow-reservation-topology-contention-release|RESERVATION-TYPESTATE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::topology_contention::production_topology_contention_releases_the_exact_fifo_reservation"]
+#[doc = "pkthere-evidence|flow-reservation-topology-contention-release|RESERVATION-TYPESTATE-001|production-core|loom"]
 fn production_topology_contention_releases_the_exact_fifo_reservation() {
     check_production_topology_contention();
 }
@@ -81,7 +81,7 @@ fn check_production_topology_contention() {
 
 #[test]
 #[should_panic(expected = "weakened topology failure retained the FIFO reservation")]
-#[doc = "pkthere-evidence|flow-reservation-topology-contention-weakened|RESERVATION-TYPESTATE-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::topology_contention::weakened_topology_failure_without_fifo_terminal_blocks_the_successor"]
+#[doc = "pkthere-evidence|flow-reservation-topology-contention-weakened|RESERVATION-TYPESTATE-001|negative-control|loom"]
 fn weakened_topology_failure_without_fifo_terminal_blocks_the_successor() {
     check_weakened_topology_contention();
 }

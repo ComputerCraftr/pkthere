@@ -135,7 +135,7 @@ mod tests {
     use crate::app_runtime::SupervisorInventoryDimensionV1;
 
     #[test]
-    #[doc = "pkthere-evidence|shutdown-workspace-constructor-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native|runtime_support::supervisor_workspace::tests::shutdown_bootstrap_allocates_the_exact_planned_shared_and_slot_storage"]
+    #[doc = "pkthere-evidence|shutdown-workspace-constructor-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
     fn shutdown_bootstrap_allocates_the_exact_planned_shared_and_slot_storage() {
         for slots in [1, 2, 9, 25] {
             let ((shutdown, wake), allocated) = count_allocation_bytes(|| {
@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    #[doc = "pkthere-evidence|supervisor-workspace-constructor-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native|runtime_support::supervisor_workspace::tests::supervisor_inventory_allocates_the_exact_planned_entry_widths"]
+    #[doc = "pkthere-evidence|supervisor-workspace-constructor-equality|RUNTIME-WORKSPACE-PLAN-001|production-core|native"]
     fn supervisor_inventory_allocates_the_exact_planned_entry_widths() {
         for (threads, workers) in [(1, 0), (9, 4), (25, 20)] {
             let dimension = SupervisorInventoryDimensionV1::for_test(threads, workers);

@@ -367,7 +367,7 @@ fn failed_upstream_initialization_consumes_every_startup_and_control_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stale-association-closed-consumer-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::upstream::startup_allocation_tests::closed_stale_consumer_terminalizes_the_exact_packet_stats_and_lane_failure"]
+#[doc = "pkthere-evidence|stale-association-closed-consumer-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn closed_stale_consumer_terminalizes_the_exact_packet_stats_and_lane_failure() {
     reset_receive_buffer_owner_abandonments_v1();
     reset_receive_buffer_owner_terminal_retirements_v1();
@@ -501,7 +501,7 @@ fn abandoned_closed_stale_publication_retains_actual_packet_and_lane_without_hea
 }
 
 #[test]
-#[doc = "pkthere-evidence|upstream-role-failure-weakened-terminal|WORKER-PACKET-FINALITY-001|negative-control|native|net::packet_transaction::upstream::startup_allocation_tests::weakened_upstream_role_terminal_maps_actual_initialization_failure_to_success"]
+#[doc = "pkthere-evidence|upstream-role-failure-weakened-terminal|WORKER-PACKET-FINALITY-001|negative-control|native"]
 fn weakened_upstream_role_terminal_maps_actual_initialization_failure_to_success() {
     complete_upstream_packet_finality(PacketFinalityScenario::InitializationFailureWeakened);
 }
@@ -601,7 +601,7 @@ fn armed_upstream_startup_drop_is_fixed_and_retains_the_exact_publication_owner(
 
 #[test]
 #[doc = "pkthere-allocation-supplement|upstream-startup-rejection-finality-v1"]
-#[doc = "pkthere-evidence|upstream-startup-auxiliary-lane-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native|net::packet_transaction::upstream::startup_allocation_tests::auxiliary_lane_overflow_explicitly_retires_every_startup_owner_without_allocation"]
+#[doc = "pkthere-evidence|upstream-startup-auxiliary-lane-rejection-retires-composite-owner|WORKER-RESOURCE-RETURN-001|production-core|native"]
 fn auxiliary_lane_overflow_explicitly_retires_every_startup_owner_without_allocation() {
     let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .expect("bind upstream startup rejection peer")

@@ -29,7 +29,7 @@ fn polling_without_control_clears_exactly_once_and_allows_the_next_receive() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-abandonment-successor-exclusion-native|CONTROL-OBSERVATION-TRANSACTION-001|production-core|native|net::flow_state::tests::observation_tests::abandoned_polling_observation_retains_the_lane_and_excludes_a_successor"]
+#[doc = "pkthere-evidence|observation-abandonment-successor-exclusion-native|CONTROL-OBSERVATION-TRANSACTION-001|production-core|native"]
 #[doc = "pkthere-allocation-evidence|allocation-drop-flow-state-observations-pollingcontrolobservation-drop|drop"]
 fn abandoned_polling_observation_retains_the_lane_and_excludes_a_successor() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);
@@ -111,7 +111,7 @@ fn abandoned_retained_observation_allocates_nothing_and_retains_the_exact_lane()
 }
 
 #[test]
-#[doc = "pkthere-evidence|observation-terminal-no-allocation-native|CONTROL-OBSERVATION-TRANSACTION-001|production-core|native|net::flow_state::tests::observation_tests::observation_release_and_occupied_failure_do_not_allocate"]
+#[doc = "pkthere-evidence|observation-terminal-no-allocation-native|CONTROL-OBSERVATION-TRANSACTION-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|control-observation-release-v1"]
 fn observation_release_and_occupied_failure_do_not_allocate() {
     let state = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(1, 1);

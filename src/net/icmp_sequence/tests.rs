@@ -99,7 +99,7 @@ fn distant_sequence_cannot_evict_an_older_replay_claim() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-replay-future-rejection|ICMP-REPLAY-WINDOW-001|production-core|native|net::flow_state::icmp_sequence::tests::rejected_ranges_are_classified_without_a_valid_traffic_rate_limit"]
+#[doc = "pkthere-evidence|receive-replay-future-rejection|ICMP-REPLAY-WINDOW-001|production-core|native"]
 fn rejected_ranges_are_classified_without_a_valid_traffic_rate_limit() {
     let state = IcmpSequenceArenaOwnerV1::new();
     let mut cache = state.worker_capability();
@@ -120,7 +120,7 @@ fn rejected_ranges_are_classified_without_a_valid_traffic_rate_limit() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-replay-stale-rejection|ICMP-REPLAY-WINDOW-001|production-core|native|net::flow_state::icmp_sequence::tests::sync_range_rejects_an_unseen_sequence_older_than_the_exact_catchup_window"]
+#[doc = "pkthere-evidence|receive-replay-stale-rejection|ICMP-REPLAY-WINDOW-001|production-core|native"]
 fn sync_range_rejects_an_unseen_sequence_older_than_the_exact_catchup_window() {
     let state = IcmpSequenceArenaOwnerV1::new();
     let mut cache = state.worker_capability();
@@ -142,7 +142,7 @@ fn sync_range_rejects_an_unseen_sequence_older_than_the_exact_catchup_window() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-replay-inactive-session|ICMP-REPLAY-WINDOW-001|production-core|native|net::flow_state::icmp_sequence::tests::user_data_cannot_choose_an_inactive_receive_session"]
+#[doc = "pkthere-evidence|receive-replay-inactive-session|ICMP-REPLAY-WINDOW-001|production-core|native"]
 fn user_data_cannot_choose_an_inactive_receive_session() {
     let state = IcmpSequenceArenaOwnerV1::new();
     let cache = state.worker_capability();
@@ -771,7 +771,7 @@ fn every_sequence_is_allocated_exactly_once_before_rekey() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receive-replay-wrong-session-generation|ICMP-REPLAY-WINDOW-001|production-core|native|net::flow_state::icmp_sequence::tests::receive_rekey_rejects_the_old_session_even_when_sequence_is_reused"]
+#[doc = "pkthere-evidence|receive-replay-wrong-session-generation|ICMP-REPLAY-WINDOW-001|production-core|native"]
 fn receive_rekey_rejects_the_old_session_even_when_sequence_is_reused() {
     let state = IcmpSequenceArenaOwnerV1::new();
     let cache = state.worker_capability();
@@ -870,7 +870,7 @@ fn receive_sequence_space_never_wraps_within_one_session() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|icmp-sequence-physical-owner-finality|PHYSICAL-OWNER-FINALITY-001|production-core|native|net::flow_state::icmp_sequence::tests::physical_sequence_arenas_retire_only_after_every_worker_owner_returns"]
+#[doc = "pkthere-evidence|icmp-sequence-physical-owner-finality|PHYSICAL-OWNER-FINALITY-001|production-core|native"]
 #[doc = "pkthere-miri|ICMP physical arena explicit-return finality|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::tests::physical_sequence_arenas_retire_only_after_every_worker_owner_returns"]
 fn physical_sequence_arenas_retire_only_after_every_worker_owner_returns() {
     #[cfg(miri)]

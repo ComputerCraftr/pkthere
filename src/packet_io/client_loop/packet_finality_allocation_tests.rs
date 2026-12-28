@@ -286,7 +286,7 @@ fn complete_worker_shutdown_consumes_its_own_packet_stats_and_receiver_without_a
 }
 
 #[test]
-#[doc = "pkthere-evidence|shutdown-publication-rejection-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native|net::packet_transaction::client_loop::packet_finality_allocation_tests::rejected_shutdown_publication_still_terminalizes_packet_and_stats"]
+#[doc = "pkthere-evidence|shutdown-publication-rejection-packet-finality|WORKER-PACKET-FINALITY-001|production-core|native"]
 fn rejected_shutdown_publication_still_terminalizes_packet_and_stats() {
     let failure = corrupted_publication_retention_process_failure();
     assert_eq!(

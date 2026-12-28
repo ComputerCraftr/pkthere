@@ -106,7 +106,7 @@ fn lossy_retry_transport(
 }
 
 #[test]
-#[doc = "pkthere-evidence|bound-tx-identity-permit-exact-owner|ATOMIC-RMW-HOTPATH-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::depletion::production_bound_rollover_transaction_rejects_wrong_identity_owner"]
+#[doc = "pkthere-evidence|bound-tx-identity-permit-exact-owner|ATOMIC-RMW-HOTPATH-001|production-core|loom"]
 fn production_bound_rollover_transaction_rejects_wrong_identity_owner() {
     loom::model(|| {
         thread::Builder::new()
@@ -131,7 +131,7 @@ fn production_bound_rollover_transaction_rejects_wrong_identity_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-depletion-normal-terminal|SESSION-POOL-API-CLOSURE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::depletion::production_depletion_rekey_consumes_claim_retires_sequence_and_releases_flow_writer"]
+#[doc = "pkthere-evidence|tx-depletion-normal-terminal|SESSION-POOL-API-CLOSURE-001|production-core|loom"]
 fn production_depletion_rekey_consumes_claim_retires_sequence_and_releases_flow_writer() {
     loom::model(|| {
         thread::Builder::new()
@@ -168,7 +168,7 @@ fn production_depletion_rekey_consumes_claim_retires_sequence_and_releases_flow_
 
 #[test]
 #[should_panic(expected = "weakened duplicate identity permit authorized two bound rollovers")]
-#[doc = "pkthere-evidence|bound-tx-identity-duplicate-weakened|ATOMIC-RMW-HOTPATH-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::depletion::weakened_duplicate_identity_permit_authorizes_two_bound_rollover_transactions"]
+#[doc = "pkthere-evidence|bound-tx-identity-duplicate-weakened|ATOMIC-RMW-HOTPATH-001|negative-control|loom"]
 fn weakened_duplicate_identity_permit_authorizes_two_bound_rollover_transactions() {
     loom::model(|| {
         thread::Builder::new()
@@ -201,7 +201,7 @@ fn weakened_duplicate_identity_permit_authorizes_two_bound_rollover_transactions
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-single-depletion-owner|SESSION-POOL-API-CLOSURE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::depletion::production_tx_pool_depletion_grants_exactly_one_packet_owner"]
+#[doc = "pkthere-evidence|session-pool-single-depletion-owner|SESSION-POOL-API-CLOSURE-001|production-core|loom"]
 fn production_tx_pool_depletion_grants_exactly_one_packet_owner() {
     loom::model(|| {
         thread::Builder::new()
@@ -267,7 +267,7 @@ fn production_tx_pool_depletion_grants_exactly_one_packet_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-lossy-control-retry|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::depletion::production_tx_pool_retries_loss_without_replacing_active_data_session"]
+#[doc = "pkthere-evidence|session-pool-lossy-control-retry|SESSION-POOL-LOSSY-ROLLOVER-001|production-core|loom"]
 fn production_tx_pool_retries_loss_without_replacing_active_data_session() {
     loom::model(|| {
         thread::Builder::new()
@@ -345,7 +345,7 @@ fn production_tx_pool_retries_loss_without_replacing_active_data_session() {
 
 #[test]
 #[should_panic(expected = "weakened lossy rollover published an unacknowledged reserve")]
-#[doc = "pkthere-evidence|session-pool-lossy-publication-weakened|SESSION-POOL-LOSSY-ROLLOVER-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::depletion::weakened_loss_model_observes_response_before_peer_ack"]
+#[doc = "pkthere-evidence|session-pool-lossy-publication-weakened|SESSION-POOL-LOSSY-ROLLOVER-001|negative-control|loom"]
 fn weakened_loss_model_observes_response_before_peer_ack() {
     loom::model(|| {
         thread::Builder::new()
@@ -395,7 +395,7 @@ fn weakened_loss_model_observes_response_before_peer_ack() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-pool-control-retirement-aba|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom|net::flow_state::session_pool_lifecycle_loom::depletion::production_invalidated_control_storage_cannot_receive_a_stale_completion_after_reuse"]
+#[doc = "pkthere-evidence|session-pool-control-retirement-aba|SESSION-POOL-TX-LIFECYCLE-001|production-core|loom"]
 fn production_invalidated_control_storage_cannot_receive_a_stale_completion_after_reuse() {
     loom::model(|| {
         thread::Builder::new()
@@ -555,7 +555,7 @@ fn production_invalidated_control_storage_cannot_receive_a_stale_completion_afte
 
 #[test]
 #[should_panic(expected = "weakened split depletion claim admitted two payload owners")]
-#[doc = "pkthere-evidence|session-pool-weakened-split-depletion-owner|SESSION-POOL-API-CLOSURE-001|negative-control|loom|net::flow_state::session_pool_lifecycle_loom::depletion::weakened_split_depletion_claim_admits_two_packet_owners"]
+#[doc = "pkthere-evidence|session-pool-weakened-split-depletion-owner|SESSION-POOL-API-CLOSURE-001|negative-control|loom"]
 fn weakened_split_depletion_claim_admits_two_packet_owners() {
     loom::model(|| {
         let claimed = Arc::new(AtomicU64::new(0));

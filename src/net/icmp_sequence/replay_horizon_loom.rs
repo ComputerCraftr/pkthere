@@ -68,7 +68,7 @@ fn delayed_reply_duplicate_schedule(lag_window: usize) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-calibration-delayed-reply-loom|ICMP-REPLAY-WINDOW-001|production-core|loom|net::flow_state::icmp_sequence::replay_horizon_loom::response_horizon_retains_one_delayed_duplicate_winner"]
+#[doc = "pkthere-evidence|sync-calibration-delayed-reply-loom|ICMP-REPLAY-WINDOW-001|production-core|loom"]
 fn response_horizon_retains_one_delayed_duplicate_winner() {
     loom::model(|| {
         let plan = IcmpReplayWindowPlanV1::for_synchronized_reply_horizon(
@@ -84,7 +84,7 @@ fn response_horizon_retains_one_delayed_duplicate_winner() {
 #[should_panic(
     expected = "exactly one still-fresh delayed reply must survive downstream calibration"
 )]
-#[doc = "pkthere-evidence|sync-calibration-quarter-second-window-weakened|ICMP-REPLAY-WINDOW-001|negative-control|loom|net::flow_state::icmp_sequence::replay_horizon_loom::quarter_second_window_loses_every_still_fresh_delayed_reply"]
+#[doc = "pkthere-evidence|sync-calibration-quarter-second-window-weakened|ICMP-REPLAY-WINDOW-001|negative-control|loom"]
 fn quarter_second_window_loses_every_still_fresh_delayed_reply() {
     loom::model(|| {
         // The exact historical weakening: one quarter-second of rate-derived

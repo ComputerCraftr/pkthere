@@ -53,7 +53,7 @@ fn bound_completion_survives_concurrent_last_endpoint_retirement() {
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|stats-bound-completion-last-endpoint-retirement|STATS-FINALITY-001|production-core|loom|atomic_core::ordered_receive_frontier::tests::bound_completion_and_last_endpoint_retirement_share_exact_core"]
+#[doc = "pkthere-evidence|stats-bound-completion-last-endpoint-retirement|STATS-FINALITY-001|production-core|loom"]
 fn bound_completion_and_last_endpoint_retirement_share_exact_core() {
     loom::model(exercise_bound_completion_retirement);
 }
@@ -95,7 +95,7 @@ fn exercise_bound_completion_retirement() {
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|stats-bound-anchor-return-before-publication|STATS-FINALITY-001|production-core|loom|atomic_core::ordered_receive_frontier::tests::bound_completion_returns_anchor_before_visible_reuse"]
+#[doc = "pkthere-evidence|stats-bound-anchor-return-before-publication|STATS-FINALITY-001|production-core|loom"]
 fn bound_completion_returns_anchor_before_visible_reuse() {
     loom::model(|| {
         let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -140,7 +140,7 @@ fn bound_completion_returns_anchor_before_visible_reuse() {
 
 #[cfg(loom)]
 #[test]
-#[doc = "pkthere-evidence|stats-bound-anchor-reclamation-one-winner|STATS-FINALITY-001|production-core|loom|atomic_core::ordered_receive_frontier::tests::concurrent_endpoint_terminals_reclaim_each_anchor_once"]
+#[doc = "pkthere-evidence|stats-bound-anchor-reclamation-one-winner|STATS-FINALITY-001|production-core|loom"]
 fn concurrent_endpoint_terminals_reclaim_each_anchor_once() {
     loom::model(|| {
         let (owner, producer, consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -159,7 +159,7 @@ fn concurrent_endpoint_terminals_reclaim_each_anchor_once() {
 #[cfg(loom)]
 #[test]
 #[should_panic(expected = "ordered frontier teardown lost returned anchor")]
-#[doc = "pkthere-evidence|stats-bound-anchor-reclamation-gate-weakened|STATS-FINALITY-001|negative-control|loom|atomic_core::ordered_receive_frontier::tests::weakened_reclamation_gate_reclaims_the_same_anchor_twice"]
+#[doc = "pkthere-evidence|stats-bound-anchor-reclamation-gate-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_reclamation_gate_reclaims_the_same_anchor_twice() {
     loom::model(|| {
         let (owner, producer, consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -181,7 +181,7 @@ fn weakened_reclamation_gate_reclaims_the_same_anchor_twice() {
 #[cfg(loom)]
 #[test]
 #[should_panic(expected = "terminal publication must return the exact anchor before reuse")]
-#[doc = "pkthere-evidence|stats-bound-anchor-return-after-publication-weakened|STATS-FINALITY-001|negative-control|loom|atomic_core::ordered_receive_frontier::tests::weakened_terminal_before_anchor_return_exposes_unreusable_generation"]
+#[doc = "pkthere-evidence|stats-bound-anchor-return-after-publication-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_terminal_before_anchor_return_exposes_unreusable_generation() {
     loom::model(|| {
         let (_owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -215,7 +215,7 @@ fn weakened_terminal_before_anchor_return_exposes_unreusable_generation() {
 #[cfg(loom)]
 #[test]
 #[should_panic(expected = "weakened occupied frontier discarded its retained observation")]
-#[doc = "pkthere-evidence|stats-stalled-consumer-slot-overwrite-weakened|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom|atomic_core::ordered_receive_frontier::tests::weakened_occupied_generation_reuse_loses_the_stalled_consumers_sample"]
+#[doc = "pkthere-evidence|stats-stalled-consumer-slot-overwrite-weakened|STATS-FRONTIER-CERTIFICATION-001|negative-control|loom"]
 fn weakened_occupied_generation_reuse_loses_the_stalled_consumers_sample() {
     loom::model(|| {
         let (owner, mut producer, mut consumer) = ordered_latency_frontier_v1::<u64, 1>(0)
@@ -493,7 +493,7 @@ fn armed_frontier_token_drop_is_allocation_free_and_records_exact_fixed_evidence
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-receive-abandonment-negative|STATS-FINALITY-001|negative-control|native|atomic_core::ordered_receive_frontier::tests::armed_received_packet_abandonment_keeps_the_exact_fatal_backstop"]
+#[doc = "pkthere-evidence|stats-receive-abandonment-negative|STATS-FINALITY-001|negative-control|native"]
 fn armed_received_packet_abandonment_keeps_the_exact_fatal_backstop() {
     super::reset_frontier_abandonments_for_test();
     let (owner, mut producer, consumer) = ordered_latency_frontier_v1::<u64, 1>(0)

@@ -32,7 +32,7 @@ fn core() -> LoomFinality {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-finality-fifo-marker|STATS-FINALITY-001|production-core|loom|stats::finality_core_loom::production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta"]
+#[doc = "pkthere-evidence|stats-finality-fifo-marker|STATS-FINALITY-001|production-core|loom"]
 fn production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta() {
     loom::model(|| {
         let core = Arc::new(core());
@@ -93,7 +93,7 @@ fn production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-finality-queue-full|STATS-FINALITY-001|production-core|loom|stats::finality_core_loom::production_stats_core_queue_full_returns_owned_delta_for_exact_retry"]
+#[doc = "pkthere-evidence|stats-finality-queue-full|STATS-FINALITY-001|production-core|loom"]
 fn production_stats_core_queue_full_returns_owned_delta_for_exact_retry() {
     loom::model(|| {
         let core = core();
@@ -145,7 +145,7 @@ fn production_stats_core_queue_full_returns_owned_delta_for_exact_retry() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-spsc-overlap|STATS-FINALITY-001|production-core|loom|stats::finality_core_loom::production_stats_spsc_publication_and_consumption_overlap_without_lost_delta"]
+#[doc = "pkthere-evidence|stats-spsc-overlap|STATS-FINALITY-001|production-core|loom"]
 fn production_stats_spsc_publication_and_consumption_overlap_without_lost_delta() {
     loom::model(|| {
         let core = Arc::new(core());
@@ -188,7 +188,7 @@ fn production_stats_spsc_publication_and_consumption_overlap_without_lost_delta(
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-finality-abandonment|STATS-FINALITY-001|production-core|loom|stats::finality_core_loom::production_stats_core_sealing_and_abandonment_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|stats-finality-abandonment|STATS-FINALITY-001|production-core|loom"]
 fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
     loom::model(|| {
         let core = Arc::new(core());
@@ -215,7 +215,7 @@ fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-finality-marker-order|STA-001|production-core|loom|stats::finality_core_loom::production_stats_core_rejects_marker_before_required_delta"]
+#[doc = "pkthere-evidence|stats-finality-marker-order|STA-001|production-core|loom"]
 fn production_stats_core_rejects_marker_before_required_delta() {
     loom::model(|| {
         let core = Arc::new(core());
@@ -256,7 +256,7 @@ fn production_stats_core_rejects_marker_before_required_delta() {
 
 #[test]
 #[should_panic(expected = "weakened stats marker omitted its required delta")]
-#[doc = "pkthere-evidence|stats-finality-marker-sequence-weakened|STA-001|negative-control|loom|stats::finality_core_loom::weakened_stats_marker_declares_zero_required_delta"]
+#[doc = "pkthere-evidence|stats-finality-marker-sequence-weakened|STA-001|negative-control|loom"]
 fn weakened_stats_marker_declares_zero_required_delta() {
     loom::model(|| {
         let core = core();
@@ -283,7 +283,7 @@ fn weakened_stats_marker_declares_zero_required_delta() {
 
 #[test]
 #[should_panic(expected = "wrong finality owner must reject the marker")]
-#[doc = "pkthere-evidence|stats-finality-wrong-owner-weakened|STATS-FINALITY-001|negative-control|loom|stats::finality_core_loom::weakened_stats_marker_wrong_owner_cannot_be_accepted"]
+#[doc = "pkthere-evidence|stats-finality-wrong-owner-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_stats_marker_wrong_owner_cannot_be_accepted() {
     loom::model(|| {
         let owner = core();
@@ -313,7 +313,7 @@ fn weakened_stats_marker_wrong_owner_cannot_be_accepted() {
 
 #[test]
 #[should_panic(expected = "foreign producer must not receive the marker")]
-#[doc = "pkthere-evidence|stats-finality-wrong-producer-weakened|STATS-FINALITY-001|negative-control|loom|stats::finality_core_loom::weakened_stats_marker_cannot_be_queued_to_a_foreign_producer"]
+#[doc = "pkthere-evidence|stats-finality-wrong-producer-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_stats_marker_cannot_be_queued_to_a_foreign_producer() {
     loom::model(|| {
         let core = core();
@@ -338,7 +338,7 @@ fn weakened_stats_marker_cannot_be_queued_to_a_foreign_producer() {
 
 #[test]
 #[should_panic(expected = "fabricated generation must never queue")]
-#[doc = "pkthere-evidence|stats-finality-fabricated-generation-weakened|STATS-FINALITY-001|negative-control|loom|stats::finality_core_loom::weakened_stats_marker_fabricated_generation_cannot_be_queued"]
+#[doc = "pkthere-evidence|stats-finality-fabricated-generation-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_stats_marker_fabricated_generation_cannot_be_queued() {
     loom::model(|| {
         let core = core();
@@ -380,7 +380,7 @@ fn weakened_stats_marker_fabricated_generation_cannot_be_queued() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|stats-publication-progress-owner|STATS-FINALITY-001|production-core|loom|stats::finality_core_loom::publication_progress_is_bound_to_the_claimed_producer_before_push"]
+#[doc = "pkthere-evidence|stats-publication-progress-owner|STATS-FINALITY-001|production-core|loom"]
 fn publication_progress_is_bound_to_the_claimed_producer_before_push() {
     loom::model(|| {
         let owner = core();
@@ -427,7 +427,7 @@ fn publication_progress_is_bound_to_the_claimed_producer_before_push() {
 
 #[test]
 #[should_panic(expected = "foreign progress must never certify queue publication")]
-#[doc = "pkthere-evidence|stats-publication-progress-owner-weakened|STATS-FINALITY-001|negative-control|loom|stats::finality_core_loom::weakened_publication_progress_pairs_a_foreign_owner"]
+#[doc = "pkthere-evidence|stats-publication-progress-owner-weakened|STATS-FINALITY-001|negative-control|loom"]
 fn weakened_publication_progress_pairs_a_foreign_owner() {
     loom::model(|| {
         let owner = core();

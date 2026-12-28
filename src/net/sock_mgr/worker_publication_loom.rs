@@ -37,14 +37,14 @@ impl WorkerPublicationResourceV1 for u64 {
 }
 
 #[test]
-#[doc = "pkthere-evidence|publication-actual-batch-retirement-before-gate|MANAGER-ACK-FINALITY-001|production-core|loom|net::sock_mgr::worker_publication_loom::actual_participant_batch_retires_both_resources_before_gate_visibility"]
+#[doc = "pkthere-evidence|publication-actual-batch-retirement-before-gate|MANAGER-ACK-FINALITY-001|production-core|loom"]
 fn actual_participant_batch_retires_both_resources_before_gate_visibility() {
     publication_model(actual_batch_visibility::<false>);
 }
 
 #[test]
 #[should_panic(expected = "flow visibility preceded actual worker resource retirement")]
-#[doc = "pkthere-evidence|publication-actual-batch-retirement-skipped|MANAGER-ACK-FINALITY-001|negative-control|loom|net::sock_mgr::worker_publication_loom::weakened_actual_participant_batch_opens_gate_before_resource_retirement"]
+#[doc = "pkthere-evidence|publication-actual-batch-retirement-skipped|MANAGER-ACK-FINALITY-001|negative-control|loom"]
 fn weakened_actual_participant_batch_opens_gate_before_resource_retirement() {
     publication_model(actual_batch_visibility::<true>);
 }
@@ -257,7 +257,7 @@ fn collect_terminal<Resource: WorkerPublicationResourceV1>(
 }
 
 #[test]
-#[doc = "pkthere-evidence|receiver-publication-physical-ack|RECEIVER-TRANSFER-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_publication_returns_old_physical_resource"]
+#[doc = "pkthere-evidence|receiver-publication-physical-ack|RECEIVER-TRANSFER-001|primitive-only|loom"]
 fn production_worker_publication_returns_old_physical_resource() {
     publication_model(|| {
         let (control, worker, mut retirement) =
@@ -290,7 +290,7 @@ fn production_worker_publication_returns_old_physical_resource() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-publication-boundary-service|WORKER-SEND-PUBLICATION-001|production-core|loom|net::sock_mgr::worker_publication_loom::installed_resource_borrow_cannot_install_a_pending_generation"]
+#[doc = "pkthere-evidence|worker-publication-boundary-service|WORKER-SEND-PUBLICATION-001|production-core|loom"]
 fn installed_resource_borrow_cannot_install_a_pending_generation() {
     publication_model(|| {
         let initial_drops = Arc::new(AtomicUsize::new(0));
@@ -350,7 +350,7 @@ fn installed_resource_borrow_cannot_install_a_pending_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receiver-publication-pending-generation|RECEIVER-TRANSFER-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_publication_never_accepts_a_second_unacked_generation"]
+#[doc = "pkthere-evidence|receiver-publication-pending-generation|RECEIVER-TRANSFER-001|primitive-only|loom"]
 fn production_worker_publication_never_accepts_a_second_unacked_generation() {
     publication_model(|| {
         let (control, worker, mut retirement) =
@@ -377,7 +377,7 @@ fn production_worker_publication_never_accepts_a_second_unacked_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-publication-stale-serving-permit|WORKER-SEND-PUBLICATION-001|production-core|loom|net::sock_mgr::worker_publication_loom::production_stale_serving_permit_cannot_borrow_a_new_generation"]
+#[doc = "pkthere-evidence|worker-publication-stale-serving-permit|WORKER-SEND-PUBLICATION-001|production-core|loom"]
 fn production_stale_serving_permit_cannot_borrow_a_new_generation() {
     loom::model(|| {
         thread::Builder::new()
@@ -414,7 +414,7 @@ fn production_stale_serving_permit_cannot_borrow_a_new_generation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|worker-publication-ready-before-ack|WORKER-SEND-PUBLICATION-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_publication_cannot_ack_before_consuming_a_ready_resource"]
+#[doc = "pkthere-evidence|worker-publication-ready-before-ack|WORKER-SEND-PUBLICATION-001|primitive-only|loom"]
 fn production_worker_publication_cannot_ack_before_consuming_a_ready_resource() {
     publication_model(|| {
         let (control, worker, mut retirement) =
@@ -453,7 +453,7 @@ fn production_worker_publication_cannot_ack_before_consuming_a_ready_resource() 
 }
 
 #[test]
-#[doc = "pkthere-evidence|handshake-payload-publication-race|MANAGER-ACK-FINALITY-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_payload_activation_waits_for_ack_collection_and_retirement"]
+#[doc = "pkthere-evidence|handshake-payload-publication-race|MANAGER-ACK-FINALITY-001|primitive-only|loom"]
 fn production_payload_activation_waits_for_ack_collection_and_retirement() {
     loom::model(|| {
         thread::Builder::new()
@@ -533,7 +533,7 @@ fn production_payload_activation_waits_for_ack_collection_and_retirement() {
 
 #[test]
 #[should_panic(expected = "weakened publication exposed payload before ACK")]
-#[doc = "pkthere-evidence|handshake-payload-publication-race-weakened|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::sock_mgr::worker_publication_loom::weakened_payload_activation_before_ack_is_detected"]
+#[doc = "pkthere-evidence|handshake-payload-publication-race-weakened|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_payload_activation_before_ack_is_detected() {
     loom::model(|| {
         thread::Builder::new()
@@ -572,7 +572,7 @@ fn weakened_payload_activation_before_ack_is_detected() {
 
 #[test]
 #[should_panic(expected = "handshake activation received a foreign publication retirement")]
-#[doc = "pkthere-evidence|handshake-payload-publication-foreign-permit|WORKER-SEND-PUBLICATION-001|negative-control|loom|net::sock_mgr::worker_publication_loom::foreign_publication_retirement_cannot_authorize_activation"]
+#[doc = "pkthere-evidence|handshake-payload-publication-foreign-permit|WORKER-SEND-PUBLICATION-001|negative-control|loom"]
 fn foreign_publication_retirement_cannot_authorize_activation() {
     loom::model(|| {
         let mut owner = WorkerSendPublicationCoordinatorV1::modeled_new(1);
@@ -589,7 +589,7 @@ fn foreign_publication_retirement_cannot_authorize_activation() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receiver-publication-worker-exit|RECEIVER-TRANSFER-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_exit_transfers_installed_resource_to_control_plane"]
+#[doc = "pkthere-evidence|receiver-publication-worker-exit|RECEIVER-TRANSFER-001|primitive-only|loom"]
 fn production_worker_exit_transfers_installed_resource_to_control_plane() {
     publication_model(|| {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -613,7 +613,7 @@ fn production_worker_exit_transfers_installed_resource_to_control_plane() {
 
 #[test]
 #[should_panic(expected = "Arc leaked.")]
-#[doc = "pkthere-evidence|receiver-publication-lost-control-abandonment|RECEIVER-TRANSFER-001|negative-control|loom|net::sock_mgr::worker_publication_loom::abandonment_control_drop_retains_response_lane_and_physical_owner"]
+#[doc = "pkthere-evidence|receiver-publication-lost-control-abandonment|RECEIVER-TRANSFER-001|negative-control|loom"]
 fn abandonment_control_drop_retains_response_lane_and_physical_owner() {
     publication_model(|| {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -638,7 +638,7 @@ fn abandonment_control_drop_retains_response_lane_and_physical_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|receiver-publication-exit-before-install|RECEIVER-TRANSFER-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_exit_returns_uninstalled_staged_resource_to_control_plane"]
+#[doc = "pkthere-evidence|receiver-publication-exit-before-install|RECEIVER-TRANSFER-001|primitive-only|loom"]
 fn production_worker_exit_returns_uninstalled_staged_resource_to_control_plane() {
     publication_model(|| {
         let (control, worker, mut retirement) =
@@ -663,7 +663,7 @@ fn production_worker_exit_returns_uninstalled_staged_resource_to_control_plane()
 }
 
 #[test]
-#[doc = "pkthere-evidence|receiver-publication-exit-after-ack|RECEIVER-TRANSFER-001|primitive-only|loom|net::sock_mgr::worker_publication_loom::production_worker_exit_preserves_resources_after_uncollected_install_ack"]
+#[doc = "pkthere-evidence|receiver-publication-exit-after-ack|RECEIVER-TRANSFER-001|primitive-only|loom"]
 fn production_worker_exit_preserves_resources_after_uncollected_install_ack() {
     let model_completed = run_worker_exit_after_uncollected_install_ack_model();
     assert!(
@@ -705,7 +705,7 @@ fn run_worker_exit_after_uncollected_install_ack_model() -> bool {
 
 #[test]
 #[should_panic(expected = "Arc leaked.")]
-#[doc = "pkthere-evidence|receiver-publication-unwind-retention|RECEIVER-TRANSFER-001|negative-control|loom|net::sock_mgr::worker_publication_loom::abandonment_worker_unwind_retains_resources_without_protocol_cleanup"]
+#[doc = "pkthere-evidence|receiver-publication-unwind-retention|RECEIVER-TRANSFER-001|negative-control|loom"]
 fn abandonment_worker_unwind_retains_resources_without_protocol_cleanup() {
     publication_model(|| {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -738,7 +738,7 @@ fn abandonment_worker_unwind_retains_resources_without_protocol_cleanup() {
 
 #[test]
 #[should_panic(expected = "Arc leaked.")]
-#[doc = "pkthere-evidence|receiver-publication-control-unwind-retention|WORKER-SEND-PUBLICATION-001|negative-control|loom|net::sock_mgr::worker_publication_loom::abandonment_control_transaction_never_closes_or_cleans_publication_state"]
+#[doc = "pkthere-evidence|receiver-publication-control-unwind-retention|WORKER-SEND-PUBLICATION-001|negative-control|loom"]
 fn abandonment_control_transaction_never_closes_or_cleans_publication_state() {
     publication_model(|| {
         let initial_drops = Arc::new(AtomicUsize::new(0));
@@ -771,7 +771,7 @@ fn abandonment_control_transaction_never_closes_or_cleans_publication_state() {
 
 #[test]
 #[should_panic(expected = "Arc leaked.")]
-#[doc = "pkthere-evidence|receiver-publication-unwind-after-control-loss|RECEIVER-TRANSFER-001|negative-control|loom|net::sock_mgr::worker_publication_loom::abandonment_worker_unwind_after_control_loss_never_finalizes_physical_resources"]
+#[doc = "pkthere-evidence|receiver-publication-unwind-after-control-loss|RECEIVER-TRANSFER-001|negative-control|loom"]
 fn abandonment_worker_unwind_after_control_loss_never_finalizes_physical_resources() {
     publication_model(|| {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -801,7 +801,7 @@ fn abandonment_worker_unwind_after_control_loss_never_finalizes_physical_resourc
 #[should_panic(
     expected = "weakened receiver publication exposed a generation without its resource"
 )]
-#[doc = "pkthere-evidence|receiver-publication-weakened-split|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::sock_mgr::worker_publication_loom::weakened_split_receiver_generation_exposes_missing_resource"]
+#[doc = "pkthere-evidence|receiver-publication-weakened-split|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_split_receiver_generation_exposes_missing_resource() {
     loom::model(|| {
         let generation = Arc::new(AtomicU64::new(1));

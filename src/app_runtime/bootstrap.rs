@@ -698,7 +698,7 @@ mod sequence_inventory_tests {
     use std::mem::ManuallyDrop;
 
     #[test]
-    #[doc = "pkthere-evidence|prepared-sequence-inventory-fixed-abandonment|WORKER-RESOURCE-RETURN-001|production-core|native|app_runtime::bootstrap::sequence_inventory_tests::prepared_sequence_inventory_abandonment_retains_without_heap_work"]
+    #[doc = "pkthere-evidence|prepared-sequence-inventory-fixed-abandonment|WORKER-RESOURCE-RETURN-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|prepared-sequence-empty-storage-abandonment-v1"]
     fn prepared_sequence_inventory_abandonment_retains_without_heap_work() {
         let inventory = PreparedSequenceInventoryV1 {

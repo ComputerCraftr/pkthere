@@ -728,7 +728,7 @@ fn draining_overflow_evicts_the_earliest_absolute_expiry() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|recovery-control-proxy-affinity|PACKET-THREAD-AFFINITY-001|production-core|native|net::flow_state::recovery_tests::reset_required_uses_zero_byte_control_proxy_without_echoing_worker_packet"]
+#[doc = "pkthere-evidence|recovery-control-proxy-affinity|PACKET-THREAD-AFFINITY-001|production-core|native"]
 #[doc = "pkthere-allocation-supplement|recovery-control-proxy-no-growth-v1"]
 fn reset_required_uses_zero_byte_control_proxy_without_echoing_worker_packet() {
     let state = FlowRuntimeStateV1::new();

@@ -26,7 +26,7 @@ use crate::net::icmp_sequence::send_completion_loom_support::{
 };
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-deferred-abandonment-retention|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_deferred_claim_abandonment_retains_exact_owner_and_blocks_successor"]
+#[doc = "pkthere-evidence|send-completion-deferred-abandonment-retention|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn production_deferred_claim_abandonment_retains_exact_owner_and_blocks_successor() {
     deep_builder(1).check(|| {
         let core = LoomCompletionCore::new(2, 1);
@@ -71,7 +71,7 @@ fn production_deferred_claim_abandonment_retains_exact_owner_and_blocks_successo
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-deferred-explicit-cancel|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_deferred_explicit_cancel_admits_one_successor"]
+#[doc = "pkthere-evidence|send-completion-deferred-explicit-cancel|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn production_deferred_explicit_cancel_admits_one_successor() {
     deep_builder(1).check(|| {
         let core = LoomCompletionCore::new(2, 1);
@@ -105,7 +105,7 @@ fn production_deferred_explicit_cancel_admits_one_successor() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-bounded-ring-race|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_modulo_reuse_waits_for_physical_terminal_ownership"]
+#[doc = "pkthere-evidence|send-completion-bounded-ring-race|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn production_core_modulo_reuse_waits_for_physical_terminal_ownership() {
     deep_builder(2).check(|| {
         let core = Arc::new(LoomCompletionCore::new(2, 1));
@@ -166,7 +166,7 @@ fn production_core_modulo_reuse_waits_for_physical_terminal_ownership() {
 
 #[test]
 #[should_panic(expected = "weakened occupied modulo slot was overwritten")]
-#[doc = "pkthere-evidence|send-completion-no-overwrite-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom|net::flow_state::icmp_sequence::send_completion_loom::weakened_occupied_slot_retention_recreates_numeric_reuse_aba"]
+#[doc = "pkthere-evidence|send-completion-no-overwrite-weakened|SEND-COMPLETION-NO-OVERWRITE-001|negative-control|loom"]
 fn weakened_occupied_slot_retention_recreates_numeric_reuse_aba() {
     focused_builder(1, FOCUSED_PREEMPTIONS).check(|| {
         let core = LoomCompletionCore::new(2, 1);
@@ -195,7 +195,7 @@ fn weakened_occupied_slot_retention_recreates_numeric_reuse_aba() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|tx-sequence-single-attempt-contention|ICMP-TX-SEQUENCE-CONTENTION-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_realtime_reservation_contention_has_one_owner_and_one_immediate_miss"]
+#[doc = "pkthere-evidence|tx-sequence-single-attempt-contention|ICMP-TX-SEQUENCE-CONTENTION-001|production-core|loom"]
 fn production_realtime_reservation_contention_has_one_owner_and_one_immediate_miss() {
     deep_builder(2).check(|| {
         let core = Arc::new(LoomCompletionCore::new(2, 1));
@@ -386,31 +386,31 @@ fn model_completion_retirement(sent: bool) {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-success|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_success_disposes_every_accepted_control_once"]
+#[doc = "pkthere-evidence|send-completion-success|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_success_disposes_every_accepted_control_once() {
     model_completion(true);
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-failure|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_failure_rejects_every_deferred_control_once"]
+#[doc = "pkthere-evidence|send-completion-failure|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_failure_rejects_every_deferred_control_once() {
     model_completion(false);
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-success-retirement|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_retirement_cannot_strand_or_double_apply_control"]
+#[doc = "pkthere-evidence|send-completion-success-retirement|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_retirement_cannot_strand_or_double_apply_control() {
     model_completion_retirement(true);
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-failure-retirement|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_failed_send_retirement_rejects_control_once"]
+#[doc = "pkthere-evidence|send-completion-failure-retirement|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_failed_send_retirement_rejects_control_once() {
     model_completion_retirement(false);
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-duplicate-control|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_duplicate_control_retains_one_disposition_owner"]
+#[doc = "pkthere-evidence|send-completion-duplicate-control|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_duplicate_control_retains_one_disposition_owner() {
     deep_builder(2).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -487,7 +487,7 @@ fn production_core_duplicate_control_retains_one_disposition_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-reservation-retirement-bounded|SEND-COMPLETION-CORE-001|bounded-model|loom|net::flow_state::icmp_sequence::send_completion_loom::bounded_core_reservation_cannot_cross_retirement"]
+#[doc = "pkthere-evidence|send-completion-reservation-retirement-bounded|SEND-COMPLETION-CORE-001|bounded-model|loom"]
 fn bounded_core_reservation_cannot_cross_retirement() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -539,7 +539,7 @@ fn bounded_core_reservation_cannot_cross_retirement() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-reservation-retirement-deep|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_reservation_cannot_cross_retirement"]
+#[doc = "pkthere-evidence|send-completion-reservation-retirement-deep|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_reservation_cannot_cross_retirement() {
     deep_builder(1).check(|| {
         for reservation_wins in [false, true] {
@@ -574,7 +574,7 @@ fn production_core_reservation_cannot_cross_retirement() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-arm-control-retirement-bounded|SEND-COMPLETION-CORE-001|bounded-model|loom|net::flow_state::icmp_sequence::send_completion_loom::bounded_core_arm_control_and_retirement_dispose_every_accepted_control"]
+#[doc = "pkthere-evidence|send-arm-control-retirement-bounded|SEND-COMPLETION-CORE-001|bounded-model|loom"]
 fn bounded_core_arm_control_and_retirement_dispose_every_accepted_control() {
     focused_builder(3, FOCUSED_PREEMPTIONS).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -644,7 +644,7 @@ fn bounded_core_arm_control_and_retirement_dispose_every_accepted_control() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-arm-control-retirement-deep|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_arm_control_and_retirement_dispose_every_accepted_control"]
+#[doc = "pkthere-evidence|send-arm-control-retirement-deep|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_arm_control_and_retirement_dispose_every_accepted_control() {
     deep_builder(1).check(|| {
         for retirement_wins in [false, true] {
@@ -693,7 +693,7 @@ fn production_core_arm_control_and_retirement_dispose_every_accepted_control() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-reservation-abandonment|SEND-RESERVATION-CLEANUP-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_abandoned_reservation_and_retirement_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|send-reservation-abandonment|SEND-RESERVATION-CLEANUP-001|production-core|loom"]
 fn production_core_abandoned_reservation_and_retirement_have_one_terminal_owner() {
     deep_builder(2).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -736,7 +736,7 @@ fn production_core_abandoned_reservation_and_retirement_have_one_terminal_owner(
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-terminal-retirement|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_completion_and_retirement_have_one_terminal_owner"]
+#[doc = "pkthere-evidence|send-completion-terminal-retirement|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn production_core_completion_and_retirement_have_one_terminal_owner() {
     deep_builder(2).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -768,7 +768,7 @@ fn production_core_completion_and_retirement_have_one_terminal_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|session-binding-numeric-sequence-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_completion_and_binding_order_delayed_completion_before_same_numeric_sequence_reuse"]
+#[doc = "pkthere-evidence|session-binding-numeric-sequence-reuse|SEND-COMPLETION-NO-OVERWRITE-001|production-core|loom"]
 fn production_completion_and_binding_order_delayed_completion_before_same_numeric_sequence_reuse() {
     deep_builder(2).check(|| {
         let binding = Arc::new(SessionBindingCoreV1::<LoomAtomicU64>::new_unbound());
@@ -827,7 +827,7 @@ fn production_completion_and_binding_order_delayed_completion_before_same_numeri
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-conflicting-control|SEND-COMPLETION-CORE-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_conflicting_controls_have_one_deferred_owner"]
+#[doc = "pkthere-evidence|send-completion-conflicting-control|SEND-COMPLETION-CORE-001|production-core|loom"]
 fn production_core_conflicting_controls_have_one_deferred_owner() {
     deep_builder(2).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -887,7 +887,7 @@ fn production_core_conflicting_controls_have_one_deferred_owner() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|send-completion-two-sequence-slot|SEND-DEFERRED-SLOTS-001|production-core|loom|net::flow_state::icmp_sequence::send_completion_loom::production_core_two_sequences_have_independent_deferred_slots"]
+#[doc = "pkthere-evidence|send-completion-two-sequence-slot|SEND-DEFERRED-SLOTS-001|production-core|loom"]
 fn production_core_two_sequences_have_independent_deferred_slots() {
     deep_builder(2).check(|| {
         let core = Arc::new(SendCompletionV1::<
@@ -943,7 +943,7 @@ fn production_core_two_sequences_have_independent_deferred_slots() {
 
 #[test]
 #[should_panic(expected = "weakened split ownership stranded a control")]
-#[doc = "pkthere-evidence|send-completion-weakened-stranding|LOOM-NEGATIVE-SMOKE-001|negative-control|loom|net::flow_state::icmp_sequence::send_completion_loom::weakened_split_pending_check_recreates_the_stranded_control"]
+#[doc = "pkthere-evidence|send-completion-weakened-stranding|LOOM-NEGATIVE-SMOKE-001|negative-control|loom"]
 fn weakened_split_pending_check_recreates_the_stranded_control() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
         let in_flight = Arc::new(AtomicU32::new(1));

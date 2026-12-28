@@ -706,7 +706,7 @@ fn sync_reply_horizon_is_checked_instead_of_silently_clamped() {
 }
 
 #[test]
-#[doc = "pkthere-evidence|sync-reply-after-downstream-calibration|ICMP-REPLAY-WINDOW-001|production-core|native|net::sync_icmp::tests::reply_survives_downstream_calibration_without_relaxing_duplicate_or_future_checks"]
+#[doc = "pkthere-evidence|sync-reply-after-downstream-calibration|ICMP-REPLAY-WINDOW-001|production-core|native"]
 fn reply_survives_downstream_calibration_without_relaxing_duplicate_or_future_checks() {
     let _guard = lock_sync_state();
     let cfg = test_config();
@@ -739,7 +739,7 @@ fn reply_survives_downstream_calibration_without_relaxing_duplicate_or_future_ch
 }
 
 #[test]
-#[doc = "pkthere-evidence|reply-requires-successful-request-terminal|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native|net::sync_icmp::tests::reply_cannot_fill_cancelled_hole_below_a_successful_high_watermark"]
+#[doc = "pkthere-evidence|reply-requires-successful-request-terminal|ICMP-REPLY-SEQUENCE-EVIDENCE-001|production-core|native"]
 fn reply_cannot_fill_cancelled_hole_below_a_successful_high_watermark() {
     let _guard = lock_sync_state();
     let cfg = test_config();

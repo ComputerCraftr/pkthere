@@ -187,7 +187,7 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    #[doc = "pkthere-evidence|sequence-observation-binding-finality|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native|net::flow_state::icmp_sequence::transmit_window::tests::normal_sequence_observations_release_binding_before_window_reuse"]
+    #[doc = "pkthere-evidence|sequence-observation-binding-finality|SEND-COMPLETION-NO-OVERWRITE-001|production-core|native"]
     #[doc = "pkthere-allocation-supplement|sequence-observation-binding-finality"]
     #[doc = "pkthere-miri|Sequence observation terminals release their exact binding before physical window reuse|pkthere|--bin|pkthere|net::flow_state::icmp_sequence::transmit_window::tests::normal_sequence_observations_release_binding_before_window_reuse"]
     fn normal_sequence_observations_release_binding_before_window_reuse() {
