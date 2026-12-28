@@ -126,6 +126,11 @@ def prepare_vm_checkout(root: Path) -> None:
             raise RuntimeError("unexpected VM Git checkout path")
     for entry in entries:
         os.chown(entry, os.geteuid(), -1, follow_symlinks=False)
+    # Cargo resolves a relative home against each command's working directory.
+    # The isolated archive must use the exact cache populated in the guest.
+    for name in ("CARGO_HOME", "CARGO_TARGET_DIR", "PKTHERE_AUTHORITY_TARGET_DIR"):
+        if value := os.environ.get(name):
+            os.environ[name] = str((root / value).resolve())
     prepare_hosted_metadata(root, vm=True)
 
 

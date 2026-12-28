@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -254,6 +255,7 @@ def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
     link = root / "verified_tooling/.git"
     link.write_text("gitdir: ../.git/modules/verified_tooling\n", encoding="utf-8")
     with (
+        patch.dict(os.environ, {"CARGO_HOME": ".freebsd-cache/guest/cargo-home"}),
         patch("ci.pkthere_ci.__main__.sys.platform", "freebsd14"),
         patch("ci.pkthere_ci.__main__.os.geteuid", return_value=0, create=True),
         patch("ci.pkthere_ci.__main__.os.chown", create=True) as chown,
@@ -271,6 +273,7 @@ def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
             call.kwargs == {"follow_symlinks": False} for call in chown.call_args_list
         )
         fetch.assert_called_once_with(root, vm=True)
+        assert Path(os.environ["CARGO_HOME"]) == root / ".freebsd-cache/guest/cargo-home"
         chown.reset_mock()
         link.unlink()
         replacement = root / "outside"
