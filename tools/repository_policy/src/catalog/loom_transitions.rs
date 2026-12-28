@@ -723,6 +723,43 @@ mod tests {
     }
 
     #[test]
+    fn generic_trait_contract_without_exact_implementation_does_not_mint_review_context() {
+        let source = r#"
+            trait OperationV82 { fn replace(&self, value: u64); }
+            struct GenuineV83; impl OperationV82 for GenuineV83 { fn replace(&self, _: u64) {} }
+            struct DecoyV84; impl OperationV82 for DecoyV84 { fn replace(&self, _: u64) { panic!("not atomic") } }
+            struct CoreV73<Word> { slot_v64: Word }
+            impl<Word: OperationV82> CoreV73<Word> {
+                fn new(word: Word) -> Self { Self { slot_v64: word } }
+                #[doc = "pkthere-core-transition|RENAMED-INVARIANT-72|advance-v21|slot_v64|replace"]
+                fn advance(&self) { self.slot_v64.replace(1); }
+                #[cfg(test)]
+                #[doc = "pkthere-core-weakening|RENAMED-INVARIANT-72|advance-v21|slot_v64|replace|exact invalidation"]
+                fn weakened(&self) { self.slot_v64.replace(2); }
+            }
+            #[cfg(test)] mod suite {
+                use crate::{CoreV73, GenuineV83};
+                #[test] #[doc = "pkthere-exercises-transition|RENAMED-INVARIANT-72|advance-v21"]
+                fn positive() { CoreV73::advance(&CoreV73::new(GenuineV83)); }
+                #[test] #[should_panic(expected = "exact invalidation")]
+                fn negative() { CoreV73::weakened(&CoreV73::new(GenuineV83)); }
+            }
+        "#;
+        let (_, proposals) = fixture_analysis(source, "exact invalidation");
+        assert_eq!(
+            proposals.len(),
+            2,
+            "both generic operations must remain discoverable"
+        );
+        assert!(
+            proposals
+                .values()
+                .all(|context| context.primitive_context.is_none()),
+            "an unrelated trait impl cannot inherit a reviewed concrete primitive: {proposals:?}"
+        );
+    }
+
+    #[test]
     fn reviewed_transition_context_tracks_signature_shadowing_owner_and_primitive_changes() {
         let source = r#"
             struct WordV82; impl WordV82 { fn replace(&self, _: u64) {} }

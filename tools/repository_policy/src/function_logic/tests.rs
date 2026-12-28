@@ -311,3 +311,58 @@ fn leaf_only_dynamic_method_calls_do_not_receive_cross_module_basename_credit() 
             .is_some_and(|targets| targets.is_empty())
     );
 }
+
+#[test]
+fn typed_implementation_headers_retain_exact_bounds_and_trait_identity() {
+    let syntax = syn::parse_file(r#"
+        mod deep { mod renamed {
+            struct CoreV91<T>(T);
+            impl<T: crate::authority::BoundV92> CoreV91<T> { fn transition(&self) {} }
+            impl<T: crate::authority::BoundV92> crate::other::TraitV93 for CoreV91<T> { fn execute(&self) {} }
+            fn unrelated() {}
+        } }
+    "#).unwrap();
+    let records = collect_function_records("renamed/deep.rs", &syntax, false);
+    let transition = records
+        .iter()
+        .find(|record| record.name == "transition")
+        .unwrap();
+    let header = transition
+        .implementation_header
+        .as_ref()
+        .expect("typed inherent impl");
+    assert!(header.trait_.is_none());
+    assert_eq!(header.generics.type_params().next().unwrap().ident, "T");
+    assert_eq!(
+        header.generics.type_params().next().unwrap().bounds.len(),
+        1
+    );
+    let execute = records
+        .iter()
+        .find(|record| record.name == "execute")
+        .unwrap();
+    let trait_path = &execute
+        .implementation_header
+        .as_ref()
+        .unwrap()
+        .trait_
+        .as_ref()
+        .unwrap()
+        .0;
+    assert_eq!(
+        trait_path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect::<Vec<_>>(),
+        ["crate", "other", "TraitV93"]
+    );
+    assert!(
+        records
+            .iter()
+            .find(|record| record.name == "unrelated")
+            .unwrap()
+            .implementation_header
+            .is_none()
+    );
+}

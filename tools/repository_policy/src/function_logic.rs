@@ -127,7 +127,8 @@ pub struct FunctionRecord {
     pub(crate) attributes: Vec<syn::Attribute>,
     pub(crate) context_attributes: Vec<syn::Attribute>,
     pub(crate) signature: syn::Signature,
-    pub(crate) implementation_declaration: String,
+    /// Parsed impl header retains generic bounds and the exact trait path.
+    pub(crate) implementation_header: Option<syn::ItemImpl>,
 }
 
 impl FunctionRecord {
@@ -147,7 +148,12 @@ impl FunctionRecord {
     pub(crate) fn review_binding_context(&self) -> String {
         format!(
             "imports={:?};aliases={:?};implementation={}",
-            self.imports, self.aliases, self.implementation_declaration
+            self.imports,
+            self.aliases,
+            self.implementation_header
+                .as_ref()
+                .map(|header| header.to_token_stream().to_string())
+                .unwrap_or_default()
         )
     }
     pub(crate) fn nominal_owner_path(&self) -> Option<&[String]> {
@@ -218,7 +224,7 @@ pub(crate) fn collect_function_records_in_module(
         module_depth: 1,
         trait_impl_depth: 0,
         impl_owner: None,
-        implementation_declaration: String::new(),
+        implementation_header: None,
         generic_qualifiers: BTreeSet::new(),
         imports,
         aliases,
@@ -241,7 +247,7 @@ struct WorkspaceFunctionCollector<'a> {
     module_depth: usize,
     trait_impl_depth: usize,
     impl_owner: Option<ImplOwnerBinding>,
-    implementation_declaration: String,
+    implementation_header: Option<syn::ItemImpl>,
     generic_qualifiers: BTreeSet<String>,
     imports: BTreeMap<String, BTreeSet<ImportPath>>,
     aliases: BTreeMap<String, BTreeSet<String>>,
@@ -351,7 +357,7 @@ impl WorkspaceFunctionCollector<'_> {
             attributes: attributes.to_vec(),
             context_attributes: self.attribute_stack.clone(),
             signature: signature.clone(),
-            implementation_declaration: self.implementation_declaration.clone(),
+            implementation_header: self.implementation_header.clone(),
         });
     }
 }
@@ -384,10 +390,7 @@ impl<'ast> Visit<'ast> for WorkspaceFunctionCollector<'_> {
         let previous_owner = std::mem::replace(&mut self.impl_owner, impl_owner_binding(item));
         let mut declaration = item.clone();
         declaration.items.clear();
-        let previous_declaration = std::mem::replace(
-            &mut self.implementation_declaration,
-            declaration.to_token_stream().to_string(),
-        );
+        let previous_header = self.implementation_header.replace(declaration);
         let scope = item.trait_.as_ref().map_or_else(
             || item.self_ty.to_token_stream().to_string(),
             |(trait_path, _)| {
@@ -404,7 +407,7 @@ impl<'ast> Visit<'ast> for WorkspaceFunctionCollector<'_> {
         self.trait_impl_depth -= usize::from(item.trait_.is_some());
         self.scope.pop();
         self.impl_owner = previous_owner;
-        self.implementation_declaration = previous_declaration;
+        self.implementation_header = previous_header;
         self.generic_qualifiers = previous_generics;
         self.leave_attrs(state);
     }
