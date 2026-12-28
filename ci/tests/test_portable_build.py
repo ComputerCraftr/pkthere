@@ -62,9 +62,11 @@ def synthetic_build_catalog(
         for mode in ("build", "test")
     )
     destinations = frozenset(str(row["staged_executable"]) for row in rows)
-    monkeypatch.setattr(portable_build, "portable_build_catalog", lambda _root: rows)
     monkeypatch.setattr(
-        portable_build, "runtime_executable_catalog", lambda _root: destinations
+        portable_build, "portable_build_catalog", Mock(return_value=rows)
+    )
+    monkeypatch.setattr(
+        portable_build, "runtime_executable_catalog", Mock(return_value=destinations)
     )
     return rows
 
@@ -94,7 +96,9 @@ def test_portable_aliases_share_only_exact_invocation_local_builds(
         {**base, "staged_executable": "feature-owner", "features": ["extra"]},
         {**base, "staged_executable": "second-owner"},
     )
-    monkeypatch.setattr(portable_build, "portable_build_catalog", lambda _root: rows)
+    monkeypatch.setattr(
+        portable_build, "portable_build_catalog", Mock(return_value=rows)
+    )
     cargo_output = tmp_path / "cargo-output"
 
     def compile_artifact(
@@ -128,7 +132,9 @@ def test_portable_catalog_cannot_overwrite_an_existing_destination(
 ) -> None:
     duplicate = synthetic_build_catalog[0]
     monkeypatch.setattr(
-        portable_build, "portable_build_catalog", lambda _root: (duplicate, duplicate)
+        portable_build,
+        "portable_build_catalog",
+        Mock(return_value=(duplicate, duplicate)),
     )
     source = tmp_path / "compiled"
     source.write_bytes(b"original")
@@ -177,16 +183,20 @@ def test_native_container_context_comes_only_from_archived_candidate(
         member = tarfile.TarInfo(builder_path.relative_to(checkout).as_posix())
         member.size = len(archived_builder)
         archive.addfile(member, io.BytesIO(archived_builder))
-    monkeypatch.setattr(portable_build, "candidate_plan_path", lambda _root: plan)
+    monkeypatch.setattr(portable_build, "candidate_plan_path", Mock(return_value=plan))
+
+    def archive_bytes(
+        archive: Path, _tree: str, _format: str, **_kwargs: object
+    ) -> bytes:
+        return archive.read_bytes()
+
     monkeypatch.setattr(
-        portable_build,
-        "verified_git_tree_archive_bytes",
-        lambda archive, _tree, _format, **_kwargs: archive.read_bytes(),
+        portable_build, "verified_git_tree_archive_bytes", archive_bytes
     )
     monkeypatch.setattr(
         portable_build,
         "verified_tooling_archive_bytes",
-        lambda _root, _tree: b"tooling",
+        Mock(return_value=b"tooling"),
     )
 
     def build(command: list[str], _log: Path, **_kwargs: object) -> None:
@@ -369,20 +379,27 @@ def test_artifact_pipeline_preserves_the_incremental_cargo_target_cache(
     synthetic_build_catalog: tuple[dict[str, object], ...],
 ) -> None:
     runner = Mock(spec=CommandRunner)
+
+    def compile_outputs(
+        _arguments: object, names: set[str], **_kwargs: object
+    ) -> dict[str, Path]:
+        return {name: Path(f"/target/{name}") for name in names}
+
+    def touch_copy(_source: object, destination: str | Path) -> None:
+        Path(destination).touch()
+
     with (
         tempfile.TemporaryDirectory() as temporary_directory,
         patch.object(portable_build, "_recorded_command") as recorded_command,
         patch.object(
             portable_build,
             "cargo_executables",
-            side_effect=lambda _arguments, names, **_kwargs: {
-                name: Path(f"/target/{name}") for name in names
-            },
+            side_effect=compile_outputs,
         ) as cargo_executables,
         patch.object(
             shutil,
             "copy2",
-            side_effect=lambda _source, destination: Path(destination).touch(),
+            side_effect=touch_copy,
         ),
     ):
         temporary = Path(temporary_directory)

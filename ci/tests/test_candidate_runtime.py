@@ -41,9 +41,9 @@ def test_hosted_portable_build_executes_isolated_and_recaptures_before_publicati
     canonical = checkout / ".artifacts/alpine"
     monkeypatch.setattr(portable_build, "ROOT", checkout)
     monkeypatch.setattr(portable_build, "DEFAULT_STAGE", canonical)
-    monkeypatch.setattr(portable_build, "candidate_plan_path", lambda _root: plan)
+    monkeypatch.setattr(portable_build, "candidate_plan_path", Mock(return_value=plan))
     monkeypatch.setattr(
-        portable_build, "load_catalog", lambda _path: {"candidate_tree": "tree"}
+        portable_build, "load_catalog", Mock(return_value={"candidate_tree": "tree"})
     )
     verified = Mock(return_value={"candidate_tree": "tree"})
     monkeypatch.setattr(portable_build, "verify_runtime_candidate", verified)

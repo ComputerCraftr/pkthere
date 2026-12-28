@@ -466,12 +466,14 @@ def test_freebsd_authority_audit_does_not_duplicate_release_stress(
         "ci.tests.test_authority_process_policy.native_authority_stress_tests",
         lambda: (stress,),
     )
+
+    def authority_for_platform(
+        _platform: NativePlatform, scheduler: TestScheduler
+    ) -> tuple[tuple[CargoTestSelection, ...], tuple[CargoTestSelection, ...]]:
+        return ((native,) if scheduler is TestScheduler.NATIVE else (loom,)), ()
+
     monkeypatch.setattr(
-        "ci.pkthere_ci.runner.authority_tests_for_platform",
-        lambda _platform, scheduler: (
-            ((native,) if scheduler is TestScheduler.NATIVE else (loom,)),
-            (),
-        ),
+        "ci.pkthere_ci.runner.authority_tests_for_platform", authority_for_platform
     )
     monkeypatch.setattr(
         "ci.pkthere_ci.test_manifest.evidence_contracts",

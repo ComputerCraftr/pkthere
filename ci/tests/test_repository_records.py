@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -34,9 +35,11 @@ def _workspace(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }
     monkeypatch.setattr(
         "ci.pkthere_ci.evidence.records.candidate_plan_path",
-        lambda _: root / "plan.json",
+        Mock(return_value=root / "plan.json"),
     )
-    monkeypatch.setattr("ci.pkthere_ci.evidence.records.load_catalog", lambda _: plan)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.evidence.records.load_catalog", Mock(return_value=plan)
+    )
     return evidence
 
 
