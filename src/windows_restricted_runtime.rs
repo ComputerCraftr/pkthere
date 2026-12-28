@@ -10,7 +10,9 @@ use crate::authority::OperationId::SocketCreate;
 use crate::authority::OperationId::SocketLocalInspection;
 use crate::authority::OperationId::SocketPeerInspection;
 use crate::authority::audited_operation;
+#[cfg(not(test))]
 use crate::authority::latch_emergency_failure_code;
+#[cfg(not(test))]
 use crate::authority::runtime_fatal_emergency_failure_code;
 use pkthere_socket_policy::v1::{ResolvedSocketPolicy, SocketCreateSpec, SocketRole};
 use socket2::{Domain, Protocol, Socket, Type};
