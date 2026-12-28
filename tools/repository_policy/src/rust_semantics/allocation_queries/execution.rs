@@ -222,7 +222,13 @@ impl<'a, 'index> Execution<'a, 'index> {
         }
         let parts = path_parts(path);
         let variant = parts.last()?.clone();
-        let owner = self.bindings.nominal(function, &parts[..parts.len() - 1])?;
+        let owner_parts = &parts[..parts.len() - 1];
+        let owner = if owner_parts == ["Self"] {
+            self.bindings
+                .nominal(function, function.declared_owner_path()?)?
+        } else {
+            self.bindings.nominal(function, owner_parts)?
+        };
         self.bindings
             .input
             .enum_variants
@@ -565,6 +571,12 @@ impl<'a, 'index> Execution<'a, 'index> {
                     _ => Value::Unknown,
                 }
             }
+            syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Not(_)) => {
+                match self.expression(function, &unary.expr, environment, measured) {
+                    Value::Boolean(value) => Value::Boolean(!value),
+                    _ => Value::Unknown,
+                }
+            }
             syn::Expr::Binary(binary)
                 if matches!(binary.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) =>
             {
@@ -714,21 +726,26 @@ impl<'a, 'index> Execution<'a, 'index> {
             syn::Expr::Match(branch) => {
                 let scrutinee = self.expression(function, &branch.expr, environment, measured);
                 if let Value::EnumVariant { owner, variant } = &scrutinee {
-                    let selected = branch
-                        .arms
-                        .iter()
-                        .filter(|arm| {
-                            !control::has_guard(&arm.pat)
-                                && self.pattern_selects_variant(function, &arm.pat, owner, variant)
-                        })
-                        .collect::<Vec<_>>();
-                    return match selected.as_slice() {
-                        [arm] => self.expression(function, &arm.body, environment, measured),
-                        _ => {
-                            environment.stopped = true;
-                            Value::Unknown
+                    // Guards require evaluating side effects and may redirect
+                    // selection, so never skip one to borrow a later arm.
+                    if branch.arms.iter().any(|arm| control::has_guard(&arm.pat)) {
+                        environment.stopped = true;
+                        return Value::Unknown;
+                    }
+                    for arm in &branch.arms {
+                        match self.pattern_selects_variant(function, &arm.pat, owner, variant) {
+                            Some(true) => {
+                                return self.expression(function, &arm.body, environment, measured);
+                            }
+                            Some(false) => {}
+                            None => {
+                                environment.stopped = true;
+                                return Value::Unknown;
+                            }
                         }
-                    };
+                    }
+                    environment.stopped = true;
+                    return Value::Unknown;
                 }
                 if !matches!(scrutinee, Value::Unknown) {
                     // Exact arm selection is not implemented here. A known
@@ -777,28 +794,44 @@ impl<'a, 'index> Execution<'a, 'index> {
         pattern: &syn::Pat,
         expected_owner: &str,
         expected_variant: &str,
-    ) -> bool {
+    ) -> Option<bool> {
         let mut pending = vec![pattern];
+        let mut matches = false;
         while let Some(pattern) = pending.pop() {
             let path = match pattern {
                 syn::Pat::Or(or) => {
                     pending.extend(&or.cases);
                     continue;
                 }
+                syn::Pat::Wild(_) => {
+                    matches = true;
+                    continue;
+                }
                 syn::Pat::Path(path) => &path.path,
-                syn::Pat::TupleStruct(tuple) => &tuple.path,
-                syn::Pat::Struct(value) => &value.path,
-                _ => continue,
+                _ => return None,
             };
             let parts = path_parts(path);
-            if let Some((variant, owner)) = parts.split_last()
-                && variant == expected_variant
-                && self.bindings.nominal(function, owner).as_deref() == Some(expected_owner)
+            let (variant, owner) = parts.split_last()?;
+            let resolved = if owner == ["Self"] {
+                function
+                    .declared_owner_path()
+                    .and_then(|owner| self.bindings.nominal(function, owner))
+            } else {
+                self.bindings.nominal(function, owner)
+            }?;
+            if resolved != expected_owner
+                || !self
+                    .bindings
+                    .input
+                    .enum_variants
+                    .get(&resolved)?
+                    .contains(variant)
             {
-                return true;
+                return None;
             }
+            matches |= variant == expected_variant;
         }
-        false
+        Some(matches)
     }
 
     fn invoke_closure(&mut self, value: Value, arguments: Vec<Value>, measured: bool) -> Value {
@@ -1112,6 +1145,7 @@ impl<'a, 'index> Execution<'a, 'index> {
                 return *payload;
             }
             Value::Owner(owner) => (owner, true, true),
+            Value::EnumVariant { owner, .. } => (owner, true, false),
             Value::Borrowed { owner, mutable } => (owner, false, mutable),
             _ => return Value::Unknown,
         };

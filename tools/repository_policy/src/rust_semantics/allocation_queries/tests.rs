@@ -1122,3 +1122,52 @@ fn exact_array_iterations_carry_only_proven_outer_writes() {
         );
     }
 }
+
+#[test]
+fn exact_enum_methods_follow_the_selected_variant_and_first_match_arm() {
+    let methods = r#"
+        impl Scenario {
+            fn chosen(self) -> bool { matches!(self, Self::Measure) }
+            fn skipped(self) -> bool { match self { Self::Skip => true, _ => false } }
+        }
+    "#;
+    for body in [
+        "for scenario in [Scenario::Skip, Scenario::Measure] { if scenario.chosen() { measured(|| Active.execute()); } }",
+        "if !Scenario::Measure.skipped() { measured(|| Active.execute()); }",
+    ] {
+        assert!(
+            binds(
+                &format!("{methods} #[test] fn proof() {{ {body} }}"),
+                "invoke"
+            ),
+            "{body}"
+        );
+    }
+    for body in [
+        "if Scenario::Skip.chosen() { measured(|| Active.execute()); }",
+        "if !Scenario::Skip.skipped() { measured(|| Active.execute()); }",
+    ] {
+        assert!(
+            !binds(
+                &format!("{methods} #[test] fn proof() {{ {body} }}"),
+                "invoke"
+            ),
+            "{body}"
+        );
+    }
+    let early_binding = r#"
+        impl Scenario { fn chosen(self) -> bool { match self { value => false, Self::Measure => true } } }
+        #[test] fn proof() { if Scenario::Measure.chosen() { measured(|| Active.execute()); } }
+    "#;
+    assert!(!binds(early_binding, "invoke"));
+    let guarded = r#"
+        impl Scenario { fn chosen(self) -> bool { match self { Self::Measure if unknown() => true, _ => false } } }
+        #[test] fn proof() { if Scenario::Measure.chosen() { measured(|| Active.execute()); } }
+    "#;
+    assert!(!binds(guarded, "invoke"));
+    let wildcard = r#"
+        impl Scenario { fn chosen(self) -> bool { match self { _ => false, Self::Measure => true } } }
+        #[test] fn proof() { if Scenario::Measure.chosen() { measured(|| Active.execute()); } }
+    "#;
+    assert!(!binds(wildcard, "invoke"));
+}
