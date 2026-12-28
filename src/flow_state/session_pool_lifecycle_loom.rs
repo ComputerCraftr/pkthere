@@ -773,15 +773,16 @@ fn weakened_split_session_activation_exposes_mixed_directional_ids() {
         let reader_rx = Arc::clone(&rx);
         let reader_visible = Arc::clone(&visible);
         let reader = thread::spawn(move || {
-            if reader_visible.load(Ordering::Acquire) == 2
+            reader_visible.load(Ordering::Acquire) == 2
                 && (reader_tx.load(Ordering::Acquire) != 0
                     || reader_rx.load(Ordering::Acquire) != 0)
-            {
-                panic!("weakened split activation exposed mixed directional IDs");
-            }
         });
-        writer.join().unwrap();
-        reader.join().unwrap();
+        writer.join().expect("split activation writer");
+        let mixed = reader.join().expect("split activation reader");
+        assert!(
+            !mixed,
+            "weakened split activation exposed mixed directional IDs"
+        );
     });
 }
 
