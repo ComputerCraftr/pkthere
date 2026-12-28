@@ -71,6 +71,27 @@ def renamed_selection(monkeypatch: pytest.MonkeyPatch) -> CargoTestSelection:
     )
 
 
+@pytest.fixture
+def isolated_reality(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the public reality flow without starting external processes."""
+    monkeypatch.setattr(reality, "_artifact_identity", MagicMock())
+    monkeypatch.setattr(reality, "_require_unprivileged", MagicMock())
+    monkeypatch.setattr(reality, "_require_unchanged", MagicMock())
+    monkeypatch.setattr(reality, "_prepare_privileged_copy", MagicMock())
+    monkeypatch.setattr(reality, "_destroy_privileged_copy", MagicMock())
+    monkeypatch.setattr(reality, "_record_privilege_evidence", MagicMock())
+    monkeypatch.setattr(
+        reality, "_run_unprivileged_reality", MagicMock(return_value=())
+    )
+    monkeypatch.setattr(
+        reality, "alpine_concurrency_tests_for_platform", MagicMock(return_value=())
+    )
+    monkeypatch.setattr(reality, "run_complete_reality_suite", MagicMock())
+    peer = MagicMock()
+    peer.ready_reserve.return_value.__enter__.return_value.environment.return_value = {}
+    monkeypatch.setattr(reality, "AlpineLossyIcmpPeerV1", peer)
+
+
 def test_topology_diagnostics_exclude_full_packet_dumps() -> None:
     assert "packet-dump" not in processes.FORWARDER_DEBUG_LOGS
     assert processes.FORWARDER_DEBUG_LOGS == ("drops", "sockets", "handshake")
@@ -648,6 +669,7 @@ def test_alpine_capability_semantics_preserve_measured_terminal(
     tmp_path: Path,
     kind: CapabilityTerminalKind,
     renamed_selection: CargoTestSelection,
+    isolated_reality: None,
 ) -> None:
     selection = replace(renamed_selection, capabilities=frozenset({"measured"}))
     terminal = SocketCapabilityTerminal("measured", kind, (), (("os", "measured-os"),))
@@ -658,12 +680,15 @@ def test_alpine_capability_semantics_preserve_measured_terminal(
         patch.object(reality, "LOG_DIR", tmp_path),
         patch.object(reality, "staged_executable_path", return_value="tests"),
         patch.object(reality, "run_exact_reality_test") as run,
+        patch.object(reality, "_run_unprivileged_reality", return_value=(terminal,)),
+        patch.object(reality, "_run_runtime_capability_probes", return_value=()),
+        patch.object(reality, "_run_privileged_reality"),
     ):
         if kind is CapabilityTerminalKind.EXECUTED_FAIL:
             with pytest.raises(ExceptionGroup, match="semantic failures"):
-                reality._run_capability_semantics({}, (terminal,))
+                reality.reality()
         else:
-            reality._run_capability_semantics({}, (terminal,))
+            reality.reality()
     assert run.call_count == int(kind.is_behavioral)
     record = json.loads((tmp_path / "capability-semantic-terminals.json").read_text())[
         0
@@ -675,6 +700,7 @@ def test_alpine_capability_semantics_preserve_measured_terminal(
 def test_alpine_capability_semantics_require_complete_early_reality(
     tmp_path: Path,
     renamed_selection: CargoTestSelection,
+    isolated_reality: None,
 ) -> None:
     with (
         patch.object(
@@ -684,15 +710,20 @@ def test_alpine_capability_semantics_require_complete_early_reality(
         ),
         patch.object(reality, "LOG_DIR", tmp_path),
         patch.object(reality, "run_exact_reality_test") as run,
+        patch.object(reality, "_run_runtime_capability_probes", return_value=()),
+        patch.object(reality, "_run_privileged_reality"),
         pytest.raises(RuntimeError, match="collection is incomplete"),
     ):
-        reality._run_capability_semantics({}, ())
+        reality.reality()
     run.assert_not_called()
 
 
 @pytest.mark.parametrize("kind", ("ExecutedPass", "Unavailable"))
 def test_alpine_runs_runtime_capability_probe_before_dependent_semantics(
-    kind: str, renamed_selection: CargoTestSelection, tmp_path: Path
+    kind: str,
+    renamed_selection: CargoTestSelection,
+    tmp_path: Path,
+    isolated_reality: None,
 ) -> None:
     selection = replace(
         renamed_selection,
@@ -799,12 +830,16 @@ def test_alpine_runs_runtime_capability_probe_before_dependent_semantics(
         ),
         patch.object(reality, "staged_executable_path", return_value=str(executable)),
         patch.object(reality, "run_exact_reality_test", return_value=result) as run,
+        patch.object(reality, "_run_privileged_reality"),
+        patch.object(reality, "_run_capability_semantics") as semantics,
     ):
         if kind == "Unavailable":
             with pytest.raises(RuntimeError, match="with its peer fixture active"):
-                reality._run_runtime_capability_probes({"peer": "active"})
+                reality.reality()
+            semantics.assert_not_called()
         else:
-            terminals = reality._run_runtime_capability_probes({"peer": "active"})
+            reality.reality()
+            terminals = semantics.call_args.args[1]
             assert terminals[0].result is CapabilityTerminalKind.EXECUTED_PASS
     run.assert_called_once()
 
@@ -813,6 +848,7 @@ def test_alpine_runs_runtime_capability_probe_before_dependent_semantics(
 def test_direct_raw_semantic_uses_isolated_privileged_copy_and_always_tears_down(
     fails: bool,
     renamed_selection: CargoTestSelection,
+    isolated_reality: None,
 ) -> None:
     selection = replace(
         renamed_selection,
@@ -846,14 +882,21 @@ def test_direct_raw_semantic_uses_isolated_privileged_copy_and_always_tears_down
                 RuntimeError("semantic failed") if fails else result,
             ),
         ) as run,
+        patch.object(reality, "_run_runtime_capability_probes", return_value=()),
+        patch.object(reality, "_run_capability_semantics"),
     ):
         if fails:
-            with pytest.raises(RuntimeError, match="semantic failed"):
-                reality._run_privileged_reality({})
+            with pytest.raises(
+                ExceptionGroup, match="privileged Alpine reality failures"
+            ) as error:
+                reality.reality()
+            assert any(
+                "semantic failed" in str(cause) for cause in error.value.exceptions
+            )
         else:
-            reality._run_privileged_reality({})
-    prepare.assert_called_once_with("base-tests", "base-tests-semantic-priv")
-    destroy.assert_called_once_with("base-tests-semantic-priv")
+            reality.reality()
+    prepare.assert_any_call("base-tests", "base-tests-semantic-priv")
+    destroy.assert_any_call("base-tests-semantic-priv")
     assert run.call_args.args[1] == "base-tests-semantic-priv"
 
 
@@ -931,20 +974,30 @@ def test_development_evidence_rejects_unknown_or_duplicate_identity(
 
 def test_development_evidence_requires_a_real_runtime_capability_probe(
     renamed_selection: CargoTestSelection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     selection = replace(
         renamed_selection,
         capabilities=frozenset({"icmp_peer_ready_reserve"}),
     )
-    sampler = reality.DevelopmentPressureSamplerV1(1.0)
+    monkeypatch.setenv("PKTHERE_DEVELOPMENT_EVIDENCE_ID", selection.evidence_id)
     with (
+        patch.object(
+            reality, "alpine_concurrency_tests_for_platform", return_value=(selection,)
+        ),
+        patch.object(reality, "staged_executable_path", return_value="/run/test"),
+        patch.object(reality, "LOG_DIR", tmp_path),
+        patch.object(reality, "DevelopmentPressureSamplerV1") as sampler,
         patch.object(lossy_icmp_peer.AlpineLossyIcmpPeerV1, "ready_reserve") as ready,
         patch.object(reality, "_run_runtime_capability_probes", return_value=()),
         patch.object(reality, "run_exact_reality_test") as execute,
         pytest.raises(RuntimeError, match="no runtime capability probe terminal"),
     ):
         ready.return_value.__enter__.return_value.environment.return_value = {}
-        reality._run_development_evidence_test(selection, "/run/test", {}, sampler)
+        sampler.return_value.errors = []
+        sampler.return_value.report.return_value = {"closure_credit": False}
+        reality.development_evidence()
     execute.assert_not_called()
 
 
@@ -1037,7 +1090,7 @@ def test_behavior_failure_remains_primary_when_pressure_finalization_fails(
 
 
 def test_release_pressure_survives_primary_failure_without_repeating_probes(
-    renamed_selection: CargoTestSelection, tmp_path: Path
+    renamed_selection: CargoTestSelection, tmp_path: Path, isolated_reality: None
 ) -> None:
     renamed_selection = replace(
         renamed_selection, capabilities=frozenset({"icmp_peer_ready_reserve"})
@@ -1046,7 +1099,17 @@ def test_release_pressure_survives_primary_failure_without_repeating_probes(
     with (
         patch.object(reality, "LOG_DIR", tmp_path),
         patch.object(reality, "DevelopmentPressureSamplerV1", return_value=sampler),
-        patch.object(reality, "_run_runtime_capability_probes") as probe,
+        patch.object(
+            reality, "_run_runtime_capability_probes", return_value=()
+        ) as probe,
+        patch.object(reality, "_run_privileged_reality"),
+        patch.object(reality, "_run_capability_semantics"),
+        patch.object(
+            reality,
+            "alpine_concurrency_tests_for_platform",
+            return_value=(renamed_selection,),
+        ),
+        patch.object(reality, "staged_executable_path", return_value="/run/test"),
         patch.object(
             reality,
             "_run_alpine_concurrency_test",
@@ -1056,13 +1119,13 @@ def test_release_pressure_survives_primary_failure_without_repeating_probes(
     ):
         sampler.errors = []
         sampler.report.return_value = {"closure_credit": False}
-        reality._run_with_pressure(
-            renamed_selection, "/run/test", {}, release_ordinal=3
-        )
-    execute.assert_called_once_with(renamed_selection, "/run/test", {}, sampler)
-    probe.assert_not_called()
+        reality.reality()
+    execute.assert_called_once()
+    assert execute.call_args.args[0:2] == (renamed_selection, "/run/test")
+    assert execute.call_args.args[3] is sampler
+    probe.assert_called_once()
     sampler.start.assert_called_once_with()
     sampler.finish.assert_called_once_with()
-    assert json.loads((tmp_path / "release-pressure-3.json").read_text()) == {
+    assert json.loads((tmp_path / "release-pressure-0.json").read_text()) == {
         "closure_credit": False
     }
