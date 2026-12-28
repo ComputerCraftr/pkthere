@@ -163,6 +163,12 @@ impl<'a, 'index> Execution<'a, 'index> {
     }
 
     fn nominal_value(&self, function: &FunctionRecord, path: &syn::Path) -> Value {
+        if path.is_ident("Self") {
+            return function
+                .declared_owner_path()
+                .and_then(|owner| self.bindings.nominal(function, owner))
+                .map_or(Value::Unknown, Value::Owner);
+        }
         let parts = path_parts(path);
         if parts
             .first()

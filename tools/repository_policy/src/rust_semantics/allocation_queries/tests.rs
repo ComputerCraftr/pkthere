@@ -117,6 +117,32 @@ fn exact_renamed_owner_is_measured_through_a_shared_helper() {
 }
 
 #[test]
+fn self_returning_constructor_binds_only_its_canonical_owner() {
+    assert!(binds(
+        "#[test] fn proof() { let owner = Active::mint(); measured(|| drop(owner)); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "impl crate::decoy::Owner { fn mint() -> Self { Self } } #[test] fn proof() { let owner = crate::decoy::Owner::mint(); measured(|| drop(owner)); }",
+        "drop"
+    ));
+    assert!(!binds(
+        "fn mint() -> Self { Self } #[test] fn proof() { let owner = mint(); measured(|| drop(owner)); }",
+        "drop"
+    ));
+    let mut input =
+        fixture("#[test] fn proof() { let owner = Active::mint(); measured(|| drop(owner)); }");
+    input.types.insert("target0::actual::Owner".into(), 2);
+    let binding = AllocationBindings::new(&input);
+    let proof = input
+        .functions
+        .iter()
+        .find(|function| function.name == "proof")
+        .unwrap();
+    assert!(!binding.binds(&binding.measure(proof), proof, "actual-drop", "drop"));
+}
+
+#[test]
 fn typed_callback_is_counted_only_after_exact_scoped_worker_join() {
     let prefix = "fn harness<F: FnOnce(Active) + Send>(callback: F) { std::thread::scope(|scope| {";
     let suffix =
