@@ -534,10 +534,11 @@ def test_runtime_stage_extracts_the_plan_bound_git_archive(tmp_path: Path) -> No
 
 def test_runtime_stage_includes_the_exact_shared_process_module(tmp_path: Path) -> None:
     source = tmp_path / "source"
-    tooling = source / "verified_tooling"
+    tooling = source / "verified_tooling/process"
     tooling.mkdir(parents=True)
     original = (
-        Path(__file__).resolve().parents[2] / "verified_tooling/python_process.py"
+        Path(__file__).resolve().parents[2]
+        / "verified_tooling/process/python_process.py"
     )
     shutil.copyfile(original, tooling / "python_process.py")
     plan_dir = tmp_path / "plan"
@@ -559,7 +560,7 @@ def test_runtime_stage_includes_the_exact_shared_process_module(tmp_path: Path) 
         stage_runtime_sources(tmp_path, output)
     staged = output / "runtime-source"
     assert (
-        staged / "verified_tooling/python_process.py"
+        staged / "verified_tooling/process/python_process.py"
     ).read_bytes() == original.read_bytes()
     result = CommandRunner().run(
         (
@@ -568,7 +569,7 @@ def test_runtime_stage_includes_the_exact_shared_process_module(tmp_path: Path) 
             "-s",
             "-E",
             "-c",
-            "import verified_tooling.python_process as module; print(module.__file__)",
+            "import verified_tooling.process.python_process as module; print(module.__file__)",
         ),
         cwd=staged,
         capture_output=True,
@@ -576,7 +577,7 @@ def test_runtime_stage_includes_the_exact_shared_process_module(tmp_path: Path) 
     )
     assert (
         Path(result.stdout.strip()).resolve()
-        == staged / "verified_tooling/python_process.py"
+        == staged / "verified_tooling/process/python_process.py"
     )
     assert not list(staged.rglob("__pycache__"))
     (tooling / "python_process.py").write_text("tampered = True\n", encoding="utf-8")

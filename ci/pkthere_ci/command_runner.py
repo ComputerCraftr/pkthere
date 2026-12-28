@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from ci.pkthere_ci.timing import COMMAND_TERMINATION_GRACE_SECONDS
-from verified_tooling.python_process import Popen
+from verified_tooling.process.python_process import Popen
 
 WINDOWS_PROCESS_HOST = os.name == "nt"
 MAX_CONSOLE_OUTPUT_CHARACTERS = 12_000

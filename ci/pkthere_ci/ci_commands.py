@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ci.pkthere_ci.timing import ARTIFACT_BUILD_TIMEOUT_SECONDS, load_ci_tool_versions
-from verified_tooling.python_process import python_argv
+from verified_tooling.process.python_process import python_argv
 
 WORKSPACE_TARGETS = ("--workspace", "--lib", "--bins", "--tests")
 WORKSPACE_CHECK_COMMAND = (

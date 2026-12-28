@@ -18,7 +18,7 @@ from ci.pkthere_ci.command_runner import (
 )
 from ci.pkthere_ci.macos_profile import SUPPORTED_TARGETS
 from ci.pkthere_ci.platform_result import verify_platform_ci_result
-from verified_tooling.commit_policy import violations
+from verified_tooling.git_support.commit_policy import violations
 
 ROOT = Path(__file__).resolve().parents[2]
 

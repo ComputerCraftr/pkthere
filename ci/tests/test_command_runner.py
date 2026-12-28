@@ -26,7 +26,7 @@ from ci.pkthere_ci.command_runner import (
     exception_exit_code,
     report_failure,
 )
-from verified_tooling.python_process import set_process_observer
+from verified_tooling.process.python_process import set_process_observer
 
 TEST_COMMAND_TIMEOUT_SECONDS = 0.1
 TEST_COMMAND_BOUND_SECONDS = 2.0
@@ -71,14 +71,15 @@ def test_shared_process_observer_and_environment_are_used() -> None:
 
 
 def test_isolated_pytest_does_not_write_shared_module_bytecode(tmp_path: Path) -> None:
-    tooling = tmp_path / "verified_tooling"
-    tooling.mkdir()
+    tooling = tmp_path / "verified_tooling/process"
+    tooling.mkdir(parents=True)
     original = (
-        Path(__file__).resolve().parents[2] / "verified_tooling/python_process.py"
+        Path(__file__).resolve().parents[2]
+        / "verified_tooling/process/python_process.py"
     )
     (tooling / "python_process.py").write_bytes(original.read_bytes())
     (tmp_path / "test_shared.py").write_text(
-        "from verified_tooling.python_process import python_argv\n"
+        "from verified_tooling.process.python_process import python_argv\n"
         "def test_shared():\n    assert python_argv('source', 'x')[-1] == 'x'\n",
         encoding="utf-8",
     )

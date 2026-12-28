@@ -3,7 +3,7 @@ use crate::InventoryViolation;
 use std::path::Path;
 
 pub(crate) const VERIFIED_TOOLING_PATH: &str = "verified_tooling";
-pub(super) const VERIFIED_TOOLING_COMMIT: &str = "adc3289656893af4296e1b7cce20ae721d789775";
+pub(super) const VERIFIED_TOOLING_COMMIT: &str = "5361a684688904a7db8a6aa3720ca51c14beed2e";
 const MODULES: &[u8] = b"[submodule \"verified_tooling\"]\n\tpath = verified_tooling\n\turl = https://github.com/ComputerCraftr/verified-tooling.git\n";
 
 /// Validate the actual Git blobs before materializing a candidate. The donor
@@ -120,7 +120,7 @@ mod tests {
             "verified_tooling/source_ast/__init__.py",
             "verified_tooling/source_ast/python_source.py",
             "verified_tooling/source_ast/shared_provenance.py",
-            "verified_tooling/python_process.py",
+            "verified_tooling/process/python_process.py",
         ] {
             assert!(paths.iter().any(|item| item == path), "missing {path}");
         }
@@ -133,7 +133,7 @@ mod tests {
         std::fs::write(
             isolated
                 .join(VERIFIED_TOOLING_PATH)
-                .join("python_process.py"),
+                .join("process/python_process.py"),
             "raise RuntimeError",
         )
         .unwrap();

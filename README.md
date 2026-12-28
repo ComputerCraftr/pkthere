@@ -109,7 +109,7 @@ python3 -B -m ci.pkthere_ci quality --log quality.log
 
 CI checks conventional commit subjects, adjacent duplicates and linear history
 across the proposed range. To opt in to the same local commit-msg and pre-push
-hooks, run `python3 -B verified_tooling/commit_policy.py install` after all linked
+hooks, run `python3 -B -m verified_tooling.git_support.commit_policy install` after all linked
 worktrees have initialized the submodule. Hooks are shared across worktrees.
 
 Follow the [testing runbook](docs/testing.md) for native, allocation, and Loom checks.
