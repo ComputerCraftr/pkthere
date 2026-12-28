@@ -2,7 +2,7 @@
 actionlint_image = "rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 cross_revision = "8c1a8aa4b661711f4b7b6ac07c2e8929ce2f7d27"
 mypy = "2.5.0"
-miri_toolchain = "nightly-2026-08-31"
+miri_toolchain = "nightly-2026-12-28"
 pipx = "1.22.0"
 prettier = "3.9.6"
 pytest = "9.2.0"
