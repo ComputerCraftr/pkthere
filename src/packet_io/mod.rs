@@ -349,7 +349,7 @@ pub(crate) use dispatch::{
 };
 pub(crate) use dispatch::{
     PayloadSendResult, RecoveryPayloadRetentionV1, SyncBackendTerminalV1, SyncSendAttemptV1,
-    UserPayloadRoute, record_user_payload_route,
+    SyncSendFailureEvidenceV1, UserPayloadRoute, record_user_payload_route,
 };
 #[cfg(test)]
 pub(crate) use dispatch::{

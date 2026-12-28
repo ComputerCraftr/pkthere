@@ -2,11 +2,12 @@
 use super::BufferedPayload;
 #[cfg(test)]
 use super::PayloadEvent;
+#[cfg(test)]
+use super::RecoveryPayloadSendKeyV1;
 use super::{
-    ClientFlowKey, FlowRuntimeStateV1, Instant, RecoveryPayloadSendKeyV1,
-    RecoveryPayloadSendLeaseV1, RecoveryPayloadV1, ReplyIdHandshakeInvariantError, ResetChallenge,
-    ResetChallengeIssue, ResetRequired, SessionKey, fresh_nonzero_challenge,
-    inspect_existing_reset_challenge, inspect_stateless_reset_challenge,
+    ClientFlowKey, FlowRuntimeStateV1, Instant, RecoveryPayloadSendLeaseV1, RecoveryPayloadV1,
+    ReplyIdHandshakeInvariantError, ResetChallenge, ResetChallengeIssue, ResetRequired, SessionKey,
+    fresh_nonzero_challenge, inspect_existing_reset_challenge, inspect_stateless_reset_challenge,
 };
 #[cfg(test)]
 use crate::atomic_core::{MonotonicClockV1 as _, SystemMonotonicClockV1};
@@ -25,6 +26,7 @@ use crate::flow_state::recovery_core::RecoveryExpiryTransitionV1;
 #[cfg(test)]
 use crate::flow_state::recovery_core::RecoveryInitialSendCompletionV1;
 use crate::flow_state::recovery_core::RecoveryPayloadCustodyV1;
+#[cfg(test)]
 use crate::flow_state::recovery_core::RecoveryRetrySendCompletionV1;
 use crate::flow_state::recovery_core::RecoverySendCompletionTransitionV1;
 use crate::flow_state::recovery_core::RecoveryShutdownTransitionV1;
@@ -439,6 +441,20 @@ impl BoundRecoveryPayloadSendCompletionV1<'_> {
 }
 
 impl RecoveryPayloadSendTaskV1 {
+    /// The evidence type can only be constructed by the bound backend's
+    /// actual failure branch, after the task entered that exact operation.
+    pub(crate) fn complete_failed_backend(
+        self,
+        evidence: crate::control_plane::RecoveryBackendFailureProofV1,
+    ) -> CompletedRecoverySendV1<RecoveryPacketClaimV1> {
+        evidence.consume();
+        self.into_lease()
+            .map(RecoveryPayloadSendLeaseV1::complete_failed_attempt)
+            .unwrap_or_else(|_| {
+                fatal_invariant_or_shutdown_static("failed recovery backend lost its exact lease")
+            })
+    }
+
     pub(crate) fn complete_actual_sync_backend(
         self,
         completed: &CompletedWorkerSyncSendV1,
@@ -450,10 +466,12 @@ impl RecoveryPayloadSendTaskV1 {
             .resolve_actual_sync_backend(completed)
     }
 
+    #[cfg(test)]
     pub(crate) fn key(&self) -> RecoveryPayloadSendKeyV1 {
         self.lease().key()
     }
 
+    #[cfg(test)]
     fn lease(&self) -> &RecoveryPayloadSendLeaseV1 {
         self.lease.as_ref().unwrap_or_else(|| {
             fatal_invariant_or_shutdown_static("recovery payload send attempt lost its owned lease")
@@ -464,6 +482,7 @@ impl RecoveryPayloadSendTaskV1 {
         self.lease.take().ok_or(ReplyIdHandshakeInvariantError)
     }
 
+    #[cfg(test)]
     pub(crate) fn complete_backend(
         self,
         completion: RecoveryRetrySendCompletionV1,

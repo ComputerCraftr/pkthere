@@ -385,9 +385,9 @@ pub(crate) use recovery_payload::ControlRecoveryPayloadsV1 as PreparedOwnerContr
 #[cfg(test)]
 pub(crate) use recovery_payload::recovery_payload_lanes_v1;
 pub(crate) use recovery_payload::{
-    BoundRecoveryPayloadSendTaskV1, PreparedOwnedRecoveryPayloadSendTaskV1,
-    RecoveryPayloadBootstrapV1, RecoveryRetentionPublicationV1, WorkerRecoveryPayloadV1,
-    WorkerRecoveryRetentionV1, recovery_payload_lanes_from_workspace_v1,
+    BoundRecoveryRetryV1, PreparedOwnedRecoveryPayloadSendTaskV1, RecoveryBackendFailureProofV1,
+    RecoveryBackendResourcesV1, RecoveryPayloadBootstrapV1, RecoveryRetentionPublicationV1,
+    WorkerRecoveryPayloadV1, WorkerRecoveryRetentionV1, recovery_payload_lanes_from_workspace_v1,
 };
 use reply_payload::ControlReplyPayloadsV1;
 #[cfg(all(test, not(loom)))]

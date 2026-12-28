@@ -6,13 +6,12 @@ use crate::authority::control_send_emergency_failure_code;
 #[cfg(not(test))]
 use crate::authority::latch_emergency_failure_code;
 use crate::cli::RuntimeConfig;
+use crate::control_plane::CompletedWorkerSyncSendV1;
 use crate::control_plane::DeferredUpstreamControlRequestV1;
 use crate::flow_state::CompletedRecoverySendV1;
 use crate::flow_state::FlowRuntimeStateV1;
 use crate::flow_state::RecoveryPacketClaimV1;
-use crate::flow_state::RecoveryPayloadSendKeyV1;
 use crate::flow_state::RecoveryPayloadSendTaskV1;
-use crate::flow_state::RecoveryRetrySendCompletionV1;
 use crate::net::payload::ControlPacketProxyV1;
 use crate::runtime_support::RuntimeFailure;
 use crate::runtime_support::fatal_invariant_or_shutdown_static;
@@ -24,6 +23,24 @@ const RECOVERY_LANE_CAPACITY: usize = 1;
 
 mod owned_task;
 pub(crate) use owned_task::PreparedOwnedRecoveryPayloadSendTaskV1;
+mod retry_backend;
+pub(crate) use retry_backend::{BoundRecoveryRetryV1, RecoveryBackendResourcesV1};
+
+/// Created only by the private failed-backend transaction while it owns the
+/// actual backend failure and the exact task bound before execution.
+#[must_use]
+#[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
+pub(crate) struct RecoveryBackendFailureProofV1 {
+    private: (),
+}
+
+impl RecoveryBackendFailureProofV1 {
+    pub(crate) fn consume(self) {
+        match self {
+            Self { private: () } => {}
+        }
+    }
+}
 
 #[cfg(test)]
 std::thread_local! {
@@ -330,20 +347,9 @@ impl WorkerRecoveryPayloadV1 {
 }
 
 impl<'worker> BoundRecoveryPayloadSendTaskV1<'worker> {
-    pub(crate) fn key(&self) -> RecoveryPayloadSendKeyV1 {
-        self.task
-            .as_ref()
-            .unwrap_or_else(|| {
-                fatal_invariant_or_shutdown_static(
-                    "bound recovery payload task lost its exact worker lease",
-                )
-            })
-            .key()
-    }
-
-    pub(crate) fn bind_backend_terminal(
+    fn bind_actual_backend(
         mut self,
-        terminal: RecoveryRetrySendCompletionV1,
+        terminal: &CompletedWorkerSyncSendV1,
         expected_ack_destination: ExpectedUpstreamAckDestinationV1,
     ) -> BoundRecoveryCompletionPublicationV1<'worker> {
         let task = std::mem::ManuallyDrop::into_inner(self.task.take().unwrap_or_else(|| {
@@ -351,7 +357,15 @@ impl<'worker> BoundRecoveryPayloadSendTaskV1<'worker> {
                 "bound recovery payload task lost its exact worker lease",
             )
         }));
-        let completion = task.complete_backend(terminal);
+        let completion = task.complete_actual_sync_backend(terminal);
+        self.bind_completed(completion, expected_ack_destination)
+    }
+
+    fn bind_completed(
+        mut self,
+        completion: CompletedRecoverySendV1<RecoveryPacketClaimV1>,
+        expected_ack_destination: ExpectedUpstreamAckDestinationV1,
+    ) -> BoundRecoveryCompletionPublicationV1<'worker> {
         BoundRecoveryCompletionPublicationV1 {
             worker: self.worker.take().unwrap_or_else(|| {
                 fatal_invariant_or_shutdown_static(

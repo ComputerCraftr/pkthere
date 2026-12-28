@@ -160,11 +160,18 @@ impl<Payload> CompletedRecoverySendV1<Payload> {
 }
 
 impl<Payload> RecoverySendLeaseV1<Payload> {
+    #[cfg(test)]
     pub(crate) const fn key(&self) -> RecoveryPayloadSendKeyV1 {
         self.token.key
     }
 
     pub(crate) fn cancel_before_submission(self) -> CompletedRecoverySendV1<Payload> {
+        self.complete_failed_attempt()
+    }
+
+    pub(in crate::net::flow_state) fn complete_failed_attempt(
+        self,
+    ) -> CompletedRecoverySendV1<Payload> {
         let key = self.token.key;
         CompletedRecoverySendV1 {
             token: self.token,
@@ -173,6 +180,7 @@ impl<Payload> RecoverySendLeaseV1<Payload> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve(
         self,
         completion: RecoveryRetrySendCompletionV1,
