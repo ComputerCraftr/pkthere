@@ -266,7 +266,7 @@ def test_production_lints_cover_each_shipped_target_with_shared_strict_policy() 
         if "clippy" in spec.arguments and "-p" in spec.arguments
     ]
     assert len(commands) == 3
-    targets = set()
+    targets: set[tuple[str, str | None]] = set()
     for argv in commands:
         package = argv[argv.index("-p") + 1]
         target = argv[argv.index("--bin") + 1] if "--bin" in argv else None
