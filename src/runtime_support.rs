@@ -1032,7 +1032,6 @@ pub(crate) struct ThreadSupervisorV1 {
     reject_next_os_spawn: bool,
     #[cfg(test)]
     panic_after_os_spawn_before_publish: bool,
-    thread_borrow_anchors_released: bool,
 }
 
 mod panic_boundary;

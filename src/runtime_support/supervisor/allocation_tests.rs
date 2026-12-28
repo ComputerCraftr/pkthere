@@ -107,7 +107,8 @@ fn supervisor_abandonment_retains_shutdown_and_wake_without_allocation() {
 }
 
 #[test]
-#[cfg(all(not(loom), not(miri)))]
+#[cfg(not(loom))]
+#[doc = "pkthere-miri|Joined supervisor consumes its initialized launch anchors in place and retires both shutdown and wake owners exactly once|pkthere|--bin|pkthere|runtime_support::supervisor::allocation_tests::supervisor_normal_terminal_releases_shutdown_and_wake_owners"]
 fn supervisor_normal_terminal_releases_shutdown_and_wake_owners() {
     let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
     let supervisor = ThreadSupervisorV1::planned_for_test(std::sync::Arc::clone(&shutdown), wake);
@@ -117,6 +118,36 @@ fn supervisor_normal_terminal_releases_shutdown_and_wake_owners() {
     assert!(supervisor.finish());
     assert_eq!(std::sync::Arc::strong_count(&shutdown) + 2, shutdown_count);
     assert_eq!(std::sync::Arc::strong_count(&wake_probe) + 1, wake_count);
+}
+
+#[test]
+#[cfg(all(not(loom), not(miri)))]
+fn diagnostic_terminal_visibility_never_releases_detached_launch_borrows() {
+    let (shutdown, wake) = ShutdownControllerV1::bootstrap(2).expect("shutdown");
+    let mut supervisor =
+        ThreadSupervisorV1::planned_for_test(std::sync::Arc::clone(&shutdown), wake);
+    let transfer = std::sync::Arc::downgrade(&supervisor.startup_transfers[0]);
+    let retained_shutdown = std::sync::Arc::downgrade(&shutdown);
+    let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    shutdown.request_graceful();
+    supervisor
+        .bind_task(
+            ThreadRole::DiagnosticPrinter,
+            "terminal-borrow-probe".to_owned(),
+            None,
+            SupervisedTaskV1::RetentionProbe(Box::new(RetentionProbeV1(std::sync::Arc::clone(
+                &drops,
+            )))),
+        )
+        .spawn()
+        .expect("start diagnostic probe");
+    let slot = supervisor.threads[0].slot;
+    assert!(supervisor.finish());
+    assert!(shutdown.terminal_outcome(slot).is_some());
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Acquire), 1);
+    drop(shutdown);
+    assert!(retained_shutdown.upgrade().is_some());
+    assert!(transfer.upgrade().is_some());
 }
 
 #[cfg(not(loom))]

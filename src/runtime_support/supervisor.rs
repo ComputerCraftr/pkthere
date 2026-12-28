@@ -186,8 +186,8 @@ struct StartedThreadBorrowV1 {
 }
 
 // SAFETY: both pointers address Arc allocations owned by ThreadSupervisorV1.
-// The supervisor joins every admitted handle before explicitly releasing
-// either owner; the closure never mutates or frees an allocation through them.
+// Only a physical join permits release. Detached printers retain both
+// allocations through process exit, including post-publication notification.
 unsafe impl Send for StartedThreadBorrowV1 {}
 
 impl StartedThreadBorrowV1 {
@@ -709,7 +709,6 @@ impl ThreadSupervisorV1 {
             reject_next_os_spawn: false,
             #[cfg(test)]
             panic_after_os_spawn_before_publish: false,
-            thread_borrow_anchors_released: false,
         }
     }
 
@@ -962,8 +961,8 @@ impl ThreadSupervisorV1 {
             .stack_size(role.stack_budget().bytes());
         let launch = move || {
             // SAFETY: admission stores this handle before publishing or
-            // aborting the child, and supervisor finality joins it before the
-            // pointer-owning allocations are released.
+            // aborting the child. A detached printer keeps both anchors
+            // through process exit. All other roles require a physical join.
             let thread_shutdown = unsafe { thread_borrow.shutdown() };
             let execution = PanicTerminalGuardV1::new(thread_shutdown, slot, role).begin();
             let (audit_worker, begin_error) = match audit_identity {
@@ -1090,20 +1089,6 @@ impl ThreadSupervisorV1 {
                 "supervised task pre-start cancellation failed: {error:?}"
             )),
         }
-    }
-
-    fn release_thread_borrow_anchors_after_join(&mut self) {
-        if self.thread_borrow_anchors_released {
-            return;
-        }
-        // SAFETY: this is reached only after every admitted handle has
-        // terminalized and been joined/detached after its terminal. No child
-        // can dereference either non-owning launch pointer afterwards.
-        unsafe {
-            ManuallyDrop::drop(&mut self.startup_transfers);
-            ManuallyDrop::drop(&mut self.shutdown);
-        }
-        self.thread_borrow_anchors_released = true;
     }
 
     #[cfg(test)]

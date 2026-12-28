@@ -52,10 +52,9 @@ impl ThreadSupervisorV1 {
                 // Diagnostic completion is observational, not physical thread
                 // finality. Even is_finished cannot authorize a join across
                 // platform TLS teardown. This role returns no runtime owners;
-                // detach its exact handle after observing its terminal. All
-                // correctness joins remain under the independent watchdog.
+                // leave its handle present until retirement so a detached
+                // printer retains both launch anchors even after publication.
                 if role == ThreadRole::DiagnosticPrinter {
-                    drop(self.threads[index].handle.take());
                     continue;
                 }
                 let Some(handle) = self.threads[index].handle.take() else {
@@ -110,7 +109,6 @@ impl ThreadSupervisorV1 {
                     Some(Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2);
             }
             if all_completed {
-                self.release_thread_borrow_anchors_after_join();
                 self.retire_supervisor_resources();
                 return !audit_aggregation_failed;
             }
@@ -159,15 +157,19 @@ impl ThreadSupervisorV1 {
     }
 
     fn retire_supervisor_resources(mut self) {
-        // Normal terminal processing has consumed every correctness-bearing
-        // join handle. The remaining diagnostic handle may be detached here.
-        // On panic or correctness timeout this path is not entered and Drop
-        // retains all resources without running their destructors.
-        // SAFETY: each field is initialized in `new`, this method consumes
-        // `self` and can therefore run at most once, and the supervisor's
-        // Drop never accesses or drops these fields. Terminal join processing
-        // has ended all correctness-bearing access to these owners.
+        // A detached printer can still address its launch
+        // pointers. Keep both anchors alive if any handle is outstanding.
+        let joined = self.threads.iter().all(|thread| thread.handle.is_none());
+        // SAFETY: this terminal consumes the initialized supervisor exactly
+        // once. No correctness-bearing role remains. Only physically joined
+        // handles are absent. Detachment never releases launch anchors.
+        // Drop each field in place and never move the supervisor after
+        // destroying its boxed storage. Its own Drop touches no fields.
         unsafe {
+            if joined {
+                std::mem::ManuallyDrop::drop(&mut self.startup_transfers);
+                std::mem::ManuallyDrop::drop(&mut self.shutdown);
+            }
             std::mem::ManuallyDrop::drop(&mut self.process_deadline);
             std::mem::ManuallyDrop::drop(&mut self.fatal_publisher);
             std::mem::ManuallyDrop::drop(&mut self.wake);
