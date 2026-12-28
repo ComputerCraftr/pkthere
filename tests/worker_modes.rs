@@ -38,7 +38,7 @@ use std::env;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const WORKER_PAIRS: usize = 3;
 const MULTI_WORKER_SYNC_PPS: u32 = pkthere_test_support::release_contract::worker_mode_sync_pps();
@@ -173,6 +173,23 @@ fn peer_backed_multi_generation_ready_publication_is_realized() {
         },
     );
     assert_certified_peer_reserve_ready(strict_worker_flows(&stats));
+    // A single echo can complete before the next worker's first slot.
+    // Keep service live for a complete shared-owner rotation and demand a
+    // distinct reply afterwards. Shutdown still validates every worker from
+    // activation, including any misses during this interval.
+    let rotation_ns =
+        (WORKER_PAIRS as u64 * 1_000_000_000).div_ceil(u64::from(MULTI_WORKER_SYNC_PPS));
+    thread::sleep(Duration::from_nanos(rotation_ns));
+    client
+        .send(MULTI_WORKER_FOLLOWUP_PAYLOAD)
+        .expect("send post-rotation capability payload");
+    assert_recv_payload(
+        &session,
+        &client,
+        MULTI_WORKER_FOLLOWUP_PAYLOAD,
+        &mut reply,
+        "peer-backed ready-publication after worker rotation",
+    );
     if let Err(error) = session.terminate(Instant::now() + CHILD_CLEANUP_WAIT) {
         panic!(
             "peer-backed ready-publication capability did not terminate cleanly: {error}\n{}",
