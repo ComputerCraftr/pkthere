@@ -551,7 +551,7 @@ fn startup_logs_clarify_single_flow_with_one_worker() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM creation and startup reality"]
-#[doc = "pkthere-release|native-icmp-dynamic-cli-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|startup_logs_clarify_dynamic_icmp_upstream_mode|icmp_dgram_realized_echo_id"]
+#[doc = "pkthere-release|native-icmp-dynamic-cli-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id"]
 fn startup_logs_clarify_dynamic_icmp_upstream_mode() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = default_test_icmp_upstream_arg(localhost_addr(Domain::IPV4, 0).ip());
@@ -572,7 +572,7 @@ fn startup_logs_clarify_dynamic_icmp_upstream_mode() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM creation and startup reality"]
-#[doc = "pkthere-release|native-icmp-reserve-cli-semantic|ICMP-SESSION-RESERVE-CAPACITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|startup_logs_clarify_requested_sync_rate_ready_gap_and_pool_target|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-reserve-cli-semantic|ICMP-SESSION-RESERVE-CAPACITY-001|capability-semantic|pkthere|--test|cli|cli-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn startup_logs_clarify_requested_sync_rate_ready_gap_and_pool_target() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = default_test_icmp_upstream_arg(localhost_addr(Domain::IPV4, 0).ip());

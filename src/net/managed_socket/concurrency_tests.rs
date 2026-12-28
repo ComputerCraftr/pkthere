@@ -309,7 +309,7 @@ fn send_unconnected_test_socket(
 }
 
 #[test]
-#[doc = "pkthere-release|alpine-destination-required-race|STALE-SEND-001|production-core|pkthere|--bin|pkthere|pkthere-unit-test|linux-musl-certification|false|alpine-musl|native|net::managed_socket::concurrency_tests::concurrent_destination_required_sends_return_stale_without_inline_transition|-"]
+#[doc = "pkthere-release|alpine-destination-required-race|STALE-SEND-001|production-core|pkthere|--bin|pkthere|pkthere-unit-test|linux-musl-certification|false|alpine-musl|native|-"]
 fn concurrent_destination_required_sends_return_stale_without_inline_transition() {
     let backend = Arc::new(BlockingFallbackBackend::default());
     let transition_backend = backend.clone().into();

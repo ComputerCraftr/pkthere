@@ -550,7 +550,7 @@ fn upstream_endpoint_identity_ignores_untrusted_raw_kernel_id() {
 
 #[test]
 #[ignore = "privileged RAW socket construction runs through the explicit capability owner"]
-#[doc = "pkthere-release|native-raw-wildcard-identity-semantic|PLAT-RAW-WILDCARD-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-raw|native|net::socket::tests::debug_forced_raw_wildcard_upstream_uses_collapsed_ids_when_available|raw_receive_layout_kernel_identity_and_disjoint_ids"]
+#[doc = "pkthere-release|native-raw-wildcard-identity-semantic|PLAT-RAW-WILDCARD-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-raw|native|raw_receive_layout_kernel_identity_and_disjoint_ids"]
 fn debug_forced_raw_wildcard_upstream_uses_collapsed_ids_when_available() {
     let dest =
         LogicalEndpoint::from_socket_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
@@ -792,7 +792,7 @@ fn selected_icmp_worker_distribution_classifies_identity_authority() {
 
 #[test]
 #[ignore = "native ICMP wildcard realization runs through the canonical capability-owned socket-reality phase"]
-#[doc = "pkthere-release|native-icmp-wildcard-identity-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-base|native|net::socket::tests::unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-wildcard-identity-semantic|UNPRIVILEGED-REALITY-001|capability-semantic|pkthere|--bin|pkthere|pkthere-authority-audit-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn unconnected_kernel_echo_wildcard_uses_platform_socket_mode_and_logical_id() {
     for destination_ip in [
         IpAddr::V4(Ipv4Addr::LOCALHOST),

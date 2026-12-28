@@ -151,7 +151,7 @@ fn expect_multihop_two_way_payload_stats(
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM topology reality"]
-#[doc = "pkthere-release|native-icmp-sync-semantic|ICMP-REALTIME-SLOT-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_sync_mode_forwards_payload_and_tracks_bytes|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-sync-semantic|ICMP-REALTIME-SLOT-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn icmp_sync_mode_forwards_payload_and_tracks_bytes() {
     let handshake_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -240,7 +240,7 @@ fn icmp_sync_mode_forwards_payload_and_tracks_bytes() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM topology reality"]
-#[doc = "pkthere-release|native-icmp-cadence-timeout-semantic|SYNC-CONTROL-DEDUP-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_sync_cadence_packets_do_not_prevent_timeout_exit|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-cadence-timeout-semantic|SYNC-CONTROL-DEDUP-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn icmp_sync_cadence_packets_do_not_prevent_timeout_exit() {
     let handshake_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -371,7 +371,7 @@ fn icmp_sync_cadence_packets_do_not_prevent_timeout_exit() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM topology reality"]
-#[doc = "pkthere-release|native-icmp-zero-payload-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|zero_len_udp_client_payload_round_trips_over_icmp|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-zero-payload-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn zero_len_udp_client_payload_round_trips_over_icmp() {
     let handshake_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -443,7 +443,7 @@ fn zero_len_udp_client_payload_round_trips_over_icmp() {
 
 #[test]
 #[ignore = "privileged DGRAM-to-RAW topology runs through the explicit capability runner"]
-#[doc = "pkthere-release|linux-icmp-multihop|PLAT-RAW-MULTIHOP-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|icmp_sync_multihop_bridge_preserves_payload_through_pure_icmp_node|-"]
+#[doc = "pkthere-release|linux-icmp-multihop|PLAT-RAW-MULTIHOP-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|-"]
 fn icmp_sync_multihop_bridge_preserves_payload_through_pure_icmp_node() {
     let _raw_icmp_guard =
         acquire_raw_icmp_lock(Instant::now() + RAW_ICMP_LOCK_WAIT, "icmp_multihop")
@@ -609,7 +609,7 @@ fn icmp_sync_multihop_bridge_preserves_payload_through_pure_icmp_node() {
 
 #[test]
 #[ignore = "privileged pure-RAW topology runs through the explicit capability runner"]
-#[doc = "pkthere-release|raw-four-disjoint-ids|PLAT-RAW-ENDPOINT-ID-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|test_raw_icmp_independent_ids|-"]
+#[doc = "pkthere-release|raw-four-disjoint-ids|PLAT-RAW-ENDPOINT-ID-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|-"]
 fn test_raw_icmp_independent_ids() {
     assert!(
         pkthere_test_support::runtime_capability::production_raw_icmp_forwarding(),
@@ -761,7 +761,7 @@ fn test_raw_icmp_independent_ids() {
 
 #[test]
 #[ignore = "privileged pure-RAW topology runs through the explicit capability runner"]
-#[doc = "pkthere-release|raw-wrong-source-id|PLAT-RAW-ADMISSION-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|raw_icmp_locked_flow_rejects_wrong_source_id|-"]
+#[doc = "pkthere-release|raw-wrong-source-id|PLAT-RAW-ADMISSION-001|platform-reality|pkthere|--test|icmp_integration|icmp-integration-test|capability-runtime|true|native-base|native|-"]
 fn raw_icmp_locked_flow_rejects_wrong_source_id() {
     assert!(
         pkthere_test_support::runtime_capability::production_raw_icmp_forwarding(),

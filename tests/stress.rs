@@ -299,7 +299,7 @@ fn stress_send_burst(sent: u64, received: u64, now: Instant, next_keepalive: Ins
 
 #[test]
 #[ignore = "long-running release stress owner; invoked exactly by native release-stress CI"]
-#[doc = "pkthere-release|native-worker-pair-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|portable-native|true|native-base|native|stress_test_ipv4|-"]
+#[doc = "pkthere-release|native-worker-pair-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|portable-native|true|native-base|native|-"]
 fn stress_test_ipv4() {
     for &proto in pkthere_test_support::runtime_capability::enabled_forward_protocols() {
         stress_test_ipv4_case(proto);
@@ -308,14 +308,14 @@ fn stress_test_ipv4() {
 
 #[test]
 #[ignore = "Alpine release-stress owner for sustained multi-socket UDP worker distribution"]
-#[doc = "pkthere-release|alpine-multi-worker-udp-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|stress_multi_worker_distributed_udp_ipv4|-"]
+#[doc = "pkthere-release|alpine-multi-worker-udp-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|-"]
 fn stress_multi_worker_distributed_udp_ipv4() {
     stress_multi_worker_distributed_ipv4(SupportedProtocol::UDP);
 }
 
 #[test]
 #[ignore = "Alpine release-stress owner for sustained multi-socket ICMP worker distribution"]
-#[doc = "pkthere-release|alpine-multi-worker-icmp-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|stress_multi_worker_distributed_icmp_ipv4|icmp_peer_lossy_reserve"]
+#[doc = "pkthere-release|alpine-multi-worker-icmp-authority-stress|HOTPATH-DIRECTION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|icmp_peer_lossy_reserve"]
 fn stress_multi_worker_distributed_icmp_ipv4() {
     stress_multi_worker_distributed_ipv4(SupportedProtocol::ICMP);
 }

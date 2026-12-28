@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 #[test]
 #[ignore = "the RAW privilege boundary is measured in the canonical unprivileged platform phase"]
-#[doc = "pkthere-release|unprivileged-raw-privilege-boundary|PRIVILEGE-ISOLATION-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|unprivileged_raw_privilege_boundary_is_enforced|-"]
+#[doc = "pkthere-release|unprivileged-raw-privilege-boundary|PRIVILEGE-ISOLATION-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|-"]
 fn unprivileged_raw_privilege_boundary_is_enforced() {
     assert_unprivileged_raw_privilege_boundary();
 }
@@ -89,7 +89,7 @@ fn require_permission_denied(stage: &str, error: &io::Error) {
 
 #[test]
 #[ignore = "native unprivileged socket reality runs through the canonical platform lifecycle"]
-#[doc = "pkthere-release|unprivileged-udp-socket-reality|UNPRIVILEGED-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|udp_reality_matches_policy|-"]
+#[doc = "pkthere-release|unprivileged-udp-socket-reality|UNPRIVILEGED-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|-"]
 fn udp_reality_matches_policy() {
     for domain in [Domain::IPV4, Domain::IPV6] {
         collect::route_probe_bind_before_connect_required(domain).unwrap_or_else(|error| {
@@ -103,7 +103,7 @@ fn udp_reality_matches_policy() {
 
 #[test]
 #[ignore = "native UDP lifecycle reality runs through the canonical pre-privilege platform phase"]
-#[doc = "pkthere-release|native-udp-lifecycle-reality|PLAT-UDP-LIFECYCLE-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|native-base|native|udp_lifecycle_reality_matches_policy|-"]
+#[doc = "pkthere-release|native-udp-lifecycle-reality|PLAT-UDP-LIFECYCLE-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|native-base|native|-"]
 fn udp_lifecycle_reality_matches_policy() {
     run_requirements(RealityProfile::Native, |case| {
         case.protocol == SupportedProtocol::UDP && case.operation.uses_forwarder_lifecycle()
@@ -112,7 +112,7 @@ fn udp_lifecycle_reality_matches_policy() {
 
 #[test]
 #[ignore = "native unprivileged socket reality runs through the canonical platform lifecycle"]
-#[doc = "pkthere-release|unprivileged-icmp-dgram-socket-reality|UNPRIVILEGED-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|icmp_dgram_reality_matches_policy|-"]
+#[doc = "pkthere-release|unprivileged-icmp-dgram-socket-reality|UNPRIVILEGED-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|windows-restricted|native|-"]
 fn icmp_dgram_reality_matches_policy() {
     let required_cases = matching_requirements(RealityProfile::Native, |case| {
         case.protocol == SupportedProtocol::ICMP && case.socket_type == Type::DGRAM
@@ -128,7 +128,7 @@ fn icmp_dgram_reality_matches_policy() {
 
 #[test]
 #[ignore = "privileged RAW socket reality runs explicitly after platform capability setup"]
-#[doc = "pkthere-release|raw-socket-reality|PLAT-RAW-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|native-base|native|raw_icmp_forwarder_packet_dump_matches_policy|-"]
+#[doc = "pkthere-release|raw-socket-reality|PLAT-RAW-REALITY-001|platform-reality|pkthere|--test|socket_reality|socket-reality-test|capability-runtime|true|native-base|native|-"]
 fn raw_icmp_forwarder_packet_dump_matches_policy() {
     assert!(
         pkthere_test_support::runtime_capability::raw_icmp_socket_io(),

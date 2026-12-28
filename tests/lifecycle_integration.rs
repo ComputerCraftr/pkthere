@@ -310,7 +310,7 @@ fn lifecycle_forwarded_and_filtered() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation cadence reality"]
-#[doc = "pkthere-release|native-icmp-lifecycle-cadence-semantic|ICMP-REALTIME-SLOT-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_cadence_consumed|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-lifecycle-cadence-semantic|ICMP-REALTIME-SLOT-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_cadence_consumed() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -374,7 +374,7 @@ fn lifecycle_cadence_consumed() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-pending-payload-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_pending_payload_and_timeout|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-pending-payload-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_pending_payload_and_timeout() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -442,7 +442,7 @@ fn lifecycle_pending_payload_and_timeout() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-buffered-reset-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|lifecycle_buffered_payload_reset|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-buffered-reset-semantic|SYNC-PAYLOAD-FRESHNESS-001|capability-semantic|pkthere|--test|lifecycle_integration|lifecycle-integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn lifecycle_buffered_payload_reset() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,

@@ -543,6 +543,25 @@ fn miri_marker_label<'a>(
     Ok(fields[1])
 }
 
+fn release_marker_fields(marker: &str) -> Option<Vec<&str>> {
+    let fields = marker.split('|').collect::<Vec<_>>();
+    (fields.len() == 13
+        && fields[0] == "pkthere-release"
+        && fields.iter().all(|field| !field.is_empty()))
+    .then_some(fields)
+}
+
+fn release_test_identity(
+    owner_count: usize,
+    is_test: bool,
+    identity: Option<&str>,
+) -> Option<&str> {
+    (owner_count == 1 && is_test)
+        .then_some(identity)
+        .flatten()
+        .filter(|identity| !identity.is_empty())
+}
+
 struct MarkerCollector<'a> {
     source: &'a RustSource,
     functions: Vec<FunctionRecord>,
@@ -638,15 +657,14 @@ impl<'a> MarkerCollector<'a> {
     }
 
     fn release_row(&mut self, marker: &str, function: &FunctionRecord) {
-        let fields = marker.split('|').collect::<Vec<_>>();
-        if fields.len() != 14 || fields.iter().any(|field| field.is_empty()) {
+        let Some(fields) = release_marker_fields(marker) else {
             self.errors.push(format!(
                 "{}::{}: malformed release evidence marker",
                 self.source.relative().display(),
                 function.name
             ));
             return;
-        }
+        };
         if let Err(error) = ExecutionDomainV1::parse(fields[8]) {
             self.errors.push(format!(
                 "{}::{}: {error}",
@@ -672,23 +690,21 @@ impl<'a> MarkerCollector<'a> {
                 owner.package == fields[4] && flag == fields[5] && name == fields[6]
             })
             .collect::<Vec<_>>();
-        if owner.len() != 1
-            || !has_test_attribute(function)
-            || owner
-                .first()
-                .and_then(|owner| {
-                    target_test_identity(self.source, owner, &local_identity(function))
-                })
-                .as_deref()
-                != Some(fields[12])
-        {
+        let identity = owner
+            .first()
+            .and_then(|owner| target_test_identity(self.source, owner, &local_identity(function)));
+        let Some(test_name) = release_test_identity(
+            owner.len(),
+            has_test_attribute(function),
+            identity.as_deref(),
+        ) else {
             self.errors.push(format!(
-                "{}::{}: release marker selector/owner mismatch",
+                "{}::{}: release evidence has no unique test owner and selector",
                 self.source.relative().display(),
                 function.name
             ));
             return;
-        }
+        };
         self.release.push(evidence_row(EvidenceInput {
             family: "release",
             evidence_id: fields[1],
@@ -703,8 +719,8 @@ impl<'a> MarkerCollector<'a> {
             ignored: fields[9] == "true",
             isolation: fields[10],
             scheduler: fields[11],
-            test_name: fields[12],
-            capabilities: fields[13],
+            test_name,
+            capabilities: fields[12],
             source: &self.source.relative().to_string_lossy(),
             expected_failure: function_failure_identity(function),
         }));
@@ -1235,5 +1251,41 @@ mod miri_marker_tests {
         assert!(miri_marker_label(marker, Some("renamed::deep::proof"), false).is_err());
         assert!(miri_marker_label("pkthere-miri|", Some("proof"), true).is_err());
         assert!(miri_marker_label("pkthere-miri|A meaningful ownership invariant|fixture|--lib|-|renamed::deep::proof", Some("renamed::deep::proof"), true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod release_marker_tests {
+    use super::{release_marker_fields, release_test_identity};
+
+    #[test]
+    fn release_selector_follows_renamed_nested_test_syntax() {
+        let syntax = syn::parse_file("mod moved { mod deeper { #[test] fn proof() {} } }").unwrap();
+        let identities = crate::loom_evidence::loom_test_names(&syntax);
+        assert_eq!(identities, ["moved::deeper::proof"]);
+        assert_eq!(
+            release_test_identity(1, true, identities.first().map(String::as_str)),
+            Some("moved::deeper::proof")
+        );
+    }
+
+    #[test]
+    fn release_selector_is_derived_and_requires_one_exact_test_owner() {
+        let marker = "pkthere-release|renamed-proof|INVARIANT-7|production-core|fixture|--test|runner|runner-test|portable-native|true|native-base|native|capability";
+        assert!(release_marker_fields(marker).is_some());
+        assert_eq!(
+            release_test_identity(1, true, Some("renamed::deep::proof")),
+            Some("renamed::deep::proof")
+        );
+        assert_eq!(
+            release_test_identity(1, true, Some("moved::deeper::proof")),
+            Some("moved::deeper::proof")
+        );
+        assert!(release_test_identity(0, true, Some("renamed::deep::proof")).is_none());
+        assert!(release_test_identity(2, true, Some("renamed::deep::proof")).is_none());
+        assert!(release_test_identity(1, false, Some("renamed::deep::proof")).is_none());
+        assert!(release_test_identity(1, true, None).is_none());
+        assert!(release_test_identity(1, true, Some("")).is_none());
+        assert!(release_marker_fields("pkthere-release|renamed-proof|INVARIANT-7|production-core|fixture|--test|runner|runner-test|portable-native|true|native-base|native|renamed::deep::proof|capability").is_none());
     }
 }

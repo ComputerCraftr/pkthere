@@ -190,7 +190,7 @@ fn preserve_timing_output(session: &ForwarderSession) -> PathBuf {
 
 #[test]
 #[ignore = "Linux-musl release cadence owner; requires peer-backed reserve"]
-#[doc = "pkthere-release|alpine-icmp-release-timing-certification|ICMP-TIMING-CERTIFICATION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|stress::icmp_certification::certified_single_owner_icmp_timing_ipv4|icmp_peer_ready_reserve"]
+#[doc = "pkthere-release|alpine-icmp-release-timing-certification|ICMP-TIMING-CERTIFICATION-001|production-core|pkthere|--test|stress|stress-test|linux-musl-certification|true|alpine-musl|native|icmp_peer_ready_reserve"]
 fn certified_single_owner_icmp_timing_ipv4() {
     let peer = env::var(LOSSY_ICMP_PEER_ENV)
         .expect("certification requires its realized peer-backed reserve capability")

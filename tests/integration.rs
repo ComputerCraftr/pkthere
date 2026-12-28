@@ -209,7 +209,7 @@ fn enforce_max_payload_udp() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-max-payload-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|enforce_max_payload_icmp_self_echo_reserve|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-max-payload-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn enforce_max_payload_icmp_self_echo_reserve() {
     enforce_max_payload_for_protocols(&["ICMP"]);
 }
@@ -294,7 +294,7 @@ fn single_client_forwarding_udp_uses_production_socket_policy() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-forwarding-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|single_client_forwarding_icmp_self_echo_reserve_uses_production_socket_policy|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-forwarding-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn single_client_forwarding_icmp_self_echo_reserve_uses_production_socket_policy() {
     single_client_forwarding_uses_production_socket_policy_for_protocols(&["ICMP"]);
 }
@@ -323,7 +323,7 @@ fn single_client_forwarding_udp_forced_unconnected_debug_scenarios() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-unconnected-semantic|ICMP-REPLY-SEQUENCE-EVIDENCE-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|single_client_forwarding_icmp_self_echo_reserve_forced_unconnected_debug_scenarios|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
+#[doc = "pkthere-release|native-icmp-unconnected-semantic|ICMP-REPLY-SEQUENCE-EVIDENCE-001|capability-semantic|pkthere|--test|integration|integration-test|capability-runtime|true|native-base|native|icmp_dgram_realized_echo_id,icmp_dgram_shared_fixed_id_reuse"]
 fn single_client_forwarding_icmp_self_echo_reserve_forced_unconnected_debug_scenarios() {
     single_client_forwarding_forced_unconnected_debug_scenarios_for_protocols(&["ICMP"]);
 }

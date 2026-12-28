@@ -882,7 +882,7 @@ mod receive_tests {
     }
 
     #[test]
-    #[doc = "pkthere-release|alpine-receive-boundary|RECEIVE-BOUNDARY-001|synthetic-boundary|pkthere|--bin|pkthere|pkthere-unit-test|linux-musl-certification|false|alpine-musl|native|net::managed_socket::receive::receive_tests::multi_worker_receive_boundary_covers_zero_capacity_reuse_and_mixed_syscalls|-"]
+    #[doc = "pkthere-release|alpine-receive-boundary|RECEIVE-BOUNDARY-001|synthetic-boundary|pkthere|--bin|pkthere|pkthere-unit-test|linux-musl-certification|false|alpine-musl|native|-"]
     fn multi_worker_receive_boundary_covers_zero_capacity_reuse_and_mixed_syscalls() {
         let (receiver, receiver_address) = receiver();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind sender");

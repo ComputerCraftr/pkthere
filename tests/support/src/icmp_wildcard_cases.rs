@@ -21,7 +21,7 @@ fn endpoint_id(endpoint: &str) -> u16 {
 
 #[test]
 #[ignore = "privileged RAW wildcard topology runs through the explicit capability runner"]
-#[doc = "pkthere-release|raw-wildcard-upstream|PLAT-RAW-WILDCARD-001|platform-reality|pkthere-test-support|--lib|-|pkthere-test-support-test|capability-runtime|true|native-base|native|icmp_wildcard_cases::raw_icmp_wildcard_upstream_locks_on_localhost|-"]
+#[doc = "pkthere-release|raw-wildcard-upstream|PLAT-RAW-WILDCARD-001|platform-reality|pkthere-test-support|--lib|-|pkthere-test-support-test|capability-runtime|true|native-base|native|-"]
 fn raw_icmp_wildcard_upstream_locks_on_localhost() {
     assert!(
         crate::runtime_capability::raw_icmp_enabled(),

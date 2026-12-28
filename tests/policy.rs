@@ -53,7 +53,7 @@ fn canonical_rust_inventory_is_exhaustive_and_cargo_owned() {
 }
 
 #[test]
-#[doc = "pkthere-release|canonical-repository-layout-policy|REPOSITORY-STRUCTURE-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|canonical_repository_layout_and_import_policy_is_clean|-"]
+#[doc = "pkthere-release|canonical-repository-layout-policy|REPOSITORY-STRUCTURE-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|-"]
 fn canonical_repository_layout_and_import_policy_is_clean() {
     common::canonical_rust_index::assert_repository_layout_is_clean();
 }
@@ -169,7 +169,7 @@ fn failure_containment_paths_are_structurally_fail_closed() {
 }
 
 #[test]
-#[doc = "pkthere-release|interior-mutability-inventory-policy|INTERIOR-MUTABILITY-INVENTORY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|interior_mutability_authorities_are_registered|-"]
+#[doc = "pkthere-release|interior-mutability-inventory-policy|INTERIOR-MUTABILITY-INVENTORY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|-"]
 fn interior_mutability_authorities_are_registered() {
     policy::assert_interior_mutability_authorities_are_registered();
 }
@@ -180,13 +180,13 @@ fn production_protocols_use_explicit_publication_ordering() {
 }
 
 #[test]
-#[doc = "pkthere-release|test-state-authority-policy|TEST-STATE-AUTHORITY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|production_types_have_no_mutable_test_only_authority|-"]
+#[doc = "pkthere-release|test-state-authority-policy|TEST-STATE-AUTHORITY-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|-"]
 fn production_types_have_no_mutable_test_only_authority() {
     policy::assert_production_types_have_no_mutable_test_only_authority();
 }
 
 #[test]
-#[doc = "pkthere-release|synchronization-authority-policy|DIAGNOSTIC-CATALOG-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|synchronization_authorities_have_complete_runtime_contracts|-"]
+#[doc = "pkthere-release|synchronization-authority-policy|DIAGNOSTIC-CATALOG-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|-"]
 fn synchronization_authorities_have_complete_runtime_contracts() {
     atomic_policy::assert_synchronization_authority_catalog_is_complete();
 }
@@ -212,7 +212,7 @@ fn release_evidence_tests_execute_required_production_semantics() {
 }
 
 #[test]
-#[doc = "pkthere-release|authority-evidence-registry-policy|TEST-AUTH-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|authority_evidence_registry_is_source_bound|-"]
+#[doc = "pkthere-release|authority-evidence-registry-policy|TEST-AUTH-001|structural-policy|pkthere|--test|policy|policy-test|quality-structural|false|native-base|native|-"]
 fn authority_evidence_registry_is_source_bound() {
     common::evidence_registry::assert_source_bound_authority_evidence();
 }

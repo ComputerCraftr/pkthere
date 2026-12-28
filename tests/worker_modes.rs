@@ -77,7 +77,7 @@ fn shared_flow_publishes_one_udp_flow_to_all_worker_pairs_ipv4_and_ipv6() {
 
 #[test]
 #[ignore = "selected only after exact kernel flow-affinity reality"]
-#[doc = "pkthere-release|native-udp-single-flow-distribution-semantic|FLOW-LANE-ADMISSION-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|single_flow_production_policy_distributes_distinct_udp_flows_across_worker_pairs|udp_kernel_flow_affinity_distribution"]
+#[doc = "pkthere-release|native-udp-single-flow-distribution-semantic|FLOW-LANE-ADMISSION-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|udp_kernel_flow_affinity_distribution"]
 fn single_flow_production_policy_distributes_distinct_udp_flows_across_worker_pairs() {
     assert!(
         listener_worker_socket_policy(WORKER_PAIRS, true).supports_requested_distribution(),
@@ -94,7 +94,7 @@ fn single_flow_production_policy_distributes_distinct_udp_flows_across_worker_pa
 
 #[test]
 #[ignore = "selected only after exact kernel flow-affinity reality"]
-#[doc = "pkthere-release|native-udp-single-flow-unconnected-semantic|FLOW-LANE-ADMISSION-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|single_flow_forced_unconnected_debug_scenario_distributes_distinct_udp_flows|udp_kernel_flow_affinity_distribution"]
+#[doc = "pkthere-release|native-udp-single-flow-unconnected-semantic|FLOW-LANE-ADMISSION-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|udp_kernel_flow_affinity_distribution"]
 fn single_flow_forced_unconnected_debug_scenario_distributes_distinct_udp_flows() {
     assert!(
         listener_worker_socket_policy(WORKER_PAIRS, true).supports_requested_distribution(),
@@ -111,7 +111,7 @@ fn single_flow_forced_unconnected_debug_scenario_distributes_distinct_udp_flows(
 
 #[test]
 #[ignore = "runner-owned capability probe executes before peer-backed worker semantics"]
-#[doc = "pkthere-release|native-icmp-peer-ready-publication-reality|ICMP-SESSION-RESERVE-CAPACITY-001|platform-reality|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|peer_backed_multi_generation_ready_publication_is_realized|icmp_peer_backed_multi_generation_ready_publication"]
+#[doc = "pkthere-release|native-icmp-peer-ready-publication-reality|ICMP-SESSION-RESERVE-CAPACITY-001|platform-reality|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|icmp_peer_backed_multi_generation_ready_publication"]
 fn peer_backed_multi_generation_ready_publication_is_realized() {
     let Some(peer_endpoint) = env::var_os(LOSSY_ICMP_PEER_ENV) else {
         publish_peer_ready_unavailable();
@@ -345,7 +345,7 @@ fn peer_ready_execution_fingerprint(
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-shared-handshake-semantic|ICMP-SESSION-RESERVE-CAPACITY-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|shared_flow_shares_icmp_handshake_state_across_worker_pairs|icmp_peer_backed_multi_generation_ready_publication"]
+#[doc = "pkthere-release|native-icmp-shared-handshake-semantic|ICMP-SESSION-RESERVE-CAPACITY-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|icmp_peer_backed_multi_generation_ready_publication"]
 fn shared_flow_shares_icmp_handshake_state_across_worker_pairs() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -357,7 +357,7 @@ fn shared_flow_shares_icmp_handshake_state_across_worker_pairs() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-shared-payload-slot-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|shared_flow_icmp_sync_uses_one_cross_worker_payload_slot|icmp_peer_backed_multi_generation_ready_publication"]
+#[doc = "pkthere-release|native-icmp-shared-payload-slot-semantic|WORKER-PACKET-FINALITY-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|icmp_peer_backed_multi_generation_ready_publication"]
 fn shared_flow_icmp_sync_uses_one_cross_worker_payload_slot() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
@@ -372,7 +372,7 @@ fn shared_flow_icmp_sync_uses_one_cross_worker_payload_slot() {
 
 #[test]
 #[ignore = "selected only after exact ICMP-DGRAM multi-generation reserve reality"]
-#[doc = "pkthere-release|native-icmp-shared-duplicate-burst-semantic|SYNC-CONTROL-DEDUP-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|shared_flow_icmp_sync_duplicate_burst_cannot_recycle_live_control_storage|icmp_peer_backed_multi_generation_ready_publication"]
+#[doc = "pkthere-release|native-icmp-shared-duplicate-burst-semantic|SYNC-CONTROL-DEDUP-001|capability-semantic|pkthere|--test|worker_modes|worker-modes-test|capability-runtime|true|native-base|native|icmp_peer_backed_multi_generation_ready_publication"]
 fn shared_flow_icmp_sync_duplicate_burst_cannot_recycle_live_control_storage() {
     let _icmp_guard = acquire_icmp_dgram_session_lock(
         Instant::now() + RAW_ICMP_LOCK_WAIT,
