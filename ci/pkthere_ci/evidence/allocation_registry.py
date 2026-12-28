@@ -265,6 +265,13 @@ def require_exact_allocation_evidence_execution(
     if outcomes is not None:
         supported = tuple(record for record in records if record.supported_on(platform))
         supported_ids = {record.owner_id for record in supported}
+        source_to_bound = dict(
+            zip(
+                dict.fromkeys(record.test for record in supported),
+                registry_tests,
+                strict=True,
+            )
+        )
         outcome_by_owner = {outcome.owner_id: outcome for outcome in outcomes}
         if (
             len(outcome_by_owner) != len(outcomes)
@@ -281,7 +288,7 @@ def require_exact_allocation_evidence_execution(
                 )
             if (
                 outcome.terminal_result != "ExecutedPass"
-                or outcome.selector not in selected_tests
+                or outcome.selector != source_to_bound[record.test]
             ):
                 raise RuntimeError(
                     "selected allocation evidence must be an exact ExecutedPass: "

@@ -472,6 +472,52 @@ def test_cfg_excluded_owner_cannot_forge_an_unavailable_terminal(
         )
 
 
+def test_allocation_outcomes_cannot_swap_distinct_owner_selectors(
+    synthetic_candidate_plan: Path,
+) -> None:
+    records = load_allocation_evidence_records(
+        _allocation_registry(
+            [
+                _row("first-owner", "nested::first"),
+                _row("second-owner", "nested::second"),
+            ],
+            synthetic_candidate_plan,
+        )
+    )
+    selected = ("deep::nested::first", "deep::nested::second")
+    listing = "".join(f"{name}: test\n" for name in selected)
+    executions = {
+        name: f"running 1 test\ntest {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        for name in selected
+    }
+    outcomes = allocation_evidence_outcomes(
+        records, "macos", {"nested::first": selected[0], "nested::second": selected[1]}
+    )
+    require_exact_allocation_evidence_execution(
+        records,
+        ("first-owner", "second-owner"),
+        listing,
+        selected,
+        executions,
+        "macos",
+        outcomes,
+    )
+    swapped = (
+        replace(outcomes[0], selector=selected[1]),
+        replace(outcomes[1], selector=selected[0]),
+    )
+    with pytest.raises(RuntimeError, match="exact ExecutedPass"):
+        require_exact_allocation_evidence_execution(
+            records,
+            ("first-owner", "second-owner"),
+            listing,
+            selected,
+            executions,
+            "macos",
+            swapped,
+        )
+
+
 def test_exact_execution_rejects_missing_per_test_output(
     synthetic_candidate_plan: Path,
 ) -> None:
