@@ -889,7 +889,6 @@ fn inherit_alias_classifications(
 fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnershipRow>, Vec<String>) {
     let mut discovered = discover_types(index);
     let mut errors = must_use::discover_consuming_api_owners(index, &mut discovered);
-    let names = IdentityNameIndex::new(discovered.keys());
     errors.extend(apply_marker_reasons(index, &mut discovered));
     let dependencies = dependency_graph::DependencyGraph::new(index, &discovered);
     errors.extend(dependencies.errors.iter().cloned());

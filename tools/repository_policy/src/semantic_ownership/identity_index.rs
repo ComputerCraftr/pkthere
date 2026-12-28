@@ -1,5 +1,7 @@
 //! Immutable lookup acceleration only: names still retain every prior candidate.
-use super::{ClassificationIndex, DiscoveredType, TypeIdentity};
+#[cfg(test)]
+use super::DiscoveredType;
+use super::{ClassificationIndex, TypeIdentity};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -60,6 +62,8 @@ impl ClassificationIndex<'_> {
     }
 }
 
+// Historical lookup retained solely for the differential worklist fixture.
+#[cfg(test)]
 pub(super) fn resolve_type_identity(
     records: &BTreeMap<TypeIdentity, DiscoveredType>,
     names: &IdentityNameIndex,
