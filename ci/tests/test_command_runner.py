@@ -391,3 +391,11 @@ def test_interruption_terminates_and_reaps_the_process_group() -> None:
             time.sleep(TEST_PROCESS_POLL_SECONDS)
         else:
             pytest.fail(f"interrupted child {child_pid} remained alive")
+
+
+def test_colored_clippy_error_precedes_long_diagnostic_tail() -> None:
+    raw = "\x1b[1m\x1b[91merror\x1b[0m: invalid ownership\n" + "context\n" * 300
+    result = CommandResult(("cargo", "clippy"), 101, "", raw, 0.1)
+    stdout, stderr = console_output("Clippy", result)
+    assert "error: invalid ownership" in stdout + stderr
+    assert result.stderr == raw

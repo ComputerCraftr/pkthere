@@ -265,6 +265,9 @@ def _bounded_success_output(output: str) -> str:
 def _failure_excerpt(output: str) -> str:
     if not output:
         return output
+    # Cargo can color individual tokens, including the error prefix. Strip
+    # SGR only for console selection and keep the captured output untouched.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", output)
     matches = list(
         zip(
             _PRIMARY_FAILURE_MARKER_PATTERN.finditer(output),
