@@ -955,7 +955,7 @@ def test_development_pressure_sampler_rejects_duplicate_timestamps() -> None:
         {"monotonic_ns": 17},
     ]
     with (
-        patch.object(reality.threading, "Thread"),
+        patch("docker.alpine.pkthere_harness.reality.threading.Thread"),
         patch.object(sampler, "_ready") as ready,
         patch.object(sampler, "_sample_once"),
     ):
