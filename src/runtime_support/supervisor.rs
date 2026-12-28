@@ -147,9 +147,14 @@ impl ThreadSupervisor {
                 && begin_error.is_none()
                 && let Err(error) = thread_shutdown.audit_workers.seal(slot)
             {
-                outcome = ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
+                let audit_failure = ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
                     "{role:?} worker audit publication failed: {error}"
                 )));
+                if matches!(outcome, ThreadOutcome::Completed) {
+                    outcome = audit_failure;
+                } else {
+                    thread_shutdown.record_secondary_failure(slot, audit_failure);
+                }
             };
             let terminal = thread_shutdown.begin_worker_termination(slot, role, outcome);
             terminal.complete(&mut resource, cleanup);

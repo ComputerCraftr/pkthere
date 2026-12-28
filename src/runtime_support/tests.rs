@@ -6,6 +6,95 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy)]
+enum AuditSealFailureProbe {
+    WorkerFailure,
+    WorkerPanic,
+    WorkerSuccess,
+}
+
+fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailureProbe) {
+    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    let recorder = crate::stats::Stats::new(1, false)
+        .expect("disabled stats")
+        .try_recorder(0)
+        .expect("worker recorder");
+    let worker_shutdown = Arc::clone(&shutdown);
+    supervisor
+        .spawn_forwarder_with_stats(
+            ThreadRole::ClientWorker,
+            "audit-seal-fault".to_owned(),
+            crate::authority::WorkerAuditIdentity {
+                worker: 0,
+                direction: crate::authority::AuditDirection::ClientToUpstream,
+            },
+            recorder,
+            move |_| {
+                // The real audit registry is sealed once in the running worker.
+                // The supervisor's subsequent seal must therefore fail.
+                worker_shutdown
+                    .audit_workers
+                    .seal(1)
+                    .expect("first actual audit seal");
+                match probe {
+                    AuditSealFailureProbe::WorkerFailure => {
+                        Err(RuntimeFailure::fatal(format_args!("exact worker failure")))
+                    }
+                    AuditSealFailureProbe::WorkerPanic => panic!("exact worker panic"),
+                    AuditSealFailureProbe::WorkerSuccess => Ok(()),
+                }
+            },
+        )
+        .expect("spawn audited worker");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while shutdown.outcome(1).is_none() && Instant::now() < deadline {
+        shutdown.wait_for_change(deadline);
+    }
+    let outcome = shutdown.outcome(1).expect("worker outcome");
+    match probe {
+        AuditSealFailureProbe::WorkerFailure => assert!(
+            matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str() == "exact worker failure")
+        ),
+        AuditSealFailureProbe::WorkerPanic => assert!(
+            matches!(outcome, ThreadOutcome::Panicked(message) if message.as_str() == "exact worker panic")
+        ),
+        AuditSealFailureProbe::WorkerSuccess => assert!(
+            matches!(outcome, ThreadOutcome::Failed(failure) if failure.message.as_str().contains("worker audit publication failed"))
+        ),
+    }
+    assert_eq!(shutdown.primary_fatal_outcome(), Some(outcome));
+    if matches!(probe, AuditSealFailureProbe::WorkerSuccess) {
+        assert_eq!(shutdown.secondary_failure_count(), 0);
+    } else {
+        let secondary = shutdown
+            .secondary_failures
+            .pop()
+            .expect("audit failure recorded as secondary");
+        assert_eq!(secondary.slot, 1);
+        assert!(
+            matches!(secondary.outcome, ThreadOutcome::Failed(failure) if failure.message.as_str().contains("worker audit publication failed"))
+        );
+        assert_eq!(shutdown.secondary_failure_count(), 0);
+    }
+    assert!(supervisor.finish(Instant::now() + Duration::from_secs(2)));
+}
+
+#[test]
+fn audit_seal_failure_preserves_worker_failure() {
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerFailure);
+}
+
+#[test]
+fn audit_seal_failure_preserves_worker_panic() {
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerPanic);
+}
+
+#[test]
+fn audit_seal_failure_after_success_is_fatal() {
+    assert_audit_seal_failure_preserves_worker_terminal(AuditSealFailureProbe::WorkerSuccess);
+}
+
 #[test]
 fn fatal_shutdown_overrides_graceful_shutdown() {
     let shutdown = ShutdownController::new(1).expect("shutdown controller");
