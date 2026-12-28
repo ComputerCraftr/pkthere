@@ -240,7 +240,7 @@ pub(super) fn materialize_candidate(
         return Err("extracting the Git candidate archive failed".to_owned());
     }
     materialize_tooling(root, tree_oid, &analysis_root)?;
-    super::initialize_isolated_repository(&analysis_root, object_format, tree_oid)?;
+    super::initialize_isolated_repository(root, &analysis_root, object_format, tree_oid)?;
     owned_root.remove_on_drop = false;
     Ok(analysis_root)
 }

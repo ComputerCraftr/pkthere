@@ -821,6 +821,7 @@ fn materialize_candidate(
 }
 
 fn initialize_isolated_repository(
+    _source_root: &Path,
     analysis_root: &Path,
     object_format: &str,
     expected_tree: &str,
@@ -882,6 +883,8 @@ fn initialize_isolated_repository(
     // tracked files now matched by ignore rules. This fresh private repository
     // has no HEAD/index yet, so ordinary add would silently omit those entries.
     normalized(&["add", "--force", "-A", "--", ":/"])?;
+    #[cfg(windows)]
+    restore_expected_executable_modes(_source_root, expected_tree, &context, analysis_root)?;
     let observed_tree = String::from_utf8(normalized(&["write-tree"])?)
         .map_err(|error| format!("isolated tree OID is not UTF-8: {error}"))?
         .trim()
@@ -909,6 +912,77 @@ fn initialize_isolated_repository(
     Ok(())
 }
 
+/// Windows does not expose Git's executable bit on extracted regular files.
+/// Recover only the mode bit from the source tree after indexing the actual
+/// extracted bytes. The final full-tree comparison still proves membership,
+/// blob identities, non-executable modes, and every other tree entry.
+#[cfg(any(test, windows))]
+fn restore_expected_executable_modes(
+    source_root: &Path,
+    expected_tree: &str,
+    context: &GitCaptureContext,
+    analysis_root: &Path,
+) -> Result<(), String> {
+    let mut command = git_object_command(source_root);
+    command.args(["ls-tree", "-rz", "--full-tree", expected_tree]);
+    let listing = run_checked(&mut command, "read expected executable modes")?;
+    let mut violations = Vec::new();
+    let entries = parse_tree_records(&listing, &mut violations);
+    if !violations.is_empty() {
+        return Err(crate::format_inventory_violations(violations));
+    }
+    let executable = entries
+        .into_iter()
+        .filter(|entry| entry.mode == 0o100755)
+        .collect::<Vec<_>>();
+    if executable.is_empty() {
+        return Ok(());
+    }
+    let private = TemporaryIndex::new()?;
+    let paths = private.path().with_extension("paths");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&paths)
+        .map_err(|error| format!("create executable mode input: {error}"))?;
+    for entry in executable {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            file.write_all(entry.relative.as_os_str().as_bytes())
+                .map_err(|error| format!("write executable mode path: {error}"))?;
+        }
+        #[cfg(not(unix))]
+        file.write_all(
+            entry
+                .relative
+                .to_str()
+                .ok_or("executable path is not UTF-8")?
+                .as_bytes(),
+        )
+        .map_err(|error| format!("write executable mode path: {error}"))?;
+        file.write_all(&[0])
+            .map_err(|error| format!("write executable mode delimiter: {error}"))?;
+    }
+    drop(file);
+    let input = std::fs::File::open(&paths)
+        .map_err(|error| format!("open executable mode input: {error}"))?;
+    let mut command = context.command();
+    command
+        .env(
+            "GIT_INDEX_FILE",
+            git_path(&analysis_root.join(".git/index")),
+        )
+        .args(["update-index", "--chmod=+x", "-z", "--stdin"]);
+    checked_output_to_with_stdin(
+        &mut command,
+        "restore expected executable modes",
+        Stdio::piped(),
+        Stdio::from(input),
+    )?;
+    Ok(())
+}
+
 fn bounded_command_output(command: &mut Command, label: &'static str) -> Vec<u8> {
     bounded_command_output_to(command, label, Stdio::piped())
 }
@@ -926,8 +1000,17 @@ fn checked_output_to(
     label: &'static str,
     destination: Stdio,
 ) -> Result<Vec<u8>, String> {
+    checked_output_to_with_stdin(command, label, destination, Stdio::null())
+}
+
+fn checked_output_to_with_stdin(
+    command: &mut Command,
+    label: &'static str,
+    destination: Stdio,
+    input: Stdio,
+) -> Result<Vec<u8>, String> {
     command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(destination)
         .stderr(Stdio::piped());
     let mut child = command

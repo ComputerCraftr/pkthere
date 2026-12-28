@@ -72,6 +72,81 @@ pub(super) fn fixture_path(label: &str) -> PathBuf {
 }
 
 #[test]
+fn restored_git_modes_cannot_hide_changed_or_missing_archive_bytes() {
+    let root = fixture_path("candidate-executable-modes");
+    let source = root.join("source");
+    let extracted = root.join("extracted");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&extracted).unwrap();
+    initialize_fixture(&source);
+    initialize_fixture(&extracted);
+    let relative = "script with space.sh";
+    let content = b"#!/bin/sh\nexit 0\n";
+    std::fs::write(source.join(relative), content).unwrap();
+    std::fs::write(extracted.join(relative), content).unwrap();
+    for repository in [&source, &extracted] {
+        assert!(
+            Command::new("git")
+                .current_dir(repository)
+                .args(["add", "--", relative])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(
+        Command::new("git")
+            .current_dir(&source)
+            .args(["update-index", "--chmod=+x", "--", relative])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let expected = super::git_string(&source, "expected mode tree", &["write-tree"]);
+    assert!(
+        Command::new("git")
+            .current_dir(&extracted)
+            .args(["update-index", "--chmod=-x", "--", relative])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let context = super::GitCaptureContext::new(&extracted).unwrap();
+    super::restore_expected_executable_modes(&source, &expected, &context, &extracted).unwrap();
+    assert_eq!(
+        super::git_string(&extracted, "restored mode tree", &["write-tree"]),
+        expected
+    );
+    std::fs::write(extracted.join(relative), b"changed bytes\n").unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&extracted)
+            .args(["add", "--", relative])
+            .status()
+            .unwrap()
+            .success()
+    );
+    super::restore_expected_executable_modes(&source, &expected, &context, &extracted).unwrap();
+    assert_ne!(
+        super::git_string(&extracted, "changed mode tree", &["write-tree"]),
+        expected
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&extracted)
+            .args(["rm", "--cached", "--", relative])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        super::restore_expected_executable_modes(&source, &expected, &context, &extracted).is_err()
+    );
+    drop(context);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn blob_batch_protocol_requires_exact_identity_size_and_delimiters() {
     let mut input = Cursor::new(b"opaque-id blob 5\n\0a\nb\xff\nanother-opaque-id blob 0\n\n");
     assert_eq!(
