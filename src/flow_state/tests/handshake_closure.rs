@@ -10,12 +10,17 @@ use crate::flow_state::HandshakeCommitAuthorityV1;
 use crate::flow_state::PendingHandshakeActivationV1;
 use crate::flow_state::PostManagerHandshakeV1;
 use crate::flow_state::PreparedReplyIdControlSendV1;
+use crate::flow_state::ReplyIdControlCompletionAuthorityV1;
 use crate::flow_state::ReplyIdControlSendCompletionV1;
 use crate::flow_state::ReplyIdHandshakeManagerCommitV1;
 use crate::flow_state::ReplyPayloadSendTaskV1;
 use crate::flow_state::TxHandshakeAckExecutionV1::Observed;
 use crate::flow_state::TxHandshakeAckRouteV1;
 use crate::flow_state::expire_reply_id_handshake_for_test;
+use crate::flow_state::handshake::{
+    BoundReplyIdControlSequenceRecordV1, HandshakeControlSequenceAttemptV1,
+    lease_due_handshake_control, record_handshake_control_sequence,
+};
 use crate::flow_state::publish_control_observation_fixture_v1;
 use crate::flow_state::runtime::bind_worker_publication_for_test;
 use crate::flow_state::send_due_control_at;
@@ -31,7 +36,7 @@ use crate::worker_support::ScriptedControlSendHarnessV1;
 use std::sync::Arc;
 
 #[test]
-fn delayed_ack_cancels_an_unsequenced_retry_without_reporting_lease_corruption() {
+fn delayed_ack_supersedes_exact_sequenced_retry_without_reporting_lease_corruption() {
     const INSTANCE: u64 = 0xbeef;
     let state = FlowRuntimeStateV1::new();
     state
@@ -57,6 +62,11 @@ fn delayed_ack_cancels_an_unsequenced_retry_without_reporting_lease_corruption()
         .reserve_due(&state)
         .expect("retry control scan")
         .expect("retry task");
+    assert_ne!(
+        retry.sequence(),
+        first.sequence(),
+        "retry owns a distinct sequence before the delayed ACK"
+    );
     let Observed(observation) = first
         .observe_peer_response()
         .expect("delayed scripted response retains exact receive evidence")
@@ -72,8 +82,39 @@ fn delayed_ack_cancels_an_unsequenced_retry_without_reporting_lease_corruption()
             .complete(&mut retry_transport)
             .expect("an ACK-winning retry race is not ownership corruption")
             .completion(),
-        super::ReplyIdControlSendCompletion::HandshakeAdvanced
+        super::ReplyIdControlSendCompletion::AcknowledgedLeaseSuperseded
     );
+}
+
+#[test]
+fn delayed_ack_cancels_an_unsequenced_retry_without_reporting_lease_corruption() {
+    let state = FlowRuntimeStateV1::new();
+    state
+        .begin_upstream_reply_id_handshake(2002, 0xbeef, 1, buffered_payload(b"first"))
+        .assert_started_for_test();
+    let first_due = Instant::now();
+    let mut transport = ScriptedControlSendHarnessV1::at(first_due, 0);
+    let Sent(first) = transport.execute_due(&state).expect("initial control send") else {
+        panic!("initial control send was not due");
+    };
+    let lease =
+        lease_due_handshake_control(&state.session_pool_tx, first_due + Duration::from_secs(1))
+            .expect("retry lease state")
+            .expect("unsequenced retry is due");
+    let retry = ReplyIdControlCompletionAuthorityV1::mint(&state).bind_unsequenced(lease);
+    let Observed(observation) = first.observe_peer_response().expect("exact delayed ACK") else {
+        panic!("delayed response was not an ACK");
+    };
+    assert!(matches!(
+        observation.into_parts().0,
+        ReplyIdHandshakeAck::Matched { .. }
+    ));
+    assert!(matches!(
+        record_handshake_control_sequence(retry, 77).expect("terminalize superseded lease"),
+        HandshakeControlSequenceAttemptV1::Resolved(
+            BoundReplyIdControlSequenceRecordV1::HandshakeAdvanced
+        )
+    ));
 }
 
 #[test]
