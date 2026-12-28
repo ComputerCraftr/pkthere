@@ -4,7 +4,7 @@ import io
 import json
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from ci.pkthere_ci.candidate_plan import candidate_plan_phase
 from ci.pkthere_ci.command_runner import CommandResult
 from ci.pkthere_ci.evidence.types import ArtifactIdentity
 from ci.pkthere_ci.platform_selection import (
@@ -199,6 +200,14 @@ def test_staged_executable_paths_fail_closed_against_candidate_manifest(
             config.staged_executable_path("renamed-unregistered-test-v71")
 
 
+@pytest.fixture
+def bounded_reality_plan(pytestconfig: pytest.Config) -> Iterator[None]:
+    """Capture once across all preflights, then recheck the tree on exit."""
+    with candidate_plan_phase(pytestconfig.rootpath):
+        yield
+
+
+@pytest.mark.usefixtures("bounded_reality_plan")
 def test_suites_and_exact_tests_use_separate_bounded_deadlines() -> None:
     calls: list[tuple[tuple[str, ...], float]] = []
     environments: list[dict[str, str]] = []
