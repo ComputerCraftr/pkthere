@@ -438,7 +438,6 @@ fn materialize_tooling(root: &Path, tree_oid: &str, destination: &Path) -> Resul
         return Ok(());
     }
     verify_tooling_checkout(root)?;
-    let source = root.join(super::VERIFIED_TOOLING_PATH);
     let target = destination.join(super::VERIFIED_TOOLING_PATH);
     if target.exists() {
         std::fs::remove_dir(&target)
@@ -453,7 +452,9 @@ fn materialize_tooling(root: &Path, tree_oid: &str, destination: &Path) -> Resul
     std::fs::write(&empty, []).map_err(|error| format!("create clone configuration: {error}"))?;
     let mut clone = Command::new("git");
     super::configuration::isolate_environment(&mut clone, &empty);
+    let (source_arg, target_arg) = tooling_clone_paths(root, destination)?;
     clone
+        .current_dir(root)
         .args([
             "-c",
             "protocol.file.allow=always",
@@ -463,8 +464,8 @@ fn materialize_tooling(root: &Path, tree_oid: &str, destination: &Path) -> Resul
             "--local",
             "--",
         ])
-        .arg(&source)
-        .arg(&target);
+        .arg(source_arg)
+        .arg(target_arg);
     run_checked(&mut clone, "clone local tooling object store")?;
     let mut checkout = Command::new("git");
     super::configuration::isolate_environment(&mut checkout, &empty);
@@ -477,18 +478,28 @@ fn materialize_tooling(root: &Path, tree_oid: &str, destination: &Path) -> Resul
             "core.fsmonitor=false",
         ])
         .arg("-c")
-        .arg(format!(
-            "core.hooksPath={}",
-            private
-                .path()
-                .parent()
-                .ok_or("missing private clone namespace")?
-                .join("no-hooks")
-                .display()
-        ))
+        .arg("core.hooksPath=.git/pkthere-no-hooks")
         .args(["checkout", "--detach", super::VERIFIED_TOOLING_COMMIT]);
     run_checked(&mut checkout, "checkout pinned tooling")?;
     verify_tooling_checkout(destination)
+}
+
+/// Git for Windows does not accept the verbatim paths returned by canonicalize
+/// as clone operands. The candidate is created beside the checkout, so pass
+/// relative paths without changing either filesystem identity.
+fn tooling_clone_paths(root: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
+    if root.parent() != destination.parent() {
+        return Err("candidate directory is not adjacent to its checkout".into());
+    }
+    let candidate = destination
+        .file_name()
+        .ok_or("candidate directory has no name")?;
+    Ok((
+        Path::new(".").join(super::VERIFIED_TOOLING_PATH),
+        Path::new("..")
+            .join(candidate)
+            .join(super::VERIFIED_TOOLING_PATH),
+    ))
 }
 
 pub(super) fn publish_tree_archive(
@@ -549,8 +560,36 @@ impl Drop for OwnedArchiveFile {
 
 #[cfg(test)]
 mod tooling_tests {
-    use super::verify_tooling_checkout;
+    use super::{tooling_clone_paths, verify_tooling_checkout};
     use crate::candidate::{VERIFIED_TOOLING_PATH, temporary_path};
+    use std::path::Path;
+
+    #[test]
+    fn tooling_clone_uses_relative_adjacent_paths() {
+        let root = Path::new("parent").join("checkout with spaces");
+        let candidate = Path::new("parent").join(".candidate with spaces");
+        let (source, target) = tooling_clone_paths(&root, &candidate).unwrap();
+        assert_eq!(source, Path::new(".").join(VERIFIED_TOOLING_PATH));
+        assert_eq!(
+            target,
+            Path::new("..")
+                .join(".candidate with spaces")
+                .join(VERIFIED_TOOLING_PATH)
+        );
+        assert!(!source.is_absolute() && !target.is_absolute());
+        assert!(tooling_clone_paths(&root, &Path::new("other").join("candidate")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tooling_clone_operands_do_not_contain_windows_verbatim_prefixes() {
+        let root = Path::new(r"\\?\D:\a\project\checkout");
+        let candidate = Path::new(r"\\?\D:\a\project\.candidate");
+        let (source, target) = tooling_clone_paths(root, candidate).unwrap();
+        assert_eq!(source, Path::new(r".\verified_tooling"));
+        assert_eq!(target, Path::new(r"..\.candidate\verified_tooling"));
+        assert!(!source.is_absolute() && !target.is_absolute());
+    }
 
     #[test]
     fn absent_or_non_repository_tooling_cannot_inherit_parent_repository() {
