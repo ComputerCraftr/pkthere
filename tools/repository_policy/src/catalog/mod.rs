@@ -510,6 +510,29 @@ fn contains_evidence_marker(syntax: &syn::File) -> bool {
     presence.0
 }
 
+// During the selector migration, legacy markers remain accepted only when
+// their selector equals the canonical identity. The selector-free form has the
+// same requirement for an unambiguous Cargo/module identity.
+fn authority_marker_fields<'a>(
+    marker: &'a str,
+    selector: Option<&str>,
+) -> Result<Vec<&'a str>, &'static str> {
+    let fields = marker.split('|').collect::<Vec<_>>();
+    if !matches!(fields.len(), 5 | 6)
+        || fields.iter().any(|field| field.is_empty())
+        || fields[0] != "pkthere-evidence"
+    {
+        return Err("malformed authority evidence marker");
+    }
+    let selector = selector
+        .filter(|selector| !selector.is_empty())
+        .ok_or("authority evidence has no exact test identity")?;
+    if fields.len() == 6 && fields[5] != selector {
+        return Err("authority selector does not name its exact test");
+    }
+    Ok(fields)
+}
+
 struct MarkerCollector<'a> {
     source: &'a RustSource,
     functions: Vec<FunctionRecord>,
@@ -532,15 +555,6 @@ impl<'a> MarkerCollector<'a> {
     }
 
     fn authority_row(&mut self, marker: &str, function: &FunctionRecord) {
-        let fields = marker.split('|').collect::<Vec<_>>();
-        if fields.len() != 6 || fields.iter().any(|field| field.is_empty()) {
-            self.errors.push(format!(
-                "{}::{}: malformed authority evidence marker",
-                self.source.relative().display(),
-                function.name
-            ));
-            return;
-        }
         let Some(owner) = evidence_owner(self.source) else {
             self.errors.push(format!(
                 "{}::{}: authority evidence has no unique Cargo owner",
@@ -549,15 +563,19 @@ impl<'a> MarkerCollector<'a> {
             ));
             return;
         };
-        if target_test_identity(self.source, owner, &local_identity(function)).as_deref()
-            != Some(fields[5])
-        {
-            self.errors.push(format!(
-                "{}::{}: authority selector does not name its exact test",
-                self.source.relative().display(),
-                function.name
-            ));
-        }
+        let selector = target_test_identity(self.source, owner, &local_identity(function));
+        let fields = match authority_marker_fields(marker, selector.as_deref()) {
+            Ok(fields) => fields,
+            Err(error) => {
+                self.errors.push(format!(
+                    "{}::{}: {error}",
+                    self.source.relative().display(),
+                    function.name
+                ));
+                return;
+            }
+        };
+        let Some(test_name) = selector else { return };
         if !has_test_attribute(function) {
             self.errors.push(format!(
                 "{}::{}: authority evidence owner is not a test",
@@ -594,7 +612,7 @@ impl<'a> MarkerCollector<'a> {
             invariant_id: fields[2],
             evidence_class: fields[3],
             scheduler: fields[4],
-            test_name: fields[5],
+            test_name: &test_name,
             source: &self.source.relative().to_string_lossy(),
             package: &owner.package,
             target_flag,
@@ -1166,5 +1184,37 @@ mod serialization_tests {
             "binding": "invoke", "execution_domain": "authority-model",
             "required_platforms": ["linux"], "ci_phase": "allocation"
         }));
+    }
+}
+
+#[cfg(test)]
+mod authority_marker_tests {
+    use super::authority_marker_fields;
+
+    #[test]
+    fn selector_free_authority_marker_requires_exact_derived_identity() {
+        let marker = "pkthere-evidence|renamed-proof|INVARIANT-7|production-core|loom";
+        assert!(authority_marker_fields(marker, Some("nested::renamed::proof")).is_ok());
+        assert!(authority_marker_fields(marker, None).is_err());
+        assert!(authority_marker_fields(marker, Some("")).is_err());
+        assert!(
+            authority_marker_fields("pkthere-evidence|id||production-core|loom", Some("proof"))
+                .is_err()
+        );
+        assert!(
+            authority_marker_fields(
+                "pkthere-evidence|id|invariant|production-core|loom|legacy|extra",
+                Some("proof")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn transitional_legacy_selector_must_equal_derived_identity() {
+        let marker = "pkthere-evidence|renamed-proof|INVARIANT-7|negative-control|loom|nested::renamed::proof";
+        assert!(authority_marker_fields(marker, Some("nested::renamed::proof")).is_ok());
+        assert!(authority_marker_fields(marker, Some("other::renamed::proof")).is_err());
+        assert!(authority_marker_fields(marker, None).is_err());
     }
 }
