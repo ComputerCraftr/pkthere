@@ -223,6 +223,10 @@ fn analyze_transition_bindings(
         .filter(|row| row.scheduler == "loom" && row.evidence_class == "production-core")
     {
         let Some(entry) = reachability.entry_function(positive) else {
+            errors.push(format!(
+                "{}::{}: ProductionCore evidence has no unique source-bound test entry",
+                positive.source, positive.test_name
+            ));
             continue;
         };
         let Some(domain) = loom_condition_requirements(&entry.context_attributes) else {
@@ -628,6 +632,21 @@ mod tests {
         rows[0].test_name = format!("{scope}::positive");
         rows[1].test_name = format!("{scope}::negative");
         analyze_transition_bindings(&rows, &reachability, &owners)
+    }
+
+    #[test]
+    fn missing_or_ambiguous_renamed_model_entry_cannot_silently_pass() {
+        for source in [
+            "#[cfg(test)] mod suite { #[test] fn different() {} }",
+            "#[cfg(test)] mod suite { #[cfg(feature = \"one\")] #[test] fn positive() {} #[cfg(feature = \"two\")] #[test] fn positive() {} }",
+        ] {
+            let (errors, _) = fixture_analysis(source, "exact invalidation");
+            assert!(
+                errors.iter().any(|error| error
+                    .contains("ProductionCore evidence has no unique source-bound test entry")),
+                "missing or ambiguous production entry must fail closed: {errors:?}"
+            );
+        }
     }
 
     #[test]
