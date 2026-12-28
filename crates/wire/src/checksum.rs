@@ -129,7 +129,9 @@ const fn fold64_16(mut sum: u64) -> u16 {
     sum = (sum & u32::MAX as u64) + (sum >> 32);
     sum = (sum & WORD_LO_U64) + (sum >> 16);
     sum = (sum & WORD_LO_U64) + (sum >> 16);
-    sum as u16
+    // After the folds every set bit is within the low 16 bits.
+    let bytes = sum.to_le_bytes();
+    u16::from_le_bytes([bytes[0], bytes[1]])
 }
 
 /// Swap the byte order of an accumulated RFC 1071 sum.

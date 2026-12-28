@@ -159,3 +159,16 @@ fn production_ipv6_kernel_matches_independent_scalar_oracle() {
         }
     }
 }
+#[test]
+fn byte_masks_and_protocol_selection_preserve_byte_boundaries() {
+    let bytes = [0xff, 0x80];
+    assert_eq!(super::byte_at(&bytes, 0, 1), 0xff);
+    assert_eq!(super::byte_at(&bytes, 1, 1), 0x80);
+    assert_eq!(super::byte_at(&bytes, 2, 1), 0);
+    assert_eq!(super::byte_at(&bytes, 1, 0), 0);
+
+    let direct = super::parse_ipv6_transport_evidence(255, 1, 0, 0, 40, 0, 0);
+    let extended = super::parse_ipv6_transport_evidence(0, 1, 1, 255, 48, 1, 0);
+    assert_eq!(direct.protocol.to_le_bytes()[0], 255);
+    assert_eq!(extended.protocol.to_le_bytes()[0], 255);
+}

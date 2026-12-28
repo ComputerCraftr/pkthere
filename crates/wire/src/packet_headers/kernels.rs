@@ -297,7 +297,8 @@ pub(crate) const fn parse_ipv4_icmp_network(
     }
     let length_ok = structural_ok;
     let base_ok = structural_ok & length_ok;
-    let proto = byte_at(b, IPV4_PROTO_OFF, base_ok) as usize;
+    let proto_byte = byte_at(b, IPV4_PROTO_OFF, base_ok);
+    let proto = proto_byte as usize;
     let frag_hi = byte_at(b, IPV4_FRAG_HI_OFF, base_ok);
     let frag_lo = byte_at(b, IPV4_FRAG_LO_OFF, base_ok);
     let fragmented = ipv4_fragment_mask(frag_hi, frag_lo, base_ok);
@@ -307,7 +308,7 @@ pub(crate) const fn parse_ipv4_icmp_network(
         source: parse_ipv4_at(b, IPV4_SRC_IP_OFF, base_ok),
         destination: parse_ipv4_at(b, IPV4_DST_IP_OFF, base_ok),
         ipv6_flow_label: None,
-        protocol: proto as u8,
+        protocol: proto_byte,
         packet_end,
         transport_offset: ihl,
     };
@@ -421,7 +422,8 @@ pub(crate) const fn parse_ipv6_icmp_network(payload: &[u8]) -> NetworkParseOutco
         source: parse_ipv6_at(b, IPV6_SRC_IP_OFF, base_ok),
         destination: parse_ipv6_at(b, IPV6_DST_IP_OFF, base_ok),
         ipv6_flow_label: Some(parse_ipv6_flow_label(b, base_ok)),
-        protocol: transport.protocol as u8,
+        // Both selected protocol values originate in a single header byte.
+        protocol: transport.protocol.to_le_bytes()[0],
         packet_end,
         transport_offset: transport.offset,
     };
@@ -490,7 +492,8 @@ const fn ipv6_unsupported_base(
             source: parse_ipv6_at(b, IPV6_SRC_IP_OFF, 1),
             destination: parse_ipv6_at(b, IPV6_DST_IP_OFF, 1),
             ipv6_flow_label: Some(parse_ipv6_flow_label(b, 1)),
-            protocol: protocol as u8,
+            // The caller supplies the byte read from the IPv6 header.
+            protocol: protocol.to_le_bytes()[0],
             packet_end,
             transport_offset: IPV6_MIN_LEN,
         },
@@ -749,8 +752,9 @@ const fn read_be64(buf: &[u8], off: usize, ok: usize) -> u64 {
 const fn byte_at(buf: &[u8], off: usize, ok: usize) -> u8 {
     // Keep every read safe even if an upstream candidate mask is stale.
     // Invalid reads select the guaranteed byte at index zero and mask it out.
-    let valid = ((ok != 0) as usize) & ((off < buf.len()) as usize);
-    let mask = 0u8.wrapping_sub(valid as u8);
+    let valid_read = (ok != 0) & (off < buf.len());
+    let valid = valid_read as usize;
+    let mask = 0u8.wrapping_sub(valid_read as u8);
     buf[off * valid] & mask
 }
 
