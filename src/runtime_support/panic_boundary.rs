@@ -2,6 +2,47 @@ use super::{ShutdownControllerV1, ThreadRole, ThreadTerminalEvidenceV1};
 use crate::authority::SealedConsumingTransactionV1;
 use crate::shutdown_publication::WorkerStartedGenerationSourceV1;
 
+// The ordering transaction is private: implementations are the concrete
+// supervised terminal and returned resources, plus the Loom model below.
+trait DeferredReadinessResolutionV1: Sized {
+    fn resolve_readiness(self) -> Self;
+}
+
+trait SupervisedTerminalPublicationV1 {
+    type Returned: DeferredReadinessResolutionV1;
+
+    fn publish(self) -> Self::Returned;
+}
+
+fn publish_terminal_then_resolve_readiness_v1<Publication>(
+    publication: Publication,
+) -> Publication::Returned
+where
+    Publication: SupervisedTerminalPublicationV1,
+{
+    publication.publish().resolve_readiness()
+}
+
+impl DeferredReadinessResolutionV1 for crate::app_runtime::ReturnedWorkerResourcesV1 {
+    fn resolve_readiness(mut self) -> Self {
+        self.resolve_failed_startup();
+        self
+    }
+}
+
+impl SupervisedTerminalPublicationV1 for ThreadTerminalEvidenceV1<'_> {
+    type Returned = crate::app_runtime::ReturnedWorkerResourcesV1;
+
+    fn publish(mut self) -> Self::Returned {
+        let returned = std::mem::replace(
+            &mut self.returned_resources,
+            crate::app_runtime::ReturnedWorkerResourcesV1::none(),
+        );
+        self.complete();
+        returned
+    }
+}
+
 /// Outermost lexical terminal owner for every successfully started supervised
 /// thread. Unwind publishes the exact slot's fixed panic-abandonment outcome;
 /// it never runs the role's normal resource cleanup.
@@ -99,16 +140,8 @@ impl ThreadTerminalEvidenceV1<'_> {
 
     /// Preserve physical owners across terminal publication and the thread
     /// join. No forwarding-thread refcount decrement occurs on this path.
-    pub(super) fn complete_for_supervisor(
-        mut self,
-    ) -> crate::app_runtime::ReturnedWorkerResourcesV1 {
-        let mut returned = std::mem::replace(
-            &mut self.returned_resources,
-            crate::app_runtime::ReturnedWorkerResourcesV1::none(),
-        );
-        self.complete();
-        returned.resolve_failed_startup();
-        returned
+    pub(super) fn complete_for_supervisor(self) -> crate::app_runtime::ReturnedWorkerResourcesV1 {
+        publish_terminal_then_resolve_readiness_v1(self)
     }
 }
 
@@ -166,5 +199,94 @@ impl Drop for PanicTerminalGuardV1<'_> {
             return;
         }
         self.publish_thread_panic_abandonment();
+    }
+}
+
+#[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
+mod ordering_loom {
+    use super::{
+        DeferredReadinessResolutionV1, SupervisedTerminalPublicationV1,
+        publish_terminal_then_resolve_readiness_v1,
+    };
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct PublicationStateV1 {
+        first_cause: AtomicUsize,
+        failed_readiness: AtomicBool,
+    }
+
+    struct ModeledTerminalV1(Arc<PublicationStateV1>);
+    struct ModeledReturnedV1(Arc<PublicationStateV1>);
+
+    impl SupervisedTerminalPublicationV1 for ModeledTerminalV1 {
+        type Returned = ModeledReturnedV1;
+
+        fn publish(self) -> Self::Returned {
+            let _ = self
+                .0
+                .first_cause
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+            ModeledReturnedV1(self.0)
+        }
+    }
+
+    impl DeferredReadinessResolutionV1 for ModeledReturnedV1 {
+        fn resolve_readiness(self) -> Self {
+            self.0.failed_readiness.store(true, Ordering::Release);
+            self
+        }
+    }
+
+    fn run_ordering_model(weakened: bool) {
+        loom::model(move || {
+            let state = Arc::new(PublicationStateV1 {
+                first_cause: AtomicUsize::new(0),
+                failed_readiness: AtomicBool::new(false),
+            });
+            let producer_state = Arc::clone(&state);
+            let producer = loom::thread::spawn(move || {
+                if weakened {
+                    // Exact negative: the former owner released readiness before
+                    // its terminal publication and allowed startup to race it.
+                    ModeledReturnedV1(Arc::clone(&producer_state)).resolve_readiness();
+                    loom::thread::yield_now();
+                    ModeledTerminalV1(producer_state).publish();
+                } else {
+                    publish_terminal_then_resolve_readiness_v1(ModeledTerminalV1(producer_state));
+                }
+            });
+            let observer_state = Arc::clone(&state);
+            let observer = loom::thread::spawn(move || {
+                if observer_state.failed_readiness.load(Ordering::Acquire) {
+                    let _ = observer_state.first_cause.compare_exchange(
+                        0,
+                        2,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+            });
+            producer.join().expect("join terminal publisher");
+            observer.join().expect("join readiness observer");
+            assert_eq!(
+                state.first_cause.load(Ordering::Acquire),
+                1,
+                "worker cause must publish before failed readiness"
+            );
+        });
+    }
+
+    #[test]
+    #[doc = "pkthere-evidence|startup-terminal-before-readiness-release|SUPERVISED-THREAD-UNWIND-FINALITY-001|production-core|loom"]
+    fn startup_terminal_publication_precedes_failed_readiness() {
+        run_ordering_model(false);
+    }
+
+    #[test]
+    #[should_panic(expected = "worker cause must publish before failed readiness")]
+    #[doc = "pkthere-evidence|startup-readiness-before-terminal-control|SUPERVISED-THREAD-UNWIND-FINALITY-001|negative-control|loom"]
+    fn weakened_startup_readiness_before_terminal_loses_exact_cause() {
+        run_ordering_model(true);
     }
 }
