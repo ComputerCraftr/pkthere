@@ -19,47 +19,54 @@ const MODELED_TRANSACTION_STACK_BYTES: usize = 2 * 1024 * 1024;
 #[doc = "pkthere-evidence|handshake-old-ack-new-lease-receipt|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_old_ack_mints_receipt_for_the_newer_in_flight_lease() {
     loom::model(|| {
-        let now = Instant::now();
-        let mut owner = ControlSendV1::new(7, now, now + Duration::from_secs(5));
-        let first = owner
-            .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
-            .expect("first state")
-            .expect("first due");
-        let first = owner.record_sequence(first, 17).expect("first sequence");
-        assert!(
-            owner
-                .bind_terminal(submitted(first, now))
-                .terminalize()
-                .expect("first completion")
-                .applied()
-        );
-        let second = owner
-            .lease_due(now + Duration::from_secs(1), MAX_HANDSHAKE_RETRY_ATTEMPTS)
-            .expect("retry state")
-            .expect("retry due");
-        let second = owner.record_sequence(second, 18).expect("retry sequence");
-        let mut ledger = AcknowledgedLeaseLedgerV1::new();
-        assert!(
-            owner
-                .accept_acknowledged_sequence_with_ledger(17, &mut ledger, 2)
-                .expect("old ACK")
-        );
-        let terminal = submitted(second, now + Duration::from_secs(1));
-        assert!(
-            ledger.consume_exact_for_model(&terminal, 2),
-            "old ACK must bind the displaced current lease, not its own sequence"
-        );
-        assert!(
-            !ledger.consume_exact_for_model(&terminal, 2),
-            "receipt must be consumed once"
-        );
-        assert!(
-            !owner
-                .bind_terminal(terminal)
-                .terminalize()
-                .expect("obsolete completion")
-                .applied()
-        );
+        thread::Builder::new()
+            .stack_size(MODELED_TRANSACTION_STACK_BYTES)
+            .spawn(|| {
+                let now = Instant::now();
+                let mut owner = ControlSendV1::new(7, now, now + Duration::from_secs(5));
+                let first = owner
+                    .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
+                    .expect("first state")
+                    .expect("first due");
+                let first = owner.record_sequence(first, 17).expect("first sequence");
+                assert!(
+                    owner
+                        .bind_terminal(submitted(first, now))
+                        .terminalize()
+                        .expect("first completion")
+                        .applied()
+                );
+                let second = owner
+                    .lease_due(now + Duration::from_secs(1), MAX_HANDSHAKE_RETRY_ATTEMPTS)
+                    .expect("retry state")
+                    .expect("retry due");
+                let second = owner.record_sequence(second, 18).expect("retry sequence");
+                let mut ledger = AcknowledgedLeaseLedgerV1::new();
+                assert!(
+                    owner
+                        .accept_acknowledged_sequence_with_ledger(17, &mut ledger, 2)
+                        .expect("old ACK")
+                );
+                let terminal = submitted(second, now + Duration::from_secs(1));
+                assert!(
+                    ledger.consume_exact_for_model(&terminal, 2),
+                    "old ACK must bind the displaced current lease, not its own sequence"
+                );
+                assert!(
+                    !ledger.consume_exact_for_model(&terminal, 2),
+                    "receipt must be consumed once"
+                );
+                assert!(
+                    !owner
+                        .bind_terminal(terminal)
+                        .terminalize()
+                        .expect("obsolete completion")
+                        .applied()
+                );
+            })
+            .expect("spawn ACK receipt owner")
+            .join()
+            .expect("join ACK receipt owner");
     });
 }
 
@@ -67,55 +74,62 @@ fn production_old_ack_mints_receipt_for_the_newer_in_flight_lease() {
 #[doc = "pkthere-evidence|handshake-ack-winner-exact-lease|HANDSHAKE-CONTROL-SEND-001|production-core|loom"]
 fn production_ack_winner_receipt_rejects_foreign_completion_and_is_consumed_once() {
     loom::model(|| {
-        let now = Instant::now();
-        let mut first = ControlSendV1::new(41, now, now + Duration::from_secs(4));
-        let mut foreign = ControlSendV1::new(42, now, now + Duration::from_secs(4));
-        let first_attempt = first
-            .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
-            .expect("first lease state")
-            .expect("first lease due");
-        let foreign_attempt = foreign
-            .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
-            .expect("foreign lease state")
-            .expect("foreign lease due");
-        let first_attempt = first
-            .record_sequence(first_attempt, 77)
-            .expect("first sequence");
-        let foreign_attempt = foreign
-            .record_sequence(foreign_attempt, 77)
-            .expect("foreign sequence");
-        let mut ledger = AcknowledgedLeaseLedgerV1::new();
-        assert!(
-            first
-                .accept_acknowledged_sequence_with_ledger(77, &mut ledger, 3)
-                .expect("exact ACK")
-        );
-        first
-            .reset_for_new_transaction(now, now + Duration::from_secs(4))
-            .expect("ACK-winning storage may be rearmed");
-        let foreign_terminal = submitted(foreign_attempt, now);
-        assert!(!ledger.consume_exact_for_model(&foreign_terminal, 3));
-        assert!(
-            foreign
-                .bind_terminal(foreign_terminal)
-                .terminalize()
-                .expect("foreign completion")
-                .applied()
-        );
-        let exact = submitted(first_attempt, now);
-        assert!(
-            !ledger.consume_exact_for_model(&exact, 4),
-            "foreign flow epoch cannot consume receipt"
-        );
-        assert!(ledger.consume_exact_for_model(&exact, 3));
-        assert!(!ledger.consume_exact_for_model(&exact, 3));
-        assert!(
-            !first
-                .bind_terminal(exact)
-                .terminalize()
-                .expect("delayed completion")
-                .applied()
-        );
+        thread::Builder::new()
+            .stack_size(MODELED_TRANSACTION_STACK_BYTES)
+            .spawn(|| {
+                let now = Instant::now();
+                let mut first = ControlSendV1::new(41, now, now + Duration::from_secs(4));
+                let mut foreign = ControlSendV1::new(42, now, now + Duration::from_secs(4));
+                let first_attempt = first
+                    .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
+                    .expect("first lease state")
+                    .expect("first lease due");
+                let foreign_attempt = foreign
+                    .lease_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS)
+                    .expect("foreign lease state")
+                    .expect("foreign lease due");
+                let first_attempt = first
+                    .record_sequence(first_attempt, 77)
+                    .expect("first sequence");
+                let foreign_attempt = foreign
+                    .record_sequence(foreign_attempt, 77)
+                    .expect("foreign sequence");
+                let mut ledger = AcknowledgedLeaseLedgerV1::new();
+                assert!(
+                    first
+                        .accept_acknowledged_sequence_with_ledger(77, &mut ledger, 3)
+                        .expect("exact ACK")
+                );
+                first
+                    .reset_for_new_transaction(now, now + Duration::from_secs(4))
+                    .expect("ACK-winning storage may be rearmed");
+                let foreign_terminal = submitted(foreign_attempt, now);
+                assert!(!ledger.consume_exact_for_model(&foreign_terminal, 3));
+                assert!(
+                    foreign
+                        .bind_terminal(foreign_terminal)
+                        .terminalize()
+                        .expect("foreign completion")
+                        .applied()
+                );
+                let exact = submitted(first_attempt, now);
+                assert!(
+                    !ledger.consume_exact_for_model(&exact, 4),
+                    "foreign flow epoch cannot consume receipt"
+                );
+                assert!(ledger.consume_exact_for_model(&exact, 3));
+                assert!(!ledger.consume_exact_for_model(&exact, 3));
+                assert!(
+                    !first
+                        .bind_terminal(exact)
+                        .terminalize()
+                        .expect("delayed completion")
+                        .applied()
+                );
+            })
+            .expect("spawn ACK receipt owner")
+            .join()
+            .expect("join ACK receipt owner");
     });
 }
 
