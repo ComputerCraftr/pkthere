@@ -12,11 +12,11 @@ fn fold_oracle(mut sum: u64) -> u16 {
 
 fn checksum_oracle(bytes: &[u8]) -> u16 {
     let mut sum = 0u64;
-    let mut chunks = bytes.chunks_exact(2);
-    for word in &mut chunks {
-        sum += u64::from(u16::from_be_bytes([word[0], word[1]]));
+    let (chunks, remainder) = bytes.as_chunks::<2>();
+    for word in chunks {
+        sum += u64::from(u16::from_be_bytes(*word));
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = remainder {
         sum += u64::from(*last) << 8;
     }
     while sum >> 16 != 0 {
