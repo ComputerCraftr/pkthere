@@ -9,6 +9,7 @@ import subprocess
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.candidate_plan import (
     LocalExecutionOperation,
@@ -422,9 +423,10 @@ class TestRunner(RealityRunnerMixin):
         if not isinstance(rows, list) or not rows:
             raise RuntimeError("Miri operation has no evidence owners")
         selections: list[MiriBoundarySelection] = []
-        for row in rows:
-            if not isinstance(row, dict):
+        for value in cast(list[object], rows):
+            if not isinstance(value, dict):
                 raise TypeError("Miri evidence row is malformed")
+            row = cast(dict[str, object], value)
             label, package, flag, target, test = (
                 row.get(key)
                 for key in (
@@ -552,9 +554,10 @@ class TestRunner(RealityRunnerMixin):
                     "operation receipt owner is unexpected or duplicated"
                 )
             matching = [
-                row
-                for row in evidence
-                if isinstance(row, dict) and row.get("evidence_id") == owner
+                cast(dict[str, object], row)
+                for row in cast(list[object], evidence)
+                if isinstance(row, dict)
+                and cast(dict[str, object], row).get("evidence_id") == owner
             ]
             if len(matching) != 1:
                 raise RuntimeError("operation receipt has no unique evidence row")
@@ -649,10 +652,11 @@ class TestRunner(RealityRunnerMixin):
         }
         owners: set[tuple[str, str, str]] = set()
         future: set[str] = set()
-        rows = (*evidence, *allocations)
-        for row in rows:
-            if not isinstance(row, dict):
+        rows = (*cast(list[object], evidence), *cast(list[object], allocations))
+        for value in rows:
+            if not isinstance(value, dict):
                 raise TypeError("local commit readiness owner is malformed")
+            row = cast(dict[str, object], value)
             identity = row.get("evidence_id", row.get("owner_id"))
             phase = row.get("ci_phase")
             if (
@@ -697,10 +701,11 @@ class TestRunner(RealityRunnerMixin):
             future.update(platforms - local_platforms)
         if len(owners) != sum(
             len(
-                execution_owner_platforms(plan, row)
+                execution_owner_platforms(plan, cast(dict[str, object], row))
                 & (
                     {NativePlatform.LINUX.value}
-                    if row.get("execution_isolation") == "alpine-musl"
+                    if cast(dict[str, object], row).get("execution_isolation")
+                    == "alpine-musl"
                     else {self.platform.value}
                 )
             )
@@ -727,16 +732,17 @@ class TestRunner(RealityRunnerMixin):
             or not isinstance(rows, list)
         ):
             raise TypeError("execution owner has no generated workflow domain")
-        matches = []
-        for row in rows:
-            if not isinstance(row, dict):
+        matches: list[str] = []
+        for value in cast(list[object], rows):
+            if not isinstance(value, dict):
                 raise TypeError("execution-domain workflow owner is malformed")
+            row = cast(dict[str, object], value)
             platforms = row.get("required_platforms")
             if (
                 row.get("execution_domain") == domain
                 and row.get("ci_phase") == phase
                 and isinstance(platforms, list)
-                and platform in platforms
+                and platform in cast(list[object], platforms)
             ):
                 workflow_owner = row.get("workflow_owner")
                 if not isinstance(workflow_owner, str) or not workflow_owner:
@@ -758,14 +764,17 @@ class TestRunner(RealityRunnerMixin):
         allocations = plan.get("allocation_evidence")
         if not isinstance(evidence, list) or not isinstance(allocations, list):
             raise TypeError("candidate plan has no evidence owner graph")
-        owner_rows = (*evidence, *allocations)
+        owner_rows = (*cast(list[object], evidence), *cast(list[object], allocations))
         rows: list[dict[str, str]] = []
         for identity, platform, executor in sorted(owners):
             matches = [
-                row
+                cast(dict[str, object], row)
                 for row in owner_rows
                 if isinstance(row, dict)
-                and row.get("evidence_id", row.get("owner_id")) == identity
+                and cast(dict[str, object], row).get(
+                    "evidence_id", cast(dict[str, object], row).get("owner_id")
+                )
+                == identity
             ]
             if len(matches) != 1:
                 raise RuntimeError(
@@ -793,6 +802,7 @@ class TestRunner(RealityRunnerMixin):
             manifest: object = json.loads(manifest_bytes)
             if not isinstance(manifest, dict):
                 raise TypeError("staged Alpine candidate manifest is malformed")
+            manifest = cast(dict[str, object], manifest)
             plan = load_catalog(candidate_plan_path(ROOT))
             for field in ("candidate_tree", "runtime_tree", "object_format"):
                 if manifest.get(field) != plan.get(field):
@@ -952,6 +962,7 @@ class TestRunner(RealityRunnerMixin):
         raw: object = json.loads(manifest.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise TypeError("Alpine candidate manifest is not an object")
+        raw = cast(dict[str, object], raw)
         candidate_tree = raw.get("candidate_tree")
         runtime_tree = raw.get("runtime_tree")
         object_format = raw.get("object_format")
