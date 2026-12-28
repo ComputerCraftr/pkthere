@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ci.pkthere_ci.timing import ARTIFACT_BUILD_TIMEOUT_SECONDS, load_ci_tool_versions
+from verified_tooling.build_policy import rust_quality
 from verified_tooling.process.python_process import python_argv
 
 WORKSPACE_TARGETS = ("--workspace", "--lib", "--bins", "--tests")
@@ -196,23 +197,8 @@ def quality_commands(
     tools = load_ci_tool_versions(root)
     quality_python = _quality_venv_python(root)
     isolated = python_argv("isolated", "-m", executable=quality_python)
-    strict = (
-        "-D",
-        "warnings",
-        "-D",
-        "clippy::unwrap_used",
-        "-D",
-        "clippy::expect_used",
-        "-D",
-        "clippy::panic",
-        "-D",
-        "clippy::unreachable",
-        "-D",
-        "clippy::todo",
-        "-D",
-        "clippy::unimplemented",
-        "-D",
-        "clippy::large_enum_variant",
+    policy = rust_quality.load_policy(
+        Path(rust_quality.__file__).with_suffix(".toml").read_bytes()
     )
     commands = [
         CommandSpec(
@@ -237,25 +223,22 @@ def quality_commands(
             ),
         ),
     ]
-    for package, target in (
-        ("pkthere", ("--bin", "pkthere")),
-        ("pkthere-socket-policy", ("--lib",)),
-        ("pkthere-wire", ("--lib",)),
+    for scope in (
+        rust_quality.CargoScope("pkthere", "bin", "pkthere"),
+        rust_quality.CargoScope("pkthere-socket-policy", "lib"),
+        rust_quality.CargoScope("pkthere-wire", "lib"),
     ):
         commands.append(
             CommandSpec(
-                f"Deny production panic surfaces in {package}",
-                (
-                    "cargo",
-                    "clippy",
-                    "--locked",
-                    "-p",
-                    package,
-                    *target,
-                    "--all-features",
-                    "--no-deps",
-                    "--",
-                    *strict,
+                f"Deny production panic surfaces in {scope.package}",
+                tuple(
+                    rust_quality.clippy_argv(
+                        policy,
+                        root / "Cargo.toml",
+                        "production",
+                        all_features=True,
+                        scope=scope,
+                    )
                 ),
             )
         )

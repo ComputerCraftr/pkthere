@@ -17,6 +17,7 @@ from ci.pkthere_ci.cargo import (
     cargo_messages,
     resolve_test_executable,
 )
+from ci.pkthere_ci.ci_commands import QualityInventory, quality_commands
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 
 
@@ -254,3 +255,31 @@ def test_benchmark_discovery_rejects_duplicate_target_identity() -> None:
     )
     with pytest.raises(RuntimeError, match="duplicate Cargo benchmark"):
         cargo_benchmark_targets(metadata)
+
+
+def test_production_lints_cover_each_shipped_target_with_shared_strict_policy() -> None:
+    root = Path(__file__).resolve().parents[2]
+    commands = [
+        spec.arguments
+        for spec in quality_commands(root, QualityInventory((), (), ()))
+        if "clippy" in spec.arguments and "-p" in spec.arguments
+    ]
+    assert len(commands) == 3
+    targets = set()
+    for argv in commands:
+        package = argv[argv.index("-p") + 1]
+        target = argv[argv.index("--bin") + 1] if "--bin" in argv else None
+        assert target or "--lib" in argv
+        targets.add((package, target))
+        assert {"--locked", "--all-features", "--no-deps"} <= set(argv)
+        flags = argv[argv.index("--") + 1 :]
+        levels = dict(zip(flags[1::2], flags[::2], strict=True))
+        assert levels["warnings"] == "-D"
+        assert levels["clippy::panic"] == "-D"
+        assert levels["clippy::cast_possible_truncation"] == "-D"
+        assert levels["clippy::undocumented_unsafe_blocks"] == "-F"
+    assert targets == {
+        ("pkthere", "pkthere"),
+        ("pkthere-socket-policy", None),
+        ("pkthere-wire", None),
+    }

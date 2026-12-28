@@ -3,7 +3,7 @@ use crate::InventoryViolation;
 use std::path::Path;
 
 pub(crate) const VERIFIED_TOOLING_PATH: &str = "verified_tooling";
-pub(super) const VERIFIED_TOOLING_COMMIT: &str = "42a4e226ba6ca01f67ec0b609f6b96301fd21280";
+pub(super) const VERIFIED_TOOLING_COMMIT: &str = "e6a8d076739e1f8579ccc542577332177ddef011";
 const MODULES: &[u8] = b"[submodule \"verified_tooling\"]\n\tpath = verified_tooling\n\turl = https://github.com/ComputerCraftr/verified-tooling.git\n";
 
 /// Validate the actual Git blobs before materializing a candidate. The donor
