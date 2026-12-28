@@ -17,6 +17,7 @@ fn is_standard_control_macro(name: &str) -> bool {
             | "assert_ne"
             | "assert"
             | "matches"
+            | "vec"
             | "panic"
             | "todo"
             | "unimplemented"
@@ -937,7 +938,8 @@ impl<'a> ProvenCallResolver<'a> {
                     };
                     ancestor = parent;
                 }
-                return Some([vec!["core".into()], path].concat());
+                let origin = if first == "vec" { "std" } else { "core" };
+                return Some([vec![origin.into()], path].concat());
             }
             return None;
         }

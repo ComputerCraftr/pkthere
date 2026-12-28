@@ -42,18 +42,32 @@ impl Execution<'_, '_> {
         environment: &mut Environment,
         measured: bool,
     ) -> Value {
-        if self
-            .macro_path(function, expression, environment)
-            .is_some_and(|path| {
-                matches!(
-                    path.iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .as_slice(),
-                    ["std" | "core", "matches"]
-                )
-            })
-        {
+        let path = self.macro_path(function, expression, environment);
+        let path = path
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if matches!(path.as_slice(), ["std", "vec"]) {
+            // List elements execute eagerly, in order. The repeat form has
+            // distinct Clone semantics and is deliberately not inferred here.
+            let Ok(items) =
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                    .parse2(expression.tokens.clone())
+            else {
+                environment.stopped = true;
+                return Value::Unknown;
+            };
+            for item in items {
+                self.expression(function, &item, environment, measured);
+                if self.halted || environment.stopped {
+                    break;
+                }
+            }
+            return Value::Unknown;
+        }
+        if matches!(path.as_slice(), ["std" | "core", "matches"]) {
             let parse = |input: syn::parse::ParseStream<'_>| {
                 let value = input.parse::<syn::Expr>()?;
                 input.parse::<syn::Token![,]>()?;

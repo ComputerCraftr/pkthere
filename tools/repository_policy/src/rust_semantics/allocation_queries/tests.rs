@@ -1200,3 +1200,27 @@ fn exact_option_presence_only_selects_its_proven_branch() {
         );
     }
 }
+
+#[test]
+fn allocation_vector_setup_requires_eager_unshadowed_elements() {
+    for proof in [
+        "#[test] fn proof() { let items = vec![Active::mint(),]; measured(|| Active.execute()); }",
+        "use std::vec as collect_items; #[test] fn proof() { let items = collect_items![1, 2]; measured(|| Active.execute()); }",
+    ] {
+        assert!(binds(proof, "invoke"), "{proof}");
+    }
+    for setup in [
+        "let items = vec![return];",
+        "let items = vec![panic!(), Active.execute()];",
+        "let items = vec![1; 2];",
+        "macro_rules! vec { ($($items:tt)*) => { return; } } vec![1];",
+    ] {
+        assert!(
+            !binds(
+                &format!("#[test] fn proof() {{ {setup} measured(|| Active.execute()); }}"),
+                "invoke"
+            ),
+            "{setup}"
+        );
+    }
+}
