@@ -1540,11 +1540,21 @@ class TestRunner(RealityRunnerMixin):
             loom_owners = (*loom[0], *loom[1])
             all_owners = (*native_owners, *loom_owners)
             identities = {owner.evidence_id for owner in all_owners}
+            native_selectors = {
+                (owner.package, owner.target_flag, owner.target_name, owner.test_name)
+                for owner in native_owners
+            }
+            loom_selectors = {
+                (owner.package, owner.target_flag, owner.target_name, owner.test_name)
+                for owner in loom_owners
+            }
             if (
                 not native_owners
                 or not loom_owners
                 or any(not identity for identity in identities)
                 or len(identities) != len(all_owners)
+                or len(native_selectors) != len(native_owners)
+                or len(loom_selectors) != len(loom_owners)
                 or any(
                     owner.scheduler is not TestScheduler.NATIVE
                     for owner in native_owners

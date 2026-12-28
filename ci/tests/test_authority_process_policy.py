@@ -40,10 +40,10 @@ def successful_rust_test_output(test_names: tuple[str, ...]) -> str:
     return f"running {count} tests\n{details}\ntest result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
 
 
-@pytest.mark.parametrize("omit_completion", [False, True])
+@pytest.mark.parametrize("outcome", ["pass", "missing", "failed-exit"])
 def test_miri_runs_each_boundary_once_with_exact_completion(
     tmp_path: Path,
-    omit_completion: bool,
+    outcome: str,
     noncandidate_runner_environment: None,
 ) -> None:
     selections = tuple(
@@ -63,9 +63,13 @@ def test_miri_runs_each_boundary_once_with_exact_completion(
         assert harness[:2] == ("--exact", "--nocapture")
         selected = harness[2:]
         observed.append(selected)
-        completed = selected[:-1] if omit_completion else selected
+        completed = selected[:-1] if outcome == "missing" else selected
         return CommandResult(
-            command, 0, successful_rust_test_output(completed), "", 0.1
+            command,
+            101 if outcome == "failed-exit" else 0,
+            successful_rust_test_output(completed),
+            "",
+            0.1,
         )
 
     runner = TestRunner(tmp_path / "miri-fixture.log", platform=NativePlatform.MACOS)
@@ -75,8 +79,13 @@ def test_miri_runs_each_boundary_once_with_exact_completion(
         patch.object(runner, "_run", side_effect=execute),
         patch.object(runner, "_record_cargo_execution_receipt") as record_receipt,
     ):
-        if omit_completion:
-            with pytest.raises(RuntimeError, match="executed set differs"):
+        if outcome != "pass":
+            reason = (
+                "executed set differs"
+                if outcome == "missing"
+                else "process exited with status"
+            )
+            with pytest.raises(RuntimeError, match=reason):
                 runner.miri_boundaries()
             record_receipt.assert_not_called()
         else:
@@ -123,68 +132,15 @@ def test_miri_rejects_duplicate_owner_across_different_targets() -> None:
         miri_batches((replace(first, test_name=""),))
 
 
-@pytest.mark.parametrize("exit_code", [1, 101, -9])
-@pytest.mark.parametrize("cargo_owned", [False, True])
-def test_test_completion_cannot_override_nonzero_process_status(
-    tmp_path: Path, exit_code: int, cargo_owned: bool
-) -> None:
-    result = CommandResult(
-        ("synthetic-test",),
-        exit_code,
-        successful_rust_test_output(("nested::case",)),
-        "",
-        0.1,
-    )
-    runner = TestRunner(tmp_path / "test.log")
-    operation = (
-        runner._require_cargo_test_execution
-        if cargo_owned
-        else runner._require_test_execution
-    )
-    with (
-        patch.object(runner, "_record_cargo_execution_receipt") as cargo_receipt,
-        patch.object(runner, "_record_execution_receipt") as direct_receipt,
-        pytest.raises(RuntimeError, match="process exited with status"),
-    ):
-        operation(result, ("nested::case",), "renamed-owner")
-    cargo_receipt.assert_not_called()
-    direct_receipt.assert_not_called()
-
-
-@pytest.mark.parametrize("defect", ["empty", "duplicate-id", "duplicate-selector"])
-def test_authority_executable_selection_rejects_empty_or_duplicate_owners_before_build(
-    tmp_path: Path, defect: str
-) -> None:
-    first = CargoTestSelection(
-        evidence_id="renamed-owner",
-        package="renamed-package",
-        target_flag="--bin",
-        target_name="renamed-target",
-        test_name="deep::first",
-        staged_executable="renamed-test",
-        required_platforms=frozenset({"linux"}),
-        ignored=False,
-        evidence_class="production-core",
-        ci_phase="authority",
-    )
-    second = replace(first, evidence_id="second-owner", test_name="deep::second")
-    selections = {
-        "empty": (),
-        "duplicate-id": (first, replace(second, evidence_id=first.evidence_id)),
-        "duplicate-selector": (first, replace(second, test_name=first.test_name)),
-    }[defect]
-    runner = TestRunner(tmp_path / "owner.log", platform=NativePlatform.LINUX)
-    with (
-        patch("ci.pkthere_ci.runner.cargo_executables") as build,
-        pytest.raises(RuntimeError, match="zero|duplicate"),
-    ):
-        runner._authority_evidence_executables(selections, {}, "renamed authority")
-    build.assert_not_called()
-
-
 @pytest.mark.parametrize(
     "defect",
-    ["empty-native", "empty-loom", "duplicate-across-schedulers", "wrong-scheduler"],
+    [
+        "empty-native",
+        "empty-loom",
+        "duplicate-across-schedulers",
+        "wrong-scheduler",
+        "duplicate-native-selector",
+    ],
 )
 def test_authority_phase_rejects_missing_or_conflicting_owner_groups_before_build(
     tmp_path: Path, defect: str
@@ -219,6 +175,8 @@ def test_authority_phase_rejects_missing_or_conflicting_owner_groups_before_buil
             scheduler is TestScheduler.LOOM and defect == "empty-loom"
         ):
             return (), ()
+        if scheduler is TestScheduler.NATIVE and defect == "duplicate-native-selector":
+            return (native, replace(native, evidence_id="second-owner")), ()
         return ((native,) if scheduler is TestScheduler.NATIVE else (loom,)), ()
 
     runner = TestRunner(tmp_path / "authority.log", platform=NativePlatform.LINUX)
@@ -506,6 +464,48 @@ def test_deep_authority_audit_rejects_duration_bounded_partial_evidence(
             pytest.raises(RuntimeError, match="forbids duration-bounded"),
         ):
             runner.authority_audit(deep=True)
+
+
+@pytest.mark.parametrize("exit_code", [1, 101, -9])
+def test_authority_public_entry_rejects_failed_process_with_green_output(
+    tmp_path: Path, synthetic_authority_selections: None, exit_code: int
+) -> None:
+    runner = TestRunner(
+        tmp_path / "authority-failed-exit.log", platform=NativePlatform.LINUX
+    )
+    executable = tmp_path / "authority-test"
+
+    def owned_artifacts(
+        selections: tuple[CargoTestSelection, ...], _environment: object, _label: str
+    ) -> tuple[dict[str, Path], dict[str, CommandResult]]:
+        listing = "".join(f"{item.test_name}: test\n" for item in selections)
+        result = CommandResult((str(executable), "--list"), 0, listing, "", 0.1)
+        return (
+            {item.evidence_id: executable for item in selections},
+            {item.evidence_id: result for item in selections},
+        )
+
+    def failed_execution(
+        _label: str, command: tuple[str, ...], **_kwargs: object
+    ) -> CommandResult:
+        return CommandResult(
+            command, exit_code, successful_rust_test_output((command[1],)), "", 0.1
+        )
+
+    with (
+        patch(
+            "ci.pkthere_ci.runner.cargo_executables",
+            return_value={"pkthere": tmp_path / "app"},
+        ),
+        patch.object(
+            runner, "_authority_evidence_executables", side_effect=owned_artifacts
+        ),
+        patch.object(runner, "_run", side_effect=failed_execution),
+        patch.object(runner, "_record_execution_receipt") as receipt,
+        pytest.raises(RuntimeError, match="process exited with status"),
+    ):
+        runner.authority_audit()
+    receipt.assert_not_called()
 
 
 def test_authority_audit_rejects_zero_test_success(
