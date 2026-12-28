@@ -93,7 +93,9 @@ def prepare_source_aware_target_cache(
             TypeError,
         ):
             previous = None
-    previous_mapping = previous if isinstance(previous, dict) else {}
+    previous_mapping = (
+        cast(dict[str, object], previous) if isinstance(previous, dict) else {}
+    )
     candidate_changed = previous_mapping.get("candidate_identity") != candidate_identity
     changed_environment = previous_mapping.get("cache_identity") != requested_identity
     # A new candidate invalidates behavioral evidence, not every compatible

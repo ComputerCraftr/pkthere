@@ -336,7 +336,7 @@ def _inheritable_standard_handles(
 
 
 def _environment_block(environment: Mapping[str, str]) -> ctypes.Array[ctypes.c_wchar]:
-    entries = []
+    entries: list[str] = []
     for key, value in environment.items():
         if "\0" in key or "\0" in value:
             raise ValueError("Windows environment contains a NUL byte")

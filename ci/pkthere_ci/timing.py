@@ -5,6 +5,7 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 DOCKER_CONTROL_TIMEOUT_SECONDS = 15.0
 DOCKER_PROFILE_TIMEOUT_SECONDS = 45.0
@@ -48,7 +49,10 @@ def load_ci_tool_versions(root: Path) -> CiToolVersions:
     table = configuration.get("tool", {}).get("pkthere", {}).get("ci-tools")
     if not isinstance(table, dict):
         raise TypeError("pyproject.toml must define [tool.pkthere.ci-tools]")
-    values = {field: _required_string(table, field) for field in _CI_TOOL_FIELDS}
+    values = {
+        field: _required_string(cast(dict[object, object], table), field)
+        for field in _CI_TOOL_FIELDS
+    }
     return CiToolVersions(**values)
 
 
