@@ -16,6 +16,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.candidate_plan import (
     candidate_execution_is_claimed,
@@ -121,9 +122,10 @@ def parse_socket_capability_terminals(
         line = raw_line.strip()
         if not line.startswith(prefix):
             continue
-        payload = json.loads(line.removeprefix(prefix))
-        if not isinstance(payload, dict):
+        raw: object = json.loads(line.removeprefix(prefix))
+        if not isinstance(raw, dict):
             raise TypeError("socket reality terminal is not a JSON object")
+        payload = cast(dict[str, object], raw)
         capability = payload.get("capability")
         terminal = payload.get("terminal_result")
         requested_case = payload.get("requested_case")
@@ -136,6 +138,9 @@ def parse_socket_capability_terminals(
             raise TypeError(
                 f"socket reality {capability} omitted case or execution fingerprint"
             )
+        terminal = cast(dict[str, object], terminal)
+        requested_case = cast(dict[str, object], requested_case)
+        fingerprint = cast(dict[str, object], fingerprint)
         fingerprint_case = fingerprint.get("requested_case")
         if fingerprint_case != requested_case:
             raise RuntimeError(
@@ -206,8 +211,11 @@ def parse_runtime_capability_terminals(
         line = raw_line.strip()
         if not line.startswith(prefix):
             continue
-        payload = json.loads(line.removeprefix(prefix))
-        if not isinstance(payload, dict) or frozenset(payload) != frozenset(
+        raw: object = json.loads(line.removeprefix(prefix))
+        if not isinstance(raw, dict):
+            raise TypeError("runtime capability terminal has an invalid envelope")
+        payload = cast(dict[str, object], raw)
+        if frozenset(payload) != frozenset(
             {"capability", "terminal_result", "execution_fingerprint"}
         ):
             raise TypeError("runtime capability terminal has an invalid envelope")
@@ -218,6 +226,8 @@ def parse_runtime_capability_terminals(
             raise TypeError("runtime capability terminal omitted exact identity")
         if not isinstance(terminal, dict) or not isinstance(fingerprint, dict):
             raise TypeError(f"runtime capability {capability} omitted typed evidence")
+        terminal = cast(dict[str, object], terminal)
+        fingerprint = cast(dict[str, object], fingerprint)
         terminal_name = terminal.get("kind")
         if terminal_name == CapabilityTerminalKind.EXECUTED_PASS.value:
             if frozenset(terminal) != frozenset({"kind"}):
@@ -242,7 +252,7 @@ def parse_runtime_capability_terminals(
             )
         requested = fingerprint.get("requested_case")
         case = (
-            tuple(sorted(requested.items()))
+            tuple(sorted(cast(dict[str, object], requested).items()))
             if isinstance(requested, dict)
             else tuple(
                 sorted(
@@ -271,7 +281,7 @@ def parse_runtime_capability_terminals(
 
 
 def _validate_unavailable_runtime_fingerprint(
-    capability: str, fingerprint: dict[object, object]
+    capability: str, fingerprint: Mapping[str, object]
 ) -> None:
     if frozenset(fingerprint) != frozenset(
         {"os", "architecture", "fixture_kind", "probe"}
@@ -282,7 +292,7 @@ def _validate_unavailable_runtime_fingerprint(
 
 
 def _validate_executed_runtime_fingerprint(
-    capability: str, fingerprint: dict[object, object]
+    capability: str, fingerprint: Mapping[str, object]
 ) -> None:
     expected = frozenset(
         {
@@ -335,7 +345,10 @@ def _validate_executed_runtime_fingerprint(
     domains = fingerprint["timing_execution_domains"]
     if not isinstance(worker_pairs, int) or worker_pairs <= 0:
         raise TypeError(f"runtime capability {capability} has invalid worker topology")
-    if not isinstance(topology, list) or len(topology) != worker_pairs:
+    if (
+        not isinstance(topology, list)
+        or len(cast(list[object], topology)) != worker_pairs
+    ):
         raise RuntimeError(f"runtime capability {capability} omitted socket owners")
     topology_fields = frozenset(
         {
@@ -353,11 +366,15 @@ def _validate_executed_runtime_fingerprint(
     listen_slots: set[int] = set()
     upstream_slots: set[int] = set()
     shared_routes: set[tuple[str, str, str]] = set()
-    for row in topology:
-        if not isinstance(row, dict) or frozenset(row) != topology_fields:
+    for value in cast(list[object], topology):
+        if (
+            not isinstance(value, dict)
+            or frozenset(cast(dict[str, object], value)) != topology_fields
+        ):
             raise TypeError(
                 f"runtime capability {capability} has malformed socket owners"
             )
+        row = cast(dict[str, object], value)
         flow_key = row["flow_key"]
         local_filter = row["upstream_local_filter"]
         remote_filter = row["upstream_remote_filter"]
@@ -381,10 +398,14 @@ def _validate_executed_runtime_fingerprint(
             ("upstream_socket_evidence", "upstream", upstream_slots),
         ):
             evidence = row[field]
-            if not isinstance(evidence, dict) or frozenset(evidence) != socket_fields:
+            if (
+                not isinstance(evidence, dict)
+                or frozenset(cast(dict[str, object], evidence)) != socket_fields
+            ):
                 raise TypeError(
                     f"runtime capability {capability} has malformed socket identity"
                 )
+            evidence = cast(dict[str, object], evidence)
             process_id = evidence["process_id"]
             slot = evidence["socket_slot"]
             generation = evidence["generation"]
@@ -416,7 +437,10 @@ def _validate_executed_runtime_fingerprint(
         raise RuntimeError(
             f"runtime capability {capability} has incomplete socket topology"
         )
-    if not isinstance(domains, list) or len(domains) != worker_pairs:
+    if (
+        not isinstance(domains, list)
+        or len(cast(list[object], domains)) != worker_pairs
+    ):
         raise RuntimeError(f"runtime capability {capability} omitted execution domains")
     domain_fields = frozenset(
         {
@@ -435,11 +459,15 @@ def _validate_executed_runtime_fingerprint(
         }
     )
     workers: set[int] = set()
-    for row in domains:
-        if not isinstance(row, dict) or frozenset(row) != domain_fields:
+    for value in cast(list[object], domains):
+        if (
+            not isinstance(value, dict)
+            or frozenset(cast(dict[str, object], value)) != domain_fields
+        ):
             raise TypeError(
                 f"runtime capability {capability} has malformed execution domains"
             )
+        row = cast(dict[str, object], value)
         worker = row["worker"]
         if not isinstance(worker, int) or worker in workers:
             raise RuntimeError(
@@ -458,7 +486,8 @@ def _validate_executed_runtime_fingerprint(
             "execution_domain_classified",
             "timing_evidence_overflow",
         }:
-            if not isinstance(row[name], int) or row[name] <= 0:
+            identity = row[name]
+            if not isinstance(identity, int) or identity <= 0:
                 raise RuntimeError(
                     f"runtime capability {capability} has invalid execution-domain identity"
                 )
@@ -551,13 +580,14 @@ class RunnerSupportMixin:
         if self._candidate_cache_state is None:
             raise RuntimeError("candidate Cargo invocation has no active cache lease")
         identity = self._candidate_cache_state[2]
-        existing = json.loads(identity.get("cargo_invocations", "[]"))
+        existing: object = json.loads(identity.get("cargo_invocations", "[]"))
         if not isinstance(existing, list) or not all(
-            isinstance(value, list) and all(isinstance(item, str) for item in value)
-            for value in existing
+            isinstance(value, list)
+            and all(isinstance(item, str) for item in cast(list[object], value))
+            for value in cast(list[object], existing)
         ):
             raise RuntimeError("candidate cache Cargo invocation identity is malformed")
-        if list(arguments) not in existing:
+        if list(arguments) not in cast(list[object], existing):
             raise RuntimeError(
                 "candidate Cargo invocation was absent from the precomputed cache identity"
             )
@@ -972,9 +1002,9 @@ class RunnerSupportMixin:
             executable = message.get("executable")
             if (
                 not isinstance(profile, dict)
-                or profile.get("test") is not True
+                or cast(dict[str, object], profile).get("test") is not True
                 or not isinstance(target, dict)
-                or not isinstance(target.get("name"), str)
+                or not isinstance(cast(dict[str, object], target).get("name"), str)
                 or not isinstance(executable, str)
             ):
                 continue
@@ -987,7 +1017,7 @@ class RunnerSupportMixin:
                 raise RuntimeError(
                     "Cargo emitted a duplicate candidate test executable"
                 )
-            artifacts[path] = str(target["name"])
+            artifacts[path] = str(cast(dict[str, object], target)["name"])
         if not artifacts:
             raise RuntimeError(
                 "candidate workspace compile produced zero test executables"
