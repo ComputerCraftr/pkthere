@@ -73,34 +73,6 @@ impl OutputCursor {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CapturedOutput, OutputCursor};
-
-    #[test]
-    fn readiness_match_keeps_following_buffered_startup_lines() {
-        let snapshot = CapturedOutput {
-            stdout: concat!(
-                "[INFO] runtime-trace {\"event\":\"runtime-serving\"}\n",
-                "[INFO] Listening on UDP:127.0.0.1:40000, forwarding\n",
-                "[INFO] Workers: 2\n"
-            )
-            .as_bytes()
-            .to_vec(),
-            stdout_closed: true,
-            ..CapturedOutput::default()
-        };
-        let mut cursor = OutputCursor::default();
-
-        let readiness = cursor.next_line(&snapshot).expect("readiness line");
-        assert!(readiness.contains("runtime-serving"));
-        let listening = cursor.next_line(&snapshot).expect("listening line");
-        assert!(listening.contains("Listening on UDP:127.0.0.1:40000"));
-        let following = cursor.next_line(&snapshot).expect("following line");
-        assert!(following.contains("Workers: 2"));
-    }
-}
-
 #[derive(Default)]
 struct StreamCapture {
     bytes: Vec<u8>,
@@ -305,4 +277,32 @@ pub(super) fn spawn_capture<R: Read + Send + 'static>(
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapturedOutput, OutputCursor};
+
+    #[test]
+    fn readiness_match_keeps_following_buffered_startup_lines() {
+        let snapshot = CapturedOutput {
+            stdout: concat!(
+                "[INFO] runtime-trace {\"event\":\"runtime-serving\"}\n",
+                "[INFO] Listening on UDP:127.0.0.1:40000, forwarding\n",
+                "[INFO] Workers: 2\n"
+            )
+            .as_bytes()
+            .to_vec(),
+            stdout_closed: true,
+            ..CapturedOutput::default()
+        };
+        let mut cursor = OutputCursor::default();
+
+        let readiness = cursor.next_line(&snapshot).expect("readiness line");
+        assert!(readiness.contains("runtime-serving"));
+        let listening = cursor.next_line(&snapshot).expect("listening line");
+        assert!(listening.contains("Listening on UDP:127.0.0.1:40000"));
+        let following = cursor.next_line(&snapshot).expect("following line");
+        assert!(following.contains("Workers: 2"));
+    }
 }
