@@ -4,7 +4,7 @@ use crate::managed_child::{
     OutputCursor, ProcessExit,
 };
 use crate::packet_diagnostics::{DiagnosticKind, parse_diagnostic_line};
-use crate::runtime_io::{parse_listen_addr, strip_log_prefix};
+use crate::runtime_io::{parse_listen_addr, parse_stats_json};
 use crate::timing::MAX_WAIT_SECS;
 
 use std::io;
@@ -482,12 +482,23 @@ fn render_session_diagnostics(
 }
 
 fn last_stats_json(stdout: &str) -> Option<serde_json::Value> {
-    stdout.lines().rev().find_map(|line| {
-        let line = strip_log_prefix(line);
-        (line.starts_with('{') && line.ends_with('}'))
-            .then(|| serde_json::from_str::<serde_json::Value>(line).ok())
-            .flatten()
-    })
+    stdout.lines().rev().find_map(parse_stats_json)
+}
+
+impl CompletedChild {
+    /// Read the newest statistics after both output readers have drained.
+    /// A live cursor may still point at a report from before the last echo.
+    pub fn completed_stats(&self) -> Option<serde_json::Value> {
+        if !self.exit.success
+            || !self.output.stderr_closed
+            || !self.output.stdout_closed
+            || !self.output.capture_errors.is_empty()
+        {
+            return None;
+        }
+        let stats = last_stats_json(&self.output.stdout_lossy())?;
+        (stats["stats_final_flush_incomplete"].as_bool() == Some(false)).then_some(stats)
+    }
 }
 
 pub fn snapshot_forwarder_output(session: &ForwarderSession) -> io::Result<(String, String)> {

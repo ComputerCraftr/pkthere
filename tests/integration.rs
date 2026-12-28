@@ -23,7 +23,7 @@ use pkthere_test_support::runtime_asserts::{
     assert_recv_payload, exercise_max_payload_boundary, expect_no_echo,
     expect_session_stats_matching, json_addr, recv_legitimate_echo_with_retry,
     send_until_session_locked, send_until_session_stats_matching, wait_for_locked_client,
-    wait_for_session_stats_json, wait_for_session_stats_matching,
+    wait_for_session_stats_matching,
 };
 use pkthere_test_support::socket_matrix::assert_socket_matrix_state;
 use pkthere_test_support::timing::{
@@ -342,10 +342,13 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
         assert_eq!(&buf[..n], payload, "echo payload mismatch");
     }
 
+    let case_desc = format!("{case:?}");
     let stats = expect_session_stats_matching(
         &mut session,
         STATS_WAIT_MS,
-        "single-client packet accounting was not published before the stats deadline",
+        &format!(
+            "{case_desc}: single-client packet accounting was not published before the stats deadline"
+        ),
         |stats| {
             stats["c2u_pkts"].as_u64().expect("missing c2u_pkts") >= COUNT as u64
                 && stats["u2c_pkts"].as_u64().expect("missing u2c_pkts") >= COUNT as u64
@@ -357,8 +360,6 @@ fn single_client_forwarding_case(case: MatrixCase, payload: &[u8]) {
     assert!(stats["uptime_s"].is_number());
     assert!(stats["locked"].as_bool().expect("missing locked field"));
     let worker = worker_flow::locked_worker_flow(&stats);
-
-    let case_desc = format!("{case:?}");
     assert_socket_matrix_state(
         worker,
         case,
@@ -564,8 +565,20 @@ fn relock_after_timeout_drop_case(case: MatrixCase) {
         .unwrap_or_else(|error| panic!("{error}\n{}", session.diagnostic_snapshot(80)));
     assert_eq!(&buf[..n], payload_b);
 
-    let stats = wait_for_session_stats_json(&mut session, STATS_WAIT_MS)
-        .unwrap_or_else(|| panic!("did not see stats JSON line within {:?}", STATS_WAIT_MS));
+    let stats = expect_session_stats_matching(
+        &mut session,
+        STATS_WAIT_MS,
+        "client B accounting missing after relock",
+        |stats| {
+            worker_flow::find_locked_worker_flow(stats).is_some_and(|flow| {
+                worker_flow::flow_tuple(flow, "listener_flow_outbound")
+                    .1
+                    .parse::<std::net::SocketAddr>()
+                    == Ok(client_b_local)
+            }) && stats["c2u_pkts"].as_u64().is_some_and(|count| count >= 2)
+                && stats["u2c_pkts"].as_u64().is_some_and(|count| count >= 2)
+        },
+    );
     session
         .terminate(Instant::now() + MAX_WAIT_SECS)
         .expect("terminate relock forwarder");
@@ -869,12 +882,16 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         "{case_desc}: second legitimate payload did not round-trip"
     );
 
-    session
-        .wait_for_exit_success(MAX_WAIT_SECS)
-        .expect("forwarder exit after locked-flow test");
-
-    let stats = wait_for_session_stats_json(&mut session, STATS_WAIT_MS)
-        .unwrap_or_else(|| panic!("{case_desc}: node1 stats missing"));
+    let stats = session
+        .wait_for_completion(Instant::now() + MAX_WAIT_SECS)
+        .expect("forwarder exit after locked-flow test")
+        .completed_stats()
+        .unwrap_or_else(|| {
+            panic!(
+                "{case_desc}: missing or incomplete final stats\n{}",
+                session.diagnostic_snapshot(40)
+            )
+        });
     assert!(
         stats["c2u_pkts"].as_u64().expect("missing c2u_pkts") >= 2,
         "{case_desc}: retry-capable client did not forward both legitimate payloads"
