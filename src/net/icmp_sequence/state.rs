@@ -9,7 +9,6 @@ use crate::authority::AtomicProtocolId::DiagnosticCounter;
 use crate::authority::AtomicProtocolId::ReceiveReplay;
 use crate::authority::AtomicProtocolId::TransmitCompletion;
 use crate::authority::AuthorityAtomic;
-use crate::authority::IdentityGenerationV1;
 use crate::authority::clone_shared_owner;
 use crate::cli::MAX_FORWARDING_THREADS;
 #[cfg(test)]
@@ -33,12 +32,36 @@ use crate::net::icmp_sequence::IcmpSequenceObservationV1;
 use crate::net::icmp_sequence::TransmitSequenceWindow;
 use crate::runtime_support::fatal_invariant_or_shutdown;
 use crate::runtime_support::fatal_invariant_or_shutdown_static;
+use std::cell::Cell;
+use std::thread::{self, ThreadId};
 
-// Cold construction only: logical flow/direction authority can be reused by a
-// replacement arena, so each physical allocation also needs a nonwrapping
-// process-lifetime incarnation. Packet paths only read the immutable value.
-static NEXT_PHYSICAL_TX_ARENA_ID_V1: IdentityGenerationV1<std::sync::atomic::AtomicU64> =
-    IdentityGenerationV1::new_u64(1);
+// Rust ThreadId is unique even after the constructor thread exits. The
+// checked local ordinal separates replacements on the same thread. Neither
+// the logical flow id nor the backing address is a physical incarnation.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct PhysicalArenaId {
+    creator: ThreadId,
+    ordinal: u64,
+}
+
+std::thread_local! {
+    static LAST_ARENA: Cell<u64> = const { Cell::new(0) };
+}
+
+impl PhysicalArenaId {
+    pub(super) fn issue() -> Self {
+        let creator = thread::current().id();
+        let ordinal = LAST_ARENA.with(|last| {
+            let ordinal = last.get().checked_add(1).unwrap_or_else(|| {
+                fatal_invariant_or_shutdown_static("physical transmit arena identity exhausted")
+            });
+            last.set(ordinal);
+            ordinal
+        });
+        Self { creator, ordinal }
+    }
+}
+
 #[cfg(test)]
 #[must_use]
 pub(crate) struct IcmpSequenceArenaLivenessProbeV1 {
@@ -301,15 +324,7 @@ impl IcmpSequenceArenaOwnerV1 {
                     "ICMP sequence authority identity exhausted"
                 ))
             });
-        let physical_identity = NEXT_PHYSICAL_TX_ARENA_ID_V1
-            .checked_add(
-                1,
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-            )
-            .unwrap_or_else(|_| {
-                fatal_invariant_or_shutdown_static("physical transmit arena identity exhausted")
-            });
+        let physical_identity = PhysicalArenaId::issue();
         let active_completion_window_capacity =
             active_completion_window_capacity.min(MAX_TRACKED_TRANSMIT_SESSIONS);
         let deferred_capacity = completion_plan
@@ -488,8 +503,22 @@ pub(crate) fn worker_capability_from_directional_owners(
 
 #[cfg(test)]
 mod deterministic_identity_tests {
-    use super::sequence_authority_identity;
+    use super::{PhysicalArenaId, sequence_authority_identity};
     use std::collections::BTreeSet;
+    use std::collections::HashSet;
+    use std::thread;
+
+    #[test]
+    fn physical_incarnations_survive_constructor_thread_retirement() {
+        let mut issued = HashSet::new();
+        for _ in 0..4 {
+            let pair = thread::spawn(|| [PhysicalArenaId::issue(), PhysicalArenaId::issue()])
+                .join()
+                .expect("arena constructor");
+            assert!(issued.insert(pair[0]));
+            assert!(issued.insert(pair[1]));
+        }
+    }
 
     #[test]
     fn concurrent_directional_identity_derivation_is_unique_without_shared_state() {

@@ -9,6 +9,7 @@ use crate::net::icmp_sequence::send_completion_loom_support::{LoomStore, TestCon
 use crate::net::icmp_sequence::session_binding::{
     SessionBindingAcquireRequestV1, SessionBindingAtomicV1, SessionBindingErrorV1,
 };
+use crate::net::icmp_sequence::state::PhysicalArenaId;
 use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use loom::sync::{Arc, Mutex, mpsc};
 use loom::thread;
@@ -92,8 +93,11 @@ fn recreated_physical_arena_rejects_captured_binding(exact: bool) {
     let binding = original.binding().acquire().unwrap();
     let captured = binding.incarnation();
     binding.terminal_release();
+    let original_id = PhysicalArenaId::issue();
+    let replacement_id = PhysicalArenaId::issue();
     let reader = thread::spawn(move || {
-        if exact && !super::received_activation::same_physical_arena_v1(1, 2) {
+        if exact && !super::received_activation::same_physical_arena_v1(original_id, replacement_id)
+        {
             return false;
         }
         let Some(binding) = replacement.bind_captured_incarnation(&captured) else {

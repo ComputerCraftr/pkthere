@@ -26,6 +26,7 @@ use crate::net::icmp_sequence::session_binding::SessionBindingErrorV1;
 use crate::net::icmp_sequence::session_binding::{
     ProductionSessionBindingAtomic, SessionBindingIncarnationV1, SessionBindingLeaseV1,
 };
+use crate::net::icmp_sequence::state::PhysicalArenaId;
 use crate::net::icmp_sequence::{OutboundDataSendCompletionV1, RekeyRequired};
 use crate::net::packet_transaction::AuthorizedActivationPacketV1;
 use crate::runtime_support::RuntimeFailure;
@@ -726,12 +727,12 @@ impl<'session> BoundArmedOutboundDataSequenceV1<'session> {
 struct ReceivedActivationIncarnationV1 {
     flow: FlowOwnershipIdV1,
     arena: u64,
-    physical_arena: u64,
+    physical_arena: PhysicalArenaId,
     window: usize,
     binding: SessionBindingIncarnationV1,
 }
 
-pub(super) const fn same_physical_arena_v1(captured: u64, current: u64) -> bool {
+pub(super) fn same_physical_arena_v1(captured: PhysicalArenaId, current: PhysicalArenaId) -> bool {
     captured == current
 }
 

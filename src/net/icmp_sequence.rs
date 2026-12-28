@@ -525,7 +525,7 @@ impl IcmpSequenceRxLifecycleV1 {
 /// resources.
 struct IcmpSequenceTxArenaV1 {
     authority_id: u64,
-    physical_identity: u64,
+    physical_identity: state::PhysicalArenaId,
     flow_owner: FlowOwnershipIdV1,
     transmit_windows: Box<[TransmitSequenceWindow]>,
     generation: AuthorityAtomic<ProtocolTransmit, AtomicU64>,
