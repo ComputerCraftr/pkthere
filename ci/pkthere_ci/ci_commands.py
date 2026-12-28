@@ -191,15 +191,19 @@ def authority_evidence_build_arguments(
     )
 
 
+def rust_quality_policy() -> rust_quality.Policy:
+    return rust_quality.load_policy(
+        Path(rust_quality.__file__).with_suffix(".toml").read_bytes()
+    )
+
+
 def quality_commands(
     root: Path, inventory: QualityInventory
 ) -> tuple[CommandSpec, ...]:
     tools = load_ci_tool_versions(root)
     quality_python = _quality_venv_python(root)
     isolated = python_argv("isolated", "-m", executable=quality_python)
-    policy = rust_quality.load_policy(
-        Path(rust_quality.__file__).with_suffix(".toml").read_bytes()
-    )
+    policy = rust_quality_policy()
     commands = [
         CommandSpec(
             "Check Rust formatting", ("cargo", "fmt", "--all", "--", "--check")

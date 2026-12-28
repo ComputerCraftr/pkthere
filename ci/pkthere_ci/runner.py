@@ -40,6 +40,7 @@ from ci.pkthere_ci.ci_commands import (
     msrv_commands,
     quality_bootstrap_commands,
     quality_commands,
+    rust_quality_policy,
     workspace_test_command,
 )
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
@@ -951,6 +952,8 @@ class TestRunner(RealityRunnerMixin):
             raise RuntimeError("ci-tool-outputs requires GITHUB_OUTPUT")
         tools = load_ci_tool_versions(ROOT)
         with Path(output_name).open("a", encoding="utf-8") as output:
+            stable = rust_quality_policy().toolchains["stable"]
+            output.write(f"rust_quality_toolchain={stable}\n")
             output.writelines(
                 f"{name}={value}\n" for name, value in vars(tools).items()
             )

@@ -27,15 +27,21 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
+
+      - name: Resolve pinned CI tool versions
+        id: ci-tools
+        run: >-
+          python -m ci.pkthere_ci ci-tool-outputs
+          --log ci-tool-outputs.log
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ steps.ci-tools.outputs.rust_quality_toolchain }}
+          components: rustfmt, clippy
 
       - uses: actions/setup-node@v7
         with:

@@ -2043,6 +2043,13 @@ def test_ci_tool_output_profile_uses_the_toml_authority() -> None:
             line.split("=", 1)
             for line in output.read_text(encoding="utf-8").splitlines()
         )
+    version = published.pop("rust_quality_toolchain")
+    production = [
+        command.arguments
+        for command in quality_commands(ROOT, QualityInventory((), (), ()))
+        if "clippy" in command.arguments and "-p" in command.arguments
+    ]
+    assert production and all(args[1] == f"+{version}" for args in production)
     assert published == vars(load_ci_tool_versions(ROOT))
 
 
