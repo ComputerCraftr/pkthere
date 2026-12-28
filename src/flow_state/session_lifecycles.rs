@@ -187,7 +187,7 @@ impl AcknowledgedLeaseLedgerV1 {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
     pub(super) fn consume_exact_for_model(
         &mut self,
         attempt: &TerminalSequencedControlSendAttemptV1,
@@ -545,7 +545,7 @@ impl ControlSendV1 {
         Ok(true)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
     pub(super) fn accept_acknowledged_sequence(
         &mut self,
         sequence: u16,
