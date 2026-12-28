@@ -325,10 +325,9 @@ def authority_result_for(
             and command[1] == "--list"
             and (command[0] in selections_by_discovered_executable)
         ):
-            stdout = "".join(
-                f"{selection.test_name}: test\n"
-                for selection in selections_by_discovered_executable[command[0]]
-            )
+            listed = selections_by_discovered_executable[command[0]]
+            stdout = "".join(f"{selection.test_name}: test\n" for selection in listed)
+            stdout += f"\n{len(listed)} tests, 0 benchmarks\n"
         elif command == (stress_executable, "--list", "--ignored"):
             stdout = "".join(
                 f"{selection.test_name}: test\n"
@@ -774,6 +773,9 @@ def renamed_stress_selections() -> tuple[CargoTestSelection, ...]:
         "pass",
         "missing-listed",
         "duplicate-listed",
+        "missing-list-total",
+        "wrong-list-total",
+        "extra-list-output",
         "zero",
         "wrong-test",
         "ignored",
@@ -831,6 +833,11 @@ def test_release_stress_builds_each_target_once_and_checks_direct_execution(
                 elif outcome == "duplicate-listed":
                     listed = (*listed, listed[-1])
                 output = "".join(f"{name}: test\n" for name in listed)
+                if outcome != "missing-list-total":
+                    count = len(listed) + (outcome == "wrong-list-total")
+                    output += f"\n{count} tests, 0 benchmarks\n"
+                if outcome == "extra-list-output":
+                    output += "unexpected trailing output\n"
             else:
                 selection = next(
                     item for item in selections if item.test_name == command[1]
