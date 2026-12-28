@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.candidate_runtime import verify_runtime_candidate
 
@@ -28,9 +29,12 @@ MANIFEST = EXECUTABLE_ROOT / "portable-artifact-evidence.json"
 def staged_executable_path(name: str) -> str:
     """Resolve one manifest-bound runtime executable inside the image."""
     raw: object = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or not isinstance(raw.get("artifact_sha256"), dict):
+    if not isinstance(raw, dict):
         raise TypeError("portable candidate manifest has no executable identities")
-    if name not in raw["artifact_sha256"]:
+    hashes = cast(dict[str, object], raw).get("artifact_sha256")
+    if not isinstance(hashes, dict):
+        raise TypeError("portable candidate manifest has no executable identities")
+    if name not in cast(dict[object, object], hashes):
         raise RuntimeError(f"executable is absent from candidate manifest: {name}")
     return str(EXECUTABLE_ROOT / name)
 

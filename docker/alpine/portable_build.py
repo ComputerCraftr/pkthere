@@ -15,7 +15,7 @@ import tempfile
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from ci.pkthere_ci.build_environment import (
     sanitize_environment,
@@ -229,11 +229,11 @@ def _build_alpine_executables(
             raise RuntimeError(f"unsupported portable Cargo mode {mode}")
         features = plan["features"]
         if not isinstance(features, list) or not all(
-            isinstance(feature, str) for feature in features
+            isinstance(feature, str) for feature in cast(list[object], features)
         ):
             raise TypeError("generated portable build feature set is malformed")
         if features:
-            arguments.extend(("--features", ",".join(features)))
+            arguments.extend(("--features", ",".join(cast(list[str], features))))
         arguments.extend(("-p", package, target_flag))
         if target_name is not None:
             arguments.append(str(target_name))

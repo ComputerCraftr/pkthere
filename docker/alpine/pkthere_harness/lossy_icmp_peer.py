@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
 from types import TracebackType
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
 from ci.pkthere_ci.command_runner import linux_process_start_ticks
 from ci.pkthere_ci.timing import (
@@ -421,9 +421,10 @@ class LossyNegotiationScriptV1:
                 "ready-reserve ICMP peer unexpectedly dropped a negotiation"
             )
         by_generation: dict[int, dict[int, int]] = {}
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
+        for value in cast(list[object], candidates):
+            if not isinstance(value, dict):
                 raise TypeError("ready-reserve ICMP peer emitted malformed evidence")
+            candidate = cast(dict[str, object], value)
             generation = candidate.get("generation")
             ordinal = candidate.get("ordinal")
             acknowledged = candidate.get("acknowledged")

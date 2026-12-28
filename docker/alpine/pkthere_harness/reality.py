@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
 from pathlib import Path
+from typing import cast
 
 from ci.pkthere_ci.command_runner import (
     CommandResult,
@@ -307,7 +308,7 @@ def _destroy_privileged_copy(path: str) -> None:
 def _run_unprivileged_reality(
     environment: Mapping[str, str],
 ) -> tuple[SocketCapabilityTerminal, ...]:
-    outputs = []
+    outputs: list[str] = []
     for selection in unprivileged_socket_reality_tests():
         result = run_exact_reality_test(
             selection,
@@ -339,8 +340,8 @@ def _run_capability_semantics(
         ),
         terminals,
     )
-    outcomes = []
-    failures = []
+    outcomes: list[dict[str, object]] = []
+    failures: list[Exception] = []
     for selection in selections:
         result = capability_requirement_terminal(selection.capabilities, terminals)
         if result.is_behavioral:
@@ -659,8 +660,10 @@ class DevelopmentPressureSamplerV1:
     """Bounded in-container pressure samples bracketing one exact test owner."""
 
     timeout_seconds: float
-    samples: list[dict[str, object]] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
+    samples: list[dict[str, object]] = field(
+        default_factory=lambda: list[dict[str, object]]()
+    )
+    errors: list[str] = field(default_factory=lambda: list[str]())
     _ready: threading.Event = field(default_factory=threading.Event)
     _stop: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
@@ -920,10 +923,10 @@ class DevelopmentPressureSamplerV1:
             return False
         return any(
             isinstance(process, dict)
-            and process.get("pid") == process_id
-            and process.get("thread_id") == thread_id
-            and process.get("start_ticks") == start_ticks
-            for process in processes
+            and cast(dict[str, object], process).get("pid") == process_id
+            and cast(dict[str, object], process).get("thread_id") == thread_id
+            and cast(dict[str, object], process).get("start_ticks") == start_ticks
+            for process in cast(list[object], processes)
         )
 
     @staticmethod
