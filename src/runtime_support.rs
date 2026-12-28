@@ -1047,6 +1047,8 @@ pub(crate) use readiness::{
     ControlPlaneBootstrapTokenV1, ReadyWorkerV1, RuntimeConstructedV1, RuntimeServingV1,
     WorkerBootstrapTokenV1,
 };
+#[cfg(all(test, not(loom), not(miri)))]
+pub(crate) use supervisor::publish_upstream_startup_failure_for_test;
 #[cfg(test)]
 pub(crate) use supervisor::terminalize_client_worker_stats_for_test;
 pub(crate) use supervisor_workspace::{shutdown_workspace_bytes_v1, supervisor_inventory_bytes_v1};

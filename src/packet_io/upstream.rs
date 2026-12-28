@@ -430,24 +430,36 @@ fn run_upstream_to_client_thread_weakened_for_test_v1(
     terminalize_upstream_run_weakened_for_test_v1(packet_finality_owner, result)
 }
 
-fn terminalize_upstream_run_v1(
+#[must_use]
+pub(super) enum UpstreamRunFailureV1 {
+    Startup(UpstreamPacketRunFailureV1, WorkerBootstrapTokenV1),
+    Serving(UpstreamPacketRunFailureV1),
+}
+
+pub(super) fn terminalize_upstream_run_v1(
     packet_finality_owner: WorkerPacketFinalityOwnerV1,
-    result: Result<ObservedRuntimeStopV1, UpstreamPacketRunFailureV1>,
+    result: Result<ObservedRuntimeStopV1, UpstreamRunFailureV1>,
 ) -> super::WorkerPacketFinalityDrainedV1 {
     match result {
         Ok(_stop) => packet_finality_owner.bind_completed().terminalize(),
-        Err(failure) => packet_finality_owner.bind_failure(failure).terminalize(),
+        Err(UpstreamRunFailureV1::Serving(failure)) => {
+            packet_finality_owner.bind_failure(failure).terminalize()
+        }
+        Err(UpstreamRunFailureV1::Startup(failure, token)) => packet_finality_owner
+            .bind_failure(failure)
+            .terminalize_startup_failure(token),
     }
 }
 
 #[cfg(all(test, not(loom), not(miri)))]
 fn terminalize_upstream_run_weakened_for_test_v1(
     packet_finality_owner: WorkerPacketFinalityOwnerV1,
-    result: Result<ObservedRuntimeStopV1, UpstreamPacketRunFailureV1>,
+    result: Result<ObservedRuntimeStopV1, UpstreamRunFailureV1>,
 ) -> super::WorkerPacketFinalityDrainedV1 {
-    match result {
-        Ok(_) | Err(_) => packet_finality_owner.bind_completed().terminalize(),
+    if let Err(UpstreamRunFailureV1::Startup(_, token)) = result {
+        token.cancel_before_start();
     }
+    packet_finality_owner.bind_completed().terminalize()
 }
 
 pub(super) use startup::run_upstream_to_client_thread_inner;

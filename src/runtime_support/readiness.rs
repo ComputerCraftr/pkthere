@@ -469,6 +469,11 @@ pub(crate) struct ReadyWorkerV1<Resources> {
 }
 
 impl RuntimeConstructedV1 {
+    #[cfg(all(test, not(loom), not(miri)))]
+    pub(crate) fn startup_failed_for_test(&self) -> bool {
+        self.readiness.core.lifecycle.load_acquire() == RUNTIME_FAILED
+    }
+
     pub(crate) fn validate_control_plane_transfer(&self) -> Result<(), RuntimeReadinessError> {
         if self.control_plane.is_none() {
             return Err(RuntimeReadinessError::MissingControlPlane);
@@ -775,104 +780,73 @@ impl WorkerBootstrapTokenV1 {
             .into_owner()
     }
 
-    pub(crate) fn activate<Resources>(
+    fn publish_initialized(
+        &self,
+        actual: WorkerAuditIdentity,
+        shutdown: &dyn RuntimeStopSourceV1,
+    ) -> Result<(), RuntimeReadinessError> {
+        if actual != self.identity {
+            return Err(RuntimeReadinessError::WrongIdentity {
+                expected: self.identity,
+                actual,
+            });
+        }
+        let waiter = self
+            .slot
+            .checked_add(WORKER_STARTUP_WAITER_OFFSET)
+            .ok_or(RuntimeReadinessError::InvalidLifecycle)?;
+        let readiness = self.readiness();
+        readiness.wake.register_current_thread(waiter)?;
+        loop {
+            readiness.wake.begin_drain(waiter)?;
+            match readiness.core.lifecycle.load_acquire() {
+                WORKERS_SPAWNED => return readiness.core.publish_worker_ready(self.slot, actual),
+                RUNTIME_CONSTRUCTED => {
+                    if shutdown.is_requested() {
+                        return Err(RuntimeReadinessError::ShutdownDuringStartup);
+                    }
+                    if Instant::now() >= readiness.deadline {
+                        return Err(RuntimeReadinessError::StartupTimeout(self.identity));
+                    }
+                    readiness.wake.wait_until(waiter, readiness.deadline)?;
+                }
+                RUNTIME_FAILED => {
+                    return Err(RuntimeReadinessError::FailedBeforeReady(self.identity));
+                }
+                _ => return Err(RuntimeReadinessError::InvalidLifecycle),
+            }
+        }
+    }
+
+    // Isolated readiness tests have no outer supervisor. Explicitly retire
+    // the rejected token only in that fixture.
+    #[cfg(test)]
+    pub(crate) fn activate<Resources: InitializedWorkerResourcesV1>(
+        self,
+        resources: Resources,
+        shutdown: &dyn RuntimeStopSourceV1,
+    ) -> Result<ReadyWorkerV1<Resources>, (RuntimeFailure, Resources)> {
+        self.activate_supervised(resources, shutdown)
+            .map_err(|(error, owner, token)| {
+                token.cancel_before_start();
+                (error, owner)
+            })
+    }
+
+    pub(crate) fn activate_supervised<Resources: InitializedWorkerResourcesV1>(
         mut self,
         resources: Resources,
         shutdown: &dyn RuntimeStopSourceV1,
-    ) -> Result<ReadyWorkerV1<Resources>, (RuntimeFailure, Resources)>
-    where
-        Resources: InitializedWorkerResourcesV1,
-    {
-        // Retain resources across unwind; only explicit pre-ready errors return them.
-        let resources = std::mem::ManuallyDrop::new(resources);
+    ) -> Result<ReadyWorkerV1<Resources>, (RuntimeFailure, Resources, Self)> {
+        let resources = ManuallyDrop::new(resources);
         let actual = resources.readiness_identity();
-        if actual != self.identity {
-            let error = RuntimeReadinessError::WrongIdentity {
-                expected: self.identity,
-                actual,
-            };
-            self.finish_activation_failure();
+        if let Err(error) = self.publish_initialized(actual, shutdown) {
+            // The supervisor must publish the causal failure before this
+            // worker's failed readiness can wake competing publishers.
             return Err((
                 RuntimeFailure::fatal(format_args!("{error}")),
-                std::mem::ManuallyDrop::into_inner(resources),
-            ));
-        }
-        let Some(waiter) = self.slot.checked_add(WORKER_STARTUP_WAITER_OFFSET) else {
-            self.finish_activation_failure();
-            return Err((
-                RuntimeFailure::fatal_static("worker readiness waiter index overflowed"),
-                std::mem::ManuallyDrop::into_inner(resources),
-            ));
-        };
-        if let Err(error) = self.readiness().wake.register_current_thread(waiter) {
-            self.finish_activation_failure();
-            return Err((
-                RuntimeFailure::fatal(format_args!("{error}")),
-                std::mem::ManuallyDrop::into_inner(resources),
-            ));
-        }
-        loop {
-            let readiness = self.readiness();
-            if let Err(error) = readiness.wake.begin_drain(waiter) {
-                self.finish_activation_failure();
-                return Err((
-                    RuntimeFailure::fatal(format_args!("{error}")),
-                    std::mem::ManuallyDrop::into_inner(resources),
-                ));
-            }
-            match readiness.core.lifecycle.load_acquire() {
-                WORKERS_SPAWNED => break,
-                RUNTIME_CONSTRUCTED => {
-                    if shutdown.is_requested() {
-                        readiness.core.fail_startup();
-                        let error = RuntimeReadinessError::ShutdownDuringStartup;
-                        self.finish_activation_failure();
-                        return Err((
-                            RuntimeFailure::fatal(format_args!("{error}")),
-                            std::mem::ManuallyDrop::into_inner(resources),
-                        ));
-                    }
-                    if Instant::now() >= readiness.deadline {
-                        readiness.core.fail_startup();
-                        let error = RuntimeReadinessError::StartupTimeout(self.identity);
-                        self.finish_activation_failure();
-                        return Err((
-                            RuntimeFailure::fatal(format_args!("{error}")),
-                            std::mem::ManuallyDrop::into_inner(resources),
-                        ));
-                    }
-                    if let Err(error) = readiness.wake.wait_until(waiter, readiness.deadline) {
-                        self.finish_activation_failure();
-                        return Err((
-                            RuntimeFailure::fatal(format_args!("{error}")),
-                            std::mem::ManuallyDrop::into_inner(resources),
-                        ));
-                    }
-                }
-                RUNTIME_FAILED => {
-                    let error = RuntimeReadinessError::FailedBeforeReady(self.identity);
-                    self.finish_activation_failure();
-                    return Err((
-                        RuntimeFailure::fatal(format_args!("{error}")),
-                        std::mem::ManuallyDrop::into_inner(resources),
-                    ));
-                }
-                _ => {
-                    let error = RuntimeReadinessError::InvalidLifecycle;
-                    self.finish_activation_failure();
-                    return Err((
-                        RuntimeFailure::fatal(format_args!("{error}")),
-                        std::mem::ManuallyDrop::into_inner(resources),
-                    ));
-                }
-            }
-        }
-        let readiness = self.readiness();
-        if let Err(error) = readiness.core.publish_worker_ready(self.slot, actual) {
-            self.finish_activation_failure();
-            return Err((
-                RuntimeFailure::fatal(format_args!("{error}")),
-                std::mem::ManuallyDrop::into_inner(resources),
+                ManuallyDrop::into_inner(resources),
+                self,
             ));
         }
         let ready = ReadyWorkerV1 {

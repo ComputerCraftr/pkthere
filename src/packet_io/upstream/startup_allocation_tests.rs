@@ -23,7 +23,10 @@ use crate::net::packet_transaction::receive_return::{
 use crate::net::packet_transaction::test_support::unused_manager_with_worker_io_lanes;
 use crate::net::packet_transaction::{PacketTraceId, SequenceContext, StableForwardPermitV1};
 use crate::net::sock_mgr::ReceiverRole::Upstream;
-use crate::runtime_support::{RuntimeConstructedV1, RuntimeStopSourceV1, ShutdownControllerV1};
+use crate::runtime_support::{
+    RuntimeConstructedV1, RuntimeStopSourceV1, ShutdownControllerV1, ThreadOutcome,
+    publish_upstream_startup_failure_for_test,
+};
 use crate::stats::{ProducerSealResult, Stats};
 use std::mem::ManuallyDrop;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -90,7 +93,7 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
     let mut cfg = test_config(IcmpReplyIdRequest::Default);
     cfg.buffered_datagram_freshness_ms = 0;
     cfg.debug_logs.packet_dump = true;
-    let shutdown = ShutdownControllerV1::new(1).expect("shutdown controller");
+    let shutdown = ShutdownControllerV1::new(2).expect("shutdown controller");
     if matches!(scenario, PacketFinalityScenario::Shutdown) {
         shutdown.request_graceful();
     }
@@ -146,9 +149,20 @@ fn complete_upstream_packet_finality(scenario: PacketFinalityScenario) {
                 worker_control,
             )
         };
+        let sealed = drained.seal_stats(recorder);
+        if weakened {
+            assert!(sealed.into_result().is_ok());
+        } else {
+            assert!(!readiness.startup_failed_for_test());
+            assert!(shutdown.primary_fatal_outcome().is_none());
+            publish_upstream_startup_failure_for_test(&shutdown, sealed);
+            assert!(
+                matches!(shutdown.primary_fatal_outcome(), Some(ThreadOutcome::Failed(error))
+                if error.message.as_str() == "could not create ICMP maintenance wake pair")
+            );
+            assert!(readiness.startup_failed_for_test());
+        }
         drop((duplicate_wake, readiness));
-        let result = drained.seal_stats(recorder).into_result();
-        assert_eq!(result.is_ok(), weakened);
         publication
             .try_collect_terminal()
             .unwrap()

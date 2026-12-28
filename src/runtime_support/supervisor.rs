@@ -545,6 +545,22 @@ fn bind_thread_body_terminal_v1<'shutdown>(
     }
 }
 
+#[cfg(all(test, not(loom), not(miri)))]
+pub(crate) fn publish_upstream_startup_failure_for_test(
+    shutdown: &ShutdownControllerV1,
+    stats: WorkerStatsSealedV1,
+) {
+    let execution = PanicTerminalGuardV1::new(shutdown, 1, ThreadRole::UpstreamWorker).begin();
+    let terminal = bind_thread_body_terminal_v1(
+        execution,
+        returned_worker_terminal_v1(ReturnedWorkerTaskV1 {
+            stats,
+            resources: ReturnedWorkerResourcesV1::none(),
+        }),
+    );
+    terminal.complete_for_supervisor().retire_on_supervisor();
+}
+
 #[cfg(test)]
 pub(crate) fn terminalize_client_worker_stats_for_test(
     shutdown: &ShutdownControllerV1,

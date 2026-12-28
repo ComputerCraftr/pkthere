@@ -441,9 +441,9 @@ pub(in crate::net::packet_transaction) fn run(
             state,
         })),
     };
-    let ready = match readiness.activate(owner, stop) {
+    let ready = match readiness.activate_supervised(owner, stop) {
         Ok(ready) => ready,
-        Err((error, owner)) => {
+        Err((error, owner, readiness)) => {
             if owner.into_shutdown().terminalize().is_err() {
                 publish_process_fatal_static(
                     "client readiness failure could not finalize pending custody",
@@ -451,7 +451,7 @@ pub(in crate::net::packet_transaction) fn run(
             }
             return packet_finality_owner
                 .bind_failure(ClientPacketRunFailureV1(error))
-                .terminalize();
+                .terminalize_startup_failure(readiness);
         }
     };
     terminalize_client_serving(ClientServingOwnerV1::Ready(ready), packet_finality_owner)

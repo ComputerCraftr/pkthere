@@ -1,9 +1,9 @@
 use super::{
-    CompleteUpstreamWorkerV1, UpstreamPacketRunFailureV1, UpstreamServingActionV1,
-    UpstreamWorkerContext, UpstreamWorkerResourcesV1, WorkerAuditIdentity, WorkerBootstrapTokenV1,
-    WorkerDeferredUpstreamControlProducerV1, WorkerStaleAssociationTransitionReadyV1,
-    WorkerTxPoolControlProducerV1, flush_worker_diagnostics_v1, initialize_upstream_loop,
-    pending_reply,
+    CompleteUpstreamWorkerV1, UpstreamPacketRunFailureV1, UpstreamRunFailureV1,
+    UpstreamServingActionV1, UpstreamWorkerContext, UpstreamWorkerResourcesV1, WorkerAuditIdentity,
+    WorkerBootstrapTokenV1, WorkerDeferredUpstreamControlProducerV1,
+    WorkerStaleAssociationTransitionReadyV1, WorkerTxPoolControlProducerV1,
+    flush_worker_diagnostics_v1, initialize_upstream_loop, pending_reply,
 };
 use super::{PacketReceiver, WorkerSendCapabilityV1, WorkerSendPublicationParticipantV1};
 #[cfg(not(test))]
@@ -283,15 +283,22 @@ pub(in crate::net::packet_transaction) fn run_upstream_to_client_thread_inner(
     stale_association_transitions: WorkerStaleAssociationTransitionReadyV1,
     deferred_upstream_control: WorkerDeferredUpstreamControlProducerV1,
     tx_pool_control: WorkerTxPoolControlProducerV1,
-) -> Result<ObservedRuntimeStopV1, UpstreamPacketRunFailureV1> {
-    let state = initialize_upstream_loop(
+) -> Result<ObservedRuntimeStopV1, UpstreamRunFailureV1> {
+    let state = match initialize_upstream_loop(
         context,
         startup,
         stale_association_transitions,
         deferred_upstream_control,
         tx_pool_control,
-    )
-    .map_err(UpstreamPacketRunFailureV1::from_runtime_failure)?;
+    ) {
+        Ok(state) => state,
+        Err(error) => {
+            return Err(UpstreamRunFailureV1::Startup(
+                UpstreamPacketRunFailureV1::from_runtime_failure(error),
+                readiness,
+            ));
+        }
+    };
     let stop = context.exit_code_set;
     let owner = CompleteUpstreamWorkerV1 {
         resources: Some(ManuallyDrop::new(UpstreamWorkerResourcesV1 {
@@ -299,15 +306,18 @@ pub(in crate::net::packet_transaction) fn run_upstream_to_client_thread_inner(
             state,
         })),
     };
-    let mut ready = match readiness.activate(owner, stop) {
+    let mut ready = match readiness.activate_supervised(owner, stop) {
         Ok(ready) => ready,
-        Err((error, owner)) => {
+        Err((error, owner, readiness)) => {
             if owner.finish().is_err() {
                 publish_process_fatal_static(
                     "upstream readiness failure could not retire worker send resources",
                 );
             }
-            return Err(UpstreamPacketRunFailureV1::from_runtime_failure(error));
+            return Err(UpstreamRunFailureV1::Startup(
+                UpstreamPacketRunFailureV1::from_runtime_failure(error),
+                readiness,
+            ));
         }
     };
     let serving = 'worker: loop {
@@ -353,4 +363,5 @@ pub(in crate::net::packet_transaction) fn run_upstream_to_client_thread_inner(
         Ok(stop) => cleanup.map(|()| stop),
         Err(failure) => Err(failure),
     }
+    .map_err(UpstreamRunFailureV1::Serving)
 }

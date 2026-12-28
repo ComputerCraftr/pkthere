@@ -7,7 +7,9 @@ use crate::allocation_test_support::count_allocations;
 use crate::net::packet_transaction::client_loop::run;
 use crate::net::packet_transaction::finality::begin_worker_packet_finality;
 use crate::net::packet_transaction::pipeline_audit::TestPipelineSuiteGuard;
-use crate::net::packet_transaction::upstream::run_upstream_to_client_thread_inner;
+use crate::net::packet_transaction::upstream::{
+    run_upstream_to_client_thread_inner, terminalize_upstream_run_v1,
+};
 
 #[test]
 fn udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities() {
@@ -49,14 +51,7 @@ fn udp_directions_overlap_through_complete_production_receive_to_send_pipeline()
                     )
                 });
                 assert_eq!(allocations, 0, "upstream inner serving root allocated");
-                match drained {
-                    Ok(_stop) => begin_worker_packet_finality()
-                        .bind_completed()
-                        .terminalize(),
-                    Err(failure) => begin_worker_packet_finality()
-                        .bind_failure(failure)
-                        .terminalize(),
-                }
+                terminalize_upstream_run_v1(begin_worker_packet_finality(), drained)
             },
         );
     }
