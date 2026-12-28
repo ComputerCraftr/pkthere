@@ -1,6 +1,6 @@
 use super::{
-    WatchdogIdleFailureV1, WatchdogIdleLifecycleV1, WatchdogManagerIndexWorkspaceV1,
-    WatchdogNoPublicationV1,
+    ClearedWatchdogSequenceV1, PreparedWatchdogClearV1, WatchdogIdleFailureV1,
+    WatchdogIdleLifecycleV1, WatchdogManagerIndexWorkspaceV1, WatchdogNoPublicationV1,
 };
 use crate::allocation_test_support::count_allocations;
 use crate::app_runtime::RuntimeWorkspaceCapacityV1;
@@ -61,7 +61,7 @@ fn armed_prepared_watchdog_retains_real_reservation_and_sequence_reset() {
     let workers = sequences.worker_capabilities().unwrap();
     let reset = sequences.prepare_client_flow_reset(0, None).unwrap();
     let reservation = flow.try_reserve_client_flow_owned().unwrap();
-    let owner: super::PreparedWatchdogClearV1<'_> = super::PreparedWatchdogClearV1 {
+    let owner: PreparedWatchdogClearV1<'_> = PreparedWatchdogClearV1 {
         reservation: std::mem::ManuallyDrop::new(Some(reservation)),
         protocol_reset: std::mem::ManuallyDrop::new(Some(reset)),
         worker_sequences: std::mem::ManuallyDrop::new(Some(workers)),
@@ -96,7 +96,7 @@ fn armed_cleared_watchdog_retains_reservation_sequences_and_update_storage() {
     let workers = owners.worker_capabilities().unwrap();
     owners.retire_control_plane();
     let reservation = flow.try_reserve_client_flow_owned().unwrap();
-    let owner: super::ClearedWatchdogSequenceV1<'_> = super::ClearedWatchdogSequenceV1 {
+    let owner: ClearedWatchdogSequenceV1<'_> = ClearedWatchdogSequenceV1 {
         reservation: std::mem::ManuallyDrop::new(Some(reservation)),
         cleared: std::mem::ManuallyDrop::new(Some(crate::net::sock_mgr::ClearedClientFlow {
             updates: Vec::with_capacity(4),

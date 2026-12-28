@@ -202,6 +202,7 @@ mod tests {
     use crate::allocation_test_support::count_allocations;
     use crate::cli::IcmpReplyIdRequest;
     use crate::control_plane::publication::ActivatedWorkerPublicationGenerationV1;
+    use crate::control_plane::publication::BoundWorkerPublicationGenerationV1;
     use crate::control_plane::publication::pending_worker::weakened_test_support::complete_without_exact_retirement;
     use crate::control_plane::transitions::ControlClientFlowTransitionsV1;
     use crate::net::packet_transaction::admission_test_support::test_config;
@@ -473,7 +474,7 @@ mod tests {
         let prepared = coordinator
             .prepare_peer_generation(Vec::with_capacity(4), workers)
             .expect("prepare exact worker generation");
-        let bound = prepared
+        let bound: BoundWorkerPublicationGenerationV1<'_> = prepared
             .bind_complete(super::super::super::PendingWorkerLifecycleV1::Watchdog(
                 lifecycle,
             ))
