@@ -24,7 +24,7 @@ use crate::function_logic::TargetMask;
 use crate::rust_semantics::{semantic_classifications, type_identifiers, type_name};
 use crate::{RustSemanticIndex, RustSource};
 pub use classified_dependencies::classified_type_transitively_depends_on;
-use identity_index::{IdentityNameIndex, resolve_type_identity};
+use identity_index::IdentityNameIndex;
 pub(crate) use implicit_drop::implicit_armed_drop_violations;
 use module_bindings::ModuleBindings;
 pub use must_use::must_use_obligation_violations;
@@ -890,7 +890,7 @@ fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnership
     let mut discovered = discover_types(index);
     let mut errors = must_use::discover_consuming_api_owners(index, &mut discovered);
     let names = IdentityNameIndex::new(discovered.keys());
-    apply_marker_reasons(index, &mut discovered, &names);
+    errors.extend(apply_marker_reasons(index, &mut discovered));
     let dependencies = dependency_graph::DependencyGraph::new(index, &discovered);
     errors.extend(dependencies.errors.iter().cloned());
     for owner in &dependencies.unresolved_owners {
@@ -1594,51 +1594,182 @@ fn returns_same_owner_instantiation(
 fn apply_marker_reasons(
     index: &RustSemanticIndex,
     records: &mut BTreeMap<TypeIdentity, DiscoveredType>,
-    names: &IdentityNameIndex,
-) {
-    let mut marked = Vec::new();
+) -> Vec<String> {
+    // These two reviewed traits are protocol facts. Their declaration paths,
+    // aliases and each implementation owner still come from the module graph.
+    let bindings = ModuleBindings::new(index);
+    let owners = CanonicalTypeBindings::new(index);
+    let mut markers = BTreeMap::<TypeIdentity, (&str, usize)>::new();
+    let mut marker_errors = Vec::new();
     for source in index
         .sources()
         .iter()
         .filter(|source| source.is_production())
     {
+        let source_name = source.relative().to_string_lossy().into_owned();
         for (module, item) in nested_items_with_modules(source.syntax()) {
+            let syn::Item::Trait(item) = item else {
+                continue;
+            };
+            let declarations = item
+                .attrs
+                .iter()
+                .filter_map(|attribute| {
+                    let syn::Meta::NameValue(value) = &attribute.meta else {
+                        return None;
+                    };
+                    if !value.path.is_ident("doc") {
+                        return None;
+                    }
+                    let syn::Expr::Lit(literal) = &value.value else {
+                        return None;
+                    };
+                    let syn::Lit::Str(text) = &literal.lit else {
+                        return None;
+                    };
+                    text.value()
+                        .strip_prefix("pkthere-semantic-marker|")
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>();
+            if declarations.is_empty() {
+                // A known compiler-visible protocol trait without its reviewed
+                // fact cannot silently disappear from owner discovery.
+                if matches!(
+                    item.ident.to_string().as_str(),
+                    "ReviewedSynchronizationOwnerV1" | "SealedConsumingTransactionV1"
+                ) {
+                    marker_errors.push(format!(
+                        "{source_name}:{module}: reviewed marker trait lacks its semantic fact"
+                    ));
+                }
+                continue;
+            }
+            let reason = match declarations.as_slice() {
+                [reason] if reason == "reviewed-synchronization-owner" => {
+                    "reviewed-synchronization-owner"
+                }
+                [reason] if reason == "sealed-consuming-transaction" => {
+                    "sealed-consuming-transaction"
+                }
+                _ => {
+                    marker_errors.push(format!(
+                        "{source_name}:{module}: malformed or duplicate reviewed marker trait fact"
+                    ));
+                    continue;
+                }
+            };
+            let entry = markers
+                .entry(TypeIdentity {
+                    source: source_name.clone(),
+                    module,
+                    name: item.ident.to_string(),
+                })
+                .or_insert((reason, 0));
+            entry.1 += 1;
+        }
+    }
+    for role in [
+        "reviewed-synchronization-owner",
+        "sealed-consuming-transaction",
+    ] {
+        if markers
+            .values()
+            .filter(|(candidate, _)| *candidate == role)
+            .count()
+            > 1
+        {
+            marker_errors.push(format!(
+                "reviewed marker role {role} has multiple trait declarations"
+            ));
+        }
+    }
+    let marker_ids = markers.keys().cloned().collect::<BTreeSet<_>>();
+    let symbols = bindings.declaration_index(&marker_ids);
+    let mut marked = Vec::new();
+    let mut errors = marker_errors;
+    for source in index
+        .sources()
+        .iter()
+        .filter(|source| source.is_production())
+    {
+        let source_name = source.relative().to_string_lossy().into_owned();
+        for (module, domain, requirements, item) in source_items_with_target_domains(source) {
             let syn::Item::Impl(implementation) = item else {
                 continue;
             };
             let Some((trait_path, _)) = &implementation.trait_ else {
                 continue;
             };
-            let Some(marker) = trait_path
+            if trait_path
                 .segments
-                .last()
-                .map(|segment| segment.ident.to_string())
-            else {
-                continue;
-            };
-            let Some(owner) = type_name(&implementation.self_ty) else {
-                continue;
-            };
-            let source_identity = source.relative().to_string_lossy();
-            if let Some(identity) =
-                resolve_type_identity(records, names, &source_identity, &module, &owner)
+                .iter()
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
             {
-                marked.push((identity, marker));
+                continue;
+            }
+            let Some(resolved) = bindings.resolve_path(&source_name, &module, trait_path) else {
+                errors.push(format!(
+                    "{source_name}:{module}: implemented trait path is unresolved or ambiguous"
+                ));
+                continue;
+            };
+            let candidates = resolved
+                .iter()
+                .filter_map(|symbol| symbols.get(symbol))
+                .flatten()
+                .collect::<BTreeSet<_>>();
+            if candidates.is_empty() {
+                continue;
+            }
+            if candidates.len() != 1 {
+                errors.push(format!(
+                    "{source_name}:{module}: reviewed marker trait has competing declarations"
+                ));
+                continue;
+            }
+            let marker = candidates
+                .into_iter()
+                .next()
+                .expect("one marker declaration");
+            let &(reason, count) = markers.get(marker).expect("indexed marker declaration");
+            if count != 1
+                || markers
+                    .values()
+                    .filter(|(candidate, _)| *candidate == reason)
+                    .count()
+                    != 1
+            {
+                errors.push(format!(
+                    "{source_name}:{module}: reviewed marker trait declaration is ambiguous"
+                ));
+                continue;
+            }
+            match owners.resolve_declaration_in_context(
+                &source_name,
+                &module,
+                &implementation.self_ty,
+                domain.possible,
+                Some(&requirements),
+            ) {
+                Ok(owner) => marked.push((owner.0, reason)),
+                Err(error) => errors.push(format!(
+                    "{source_name}:{module}: reviewed marker owner is unresolved: {error}"
+                )),
             }
         }
     }
-    for (identity, marker) in marked {
-        let reason = match marker.as_str() {
-            "ReviewedSynchronizationOwnerV1" => "reviewed-synchronization-owner",
-            "SealedConsumingTransactionV1" => "sealed-consuming-transaction",
-            _ => continue,
-        };
-        records
-            .get_mut(&identity)
-            .expect("resolved marker owner remains discovered")
-            .reasons
-            .insert(reason.to_owned());
+    for (identity, reason) in marked {
+        if let Some(record) = records.get_mut(&identity) {
+            record.reasons.insert(reason.to_owned());
+        } else {
+            errors.push(format!(
+                "{}::{}::{}: reviewed marker owner is absent from canonical discovery",
+                identity.source, identity.module, identity.name
+            ));
+        }
     }
+    errors
 }
 
 fn discover_types(index: &RustSemanticIndex) -> BTreeMap<TypeIdentity, DiscoveredType> {

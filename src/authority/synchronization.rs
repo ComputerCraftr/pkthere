@@ -92,12 +92,14 @@ fn record_authority_mutex_abandonment() {
 /// set from every implementation of this behavior-free marker and applies the
 /// callback/unsafe/resource rules to each one. Adding an implementation cannot
 /// bypass review because it expands the policy's governed owner set.
+#[doc = "pkthere-semantic-marker|reviewed-synchronization-owner"]
 pub(crate) trait ReviewedSynchronizationOwnerV1 {}
 
 /// Classification applied only after the generated semantic ownership index
 /// has discovered the complete authority-bearing type surface. Implementors
 /// must move through typestate by value and may not borrow a second authority
 /// already held by the transaction.
+#[doc = "pkthere-semantic-marker|sealed-consuming-transaction"]
 pub(crate) trait SealedConsumingTransactionV1 {}
 
 pub(crate) fn assert_sealed_consuming_transaction_v1<T: SealedConsumingTransactionV1>() {}

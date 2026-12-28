@@ -805,9 +805,10 @@ fn exact_atomic_protocol_owner_parser_preserves_generic_type_paths() {
 
 #[test]
 fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness() {
+    use super::identity_index::resolve_type_identity;
     use super::{
         DiscoveredType, IdentityNameIndex, inherit_alias_classifications,
-        propagate_authority_dependencies, resolve_type_identity,
+        propagate_authority_dependencies,
     };
     use std::collections::BTreeMap;
 
@@ -973,4 +974,105 @@ fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness
     );
     assert!(!classifications.contains_key(&id("one", "CycleV74")));
     assert!(!classifications.contains_key(&id("two", "ShadowV76")));
+}
+
+#[test]
+fn reviewed_marker_requires_exact_attributed_trait_and_owner_binding() {
+    let fixture = canonical_fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='exact-marker-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+        ),
+        (
+            "src/lib.rs",
+            r#"
+            mod protocol { #[doc = "pkthere-semantic-marker|reviewed-synchronization-owner"] pub trait RenamedMarkerV91 {} }
+            mod decoy { pub trait RenamedMarkerV91 {} }
+            mod deep { use crate::protocol::RenamedMarkerV91 as Exact; use crate::decoy::RenamedMarkerV91 as Fake;
+                struct RealV92; struct OtherV93; impl Exact for RealV92 {} impl Fake for OtherV93 {}
+            }
+        "#,
+        ),
+    ]);
+    let mut records = super::discover_types(&fixture.index);
+    let errors = super::apply_marker_reasons(&fixture.index, &mut records);
+    assert!(errors.is_empty(), "{errors:?}");
+    let real = records
+        .iter()
+        .find(|(owner, _)| owner.name == "RealV92")
+        .unwrap()
+        .1;
+    let decoy = records
+        .iter()
+        .find(|(owner, _)| owner.name == "OtherV93")
+        .unwrap()
+        .1;
+    assert!(real.reasons.contains("reviewed-synchronization-owner"));
+    assert!(!decoy.reasons.contains("reviewed-synchronization-owner"));
+}
+
+#[test]
+fn duplicate_marker_role_never_approves_either_owner() {
+    let fixture = canonical_fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='duplicate-marker-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+        ),
+        (
+            "src/lib.rs",
+            r#"
+            mod a { #[doc = "pkthere-semantic-marker|reviewed-synchronization-owner"] pub trait A {} }
+            mod b { #[doc = "pkthere-semantic-marker|reviewed-synchronization-owner"] pub trait B {} }
+            struct HolderV94; impl a::A for HolderV94 {}
+        "#,
+        ),
+    ]);
+    let mut records = super::discover_types(&fixture.index);
+    let errors = super::apply_marker_reasons(&fixture.index, &mut records);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("multiple trait declarations")),
+        "{errors:?}"
+    );
+    assert!(
+        !records
+            .iter()
+            .find(|(owner, _)| owner.name == "HolderV94")
+            .unwrap()
+            .1
+            .reasons
+            .contains("reviewed-synchronization-owner")
+    );
+}
+
+#[test]
+fn missing_reviewed_marker_fact_cannot_disappear_silently() {
+    let fixture = canonical_fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='missing-marker-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+        ),
+        (
+            "src/lib.rs",
+            "trait ReviewedSynchronizationOwnerV1 {} struct HiddenV95; impl ReviewedSynchronizationOwnerV1 for HiddenV95 {}",
+        ),
+    ]);
+    let mut records = super::discover_types(&fixture.index);
+    let errors = super::apply_marker_reasons(&fixture.index, &mut records);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("lacks its semantic fact")),
+        "{errors:?}"
+    );
+    assert!(
+        !records
+            .iter()
+            .find(|(owner, _)| owner.name == "HiddenV95")
+            .unwrap()
+            .1
+            .reasons
+            .contains("reviewed-synchronization-owner")
+    );
 }
