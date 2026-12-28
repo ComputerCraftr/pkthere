@@ -663,7 +663,7 @@ def test_alpine_runs_runtime_capability_probe_before_dependent_semantics(
             "domain": "ipv4",
             "target_domain": None,
             "operation": "icmp-dgram-shared-id",
-            "protocol": "icmp",
+            "protocol": "ICMP",
             "socket_type": "dgram",
             "policy_role": "upstream",
             "connection_scenario": "direct-connected",
