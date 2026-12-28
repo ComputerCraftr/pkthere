@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ci.pkthere_ci.__main__ import ROOT, check_commit_range
+from ci.pkthere_ci.__main__ import ROOT, check_commit_range, prepare_vm_checkout
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
 from ci.pkthere_ci.provenance import (
     candidate_file_paths,
@@ -245,3 +245,37 @@ def test_new_validation_branch_uses_actual_main_boundary(
         run.return_value.stdout = head
         with pytest.raises(SystemExit, match="requires a new commit"):
             check_commit_range()
+
+
+def test_vm_checkout_only_claims_guest_git_roots(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    (root / ".git/modules/verified_tooling").mkdir(parents=True)
+    (root / "verified_tooling").mkdir()
+    link = root / "verified_tooling/.git"
+    link.write_text("gitdir: ../.git/modules/verified_tooling\n", encoding="utf-8")
+    with (
+        patch("ci.pkthere_ci.__main__.sys.platform", "freebsd14"),
+        patch("ci.pkthere_ci.__main__.os.geteuid", return_value=0, create=True),
+        patch("ci.pkthere_ci.__main__.os.chown", create=True) as chown,
+        patch("ci.pkthere_ci.__main__.prepare_hosted_metadata") as fetch,
+    ):
+        prepare_vm_checkout(root)
+        assert {call.args[0] for call in chown.call_args_list} == {
+            root,
+            root / ".git",
+            root / "verified_tooling",
+            link,
+            root / ".git/modules/verified_tooling",
+        }
+        assert all(
+            call.kwargs == {"follow_symlinks": False} for call in chown.call_args_list
+        )
+        fetch.assert_called_once_with(root, vm=True)
+        chown.reset_mock()
+        link.unlink()
+        replacement = root / "outside"
+        replacement.touch()
+        link.hardlink_to(replacement)
+        with pytest.raises(RuntimeError, match="unexpected VM Git checkout"):
+            prepare_vm_checkout(root)
+        chown.assert_not_called()

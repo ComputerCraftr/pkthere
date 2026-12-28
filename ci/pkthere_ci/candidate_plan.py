@@ -193,9 +193,11 @@ def _prepare_hosted_metadata(repository: Path, lock: bytes) -> None:
     )
 
 
-def prepare_hosted_metadata(repository: Path) -> None:
+def prepare_hosted_metadata(repository: Path, *, vm: bool = False) -> None:
     """Prime the exact lock for both Rust policy tests and CLI plan discovery."""
-    if os.environ.get("GITHUB_ACTIONS") == "true" and repository == _repository_root():
+    if (
+        vm or os.environ.get("GITHUB_ACTIONS") == "true"
+    ) and repository == _repository_root():
         _prepare_hosted_metadata(repository, (repository / "Cargo.lock").read_bytes())
 
 

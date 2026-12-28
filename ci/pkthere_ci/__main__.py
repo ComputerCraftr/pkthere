@@ -107,6 +107,28 @@ def check_commit_range() -> None:
         raise SystemExit("\n".join(failures))
 
 
+def prepare_vm_checkout(root: Path) -> None:
+    """Align just the rsynced VM Git roots with the guest builder's UID."""
+    if not sys.platform.startswith("freebsd") or os.geteuid() != 0:
+        raise RuntimeError("platform-ci-vm requires the FreeBSD root guest")
+    tooling = root / "verified_tooling"
+    entries = (
+        root,
+        root / ".git",
+        tooling,
+        tooling / ".git",
+        root / ".git/modules/verified_tooling",
+    )
+    for entry in entries:
+        if entry.resolve(strict=True) != entry or (
+            entry.is_file() and entry.stat().st_nlink != 1
+        ):
+            raise RuntimeError("unexpected VM Git checkout path")
+    for entry in entries:
+        os.chown(entry, os.geteuid(), -1, follow_symlinks=False)
+    prepare_hosted_metadata(root, vm=True)
+
+
 def main() -> None:
     args = parse_args()
     # Sanitize before lazy source discovery or any compiler invocation. Child
@@ -118,6 +140,8 @@ def main() -> None:
         print("Removed ambient build overrides: " + ", ".join(removed), file=sys.stderr)
     if args.command == "quality":
         check_commit_range()
+    if args.command == "platform-ci-vm":
+        prepare_vm_checkout(ROOT)
     if args.command in {
         "quality",
         "allocation-audit",
@@ -125,7 +149,6 @@ def main() -> None:
         "authority-audit-deep",
         "native",
         "platform-ci",
-        "platform-ci-vm",
     }:
         prepare_hosted_metadata(ROOT)
     # Candidate-plan discovery is intentionally lazy: importing the runner
