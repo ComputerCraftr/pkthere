@@ -7,6 +7,7 @@ use crate::allocation_test_support::count_allocations;
 use crate::net::managed_socket::AssociationOperation::PublishMetadata;
 use crate::net::managed_socket::DescriptorRetirementV1;
 use crate::net::managed_socket::TopologyReservationV1;
+use crate::net::managed_socket::realtime_send::ManagedRealtimePrestageOutcomeV1;
 use crate::net::managed_socket::realtime_send::ManagedRealtimePrestageOutcomeV1::{
     Prepared, Rejected,
 };
@@ -28,6 +29,27 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+fn require_prestaged<'socket, 'buffers, 'wire>(
+    outcome: ManagedRealtimePrestageOutcomeV1<'socket, 'buffers, 'wire>,
+) -> PrestagedManagedRealtimeSendV1<'socket, 'buffers, 'wire> {
+    match outcome {
+        Prepared { transaction, .. } => transaction,
+        Rejected { transaction, .. } => {
+            drop(transaction);
+            panic!("expected exact socket owner to prestage")
+        }
+    }
+}
+
+fn require_foreign_lane_rejection<'socket>(
+    outcome: ManagedRealtimePrestageOutcomeV1<'socket, '_, '_>,
+) -> RejectedManagedRealtimePrestageV1<'socket> {
+    match outcome {
+        Rejected { transaction, .. } => transaction,
+        Prepared { .. } => panic!("foreign lane must reject pre-stage"),
+    }
+}
 
 #[test]
 #[doc = "pkthere-evidence|managed-realtime-preparation-rejection-no-allocation|HOTPATH-ALLOC-001|production-core|native"]
@@ -107,11 +129,9 @@ fn rejected_realtime_prestage_armed_drop_retains_exact_lease_without_allocation(
             .expect("acquire worker-zero lease");
         let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2143)));
         let buffers = [IoSlice::new(b"rejected-retained")];
-        let rejected: RejectedManagedRealtimePrestageV1 =
-            match lease.prestage_realtime_send(2, ClientToUpstream, &buffers, &destination) {
-                Rejected { transaction, .. } => transaction,
-                Prepared { .. } => panic!("foreign lane must reject pre-stage"),
-            };
+        let rejected: RejectedManagedRealtimePrestageV1 = require_foreign_lane_rejection(
+            lease.prestage_realtime_send(2, ClientToUpstream, &buffers, &destination),
+        );
         let ((), allocations) = count_allocations(|| drop(rejected));
         assert_eq!(allocations, 0);
         assert!(matches!(
@@ -140,11 +160,10 @@ fn realtime_terminal_armed_drop_retains_exact_lease_without_allocation() {
             .expect("acquire worker-zero lease");
         let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2144)));
         let buffers = [IoSlice::new(b"terminal-retained")];
-        let terminal: ManagedRealtimeSendV1 =
-            match lease.prestage_realtime_send(2, ClientToUpstream, &buffers, &destination) {
-                Rejected { transaction, .. } => transaction.terminalize(),
-                Prepared { .. } => panic!("foreign lane must reject pre-stage"),
-            };
+        let terminal: ManagedRealtimeSendV1 = require_foreign_lane_rejection(
+            lease.prestage_realtime_send(2, ClientToUpstream, &buffers, &destination),
+        )
+        .terminalize();
         let ((), allocations) = count_allocations(|| drop(terminal));
         assert_eq!(allocations, 0);
         assert!(matches!(
@@ -180,15 +199,12 @@ fn ready_realtime_send_armed_drop_retains_socket_and_due_slot_without_allocation
             .expect("acquire worker-zero lease");
         let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2145)));
         let buffers = [IoSlice::new(b"ready-retained")];
-        let prestaged = match lease.prestage_realtime_send(
+        let prestaged = require_prestaged(lease.prestage_realtime_send(
             expected_lane,
             expected_direction,
             &buffers,
             &destination,
-        ) {
-            Prepared { transaction, .. } => transaction,
-            Rejected { .. } => panic!("valid realtime pre-stage rejected"),
-        };
+        ));
         let due = schedule
             .claim_due_owned(
                 origin + Duration::from_micros(9_900),
@@ -240,18 +256,12 @@ fn realtime_prepare_and_successful_submit_allocate_nothing() {
     let buffers = [IoSlice::new(b"allocation-free-realtime-send")];
 
     let (terminal, allocations) = count_allocations(|| {
-        let prestaged = match lease.prestage_realtime_send(
+        let prestaged = require_prestaged(lease.prestage_realtime_send(
             expected_lane,
             expected_direction,
             &buffers,
             &destination,
-        ) {
-            Prepared { transaction, .. } => transaction,
-            Rejected { transaction, .. } => {
-                drop(transaction);
-                panic!("prestage worker-zero socket")
-            }
-        };
+        ));
         with_modeled_realtime_claim_time(
             prestaged,
             modeled_realtime_claim_time_v1(origin + Duration::from_micros(9_900)),
@@ -319,18 +329,12 @@ fn realtime_prepare_and_failed_submit_allocate_nothing() {
     let buffers = [IoSlice::new(b"allocation-free-realtime-failure")];
 
     let (terminal, allocations) = count_allocations(|| {
-        let prestaged = match lease.prestage_realtime_send(
+        let prestaged = require_prestaged(lease.prestage_realtime_send(
             expected_lane,
             expected_direction,
             &buffers,
             &destination,
-        ) {
-            Prepared { transaction, .. } => transaction,
-            Rejected { transaction, .. } => {
-                drop(transaction);
-                panic!("prestage worker-zero connected socket")
-            }
-        };
+        ));
         with_modeled_realtime_claim_time(
             prestaged,
             modeled_realtime_claim_time_v1(origin + Duration::from_micros(9_900)),
@@ -382,18 +386,12 @@ fn realtime_poll_failure_retains_a_typed_fatal_schedule_and_never_enters_backend
         .expect("acquire send lease");
     let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2141)));
     let buffers = [IoSlice::new(b"fatal-poll-retains-owner")];
-    let prestaged = match lease.prestage_realtime_send(
+    let prestaged = require_prestaged(lease.prestage_realtime_send(
         expected_lane,
         expected_direction,
         &buffers,
         &destination,
-    ) {
-        Prepared { transaction, .. } => transaction,
-        Rejected { transaction, .. } => {
-            drop(transaction);
-            panic!("production prestage rejected")
-        }
-    };
+    ));
     let (terminal, allocations) =
         count_allocations(|| prestaged.bind_schedule(&mut schedule).submit());
     assert_eq!(allocations, 0);
@@ -509,18 +507,12 @@ fn abandoned_schedule_bound_realtime_send_retains_socket_and_schedule_without_al
             .expect("acquire exact socket lease");
         let destination = SockAddr::from(SocketAddr::from((Ipv4Addr::LOCALHOST, 2142)));
         let buffers = [IoSlice::new(b"scheduled-not-submitted")];
-        let prestaged = match lease.prestage_realtime_send(
+        let prestaged = require_prestaged(lease.prestage_realtime_send(
             schedule.socket_worker_lane(),
             schedule.transmit_direction(),
             &buffers,
             &destination,
-        ) {
-            Prepared { transaction, .. } => transaction,
-            Rejected { transaction, .. } => {
-                drop(transaction);
-                panic!("exact socket owner should prestage")
-            }
-        };
+        ));
         let mut schedule = Some(schedule);
         let scheduled: ScheduledPrestagedManagedRealtimeSendV1 =
             prestaged.bind_schedule(&mut schedule);
