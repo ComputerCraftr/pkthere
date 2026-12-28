@@ -576,19 +576,21 @@ fn abandoned_receive_candidate_allocates_nothing_and_retains_replay_slot() {
     let replay_capacity = state.rx.receive_windows.len();
     assert!(replay_capacity > 0);
 
+    let retained_session =
+        SessionId::new(1_000 + replay_capacity as u64).expect("retained candidate session");
+    let registration: ReceiveCandidateRegistrationV1 =
+        super::prepare_receive_candidate_registration(&transition, &worker, retained_session)
+            .expect("claim replay candidate slot");
+    let ((), allocations) = count_allocations(|| drop(registration));
+    assert_eq!(allocations, 0);
+    // Fill every other window after abandonment. A recycled claim would
+    // leave one more usable window and let the overflow request succeed.
     for index in 0..replay_capacity.saturating_sub(1) {
         let session = SessionId::new(1_000 + index as u64).expect("candidate session");
         super::prepare_receive_candidate_registration(&transition, &worker, session)
             .expect("fill replay candidate slot")
             .commit();
     }
-    let retained_session =
-        SessionId::new(1_000 + replay_capacity as u64).expect("retained candidate session");
-    let registration: ReceiveCandidateRegistrationV1 =
-        super::prepare_receive_candidate_registration(&transition, &worker, retained_session)
-            .expect("claim final replay candidate slot");
-    let ((), allocations) = count_allocations(|| drop(registration));
-    assert_eq!(allocations, 0);
     let overflow_session =
         SessionId::new(2_000 + replay_capacity as u64).expect("overflow candidate session");
     assert!(matches!(
