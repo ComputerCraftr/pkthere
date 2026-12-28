@@ -222,36 +222,57 @@ impl EvidenceSurfaceIndex {
 
     fn violations(&self) -> Vec<String> {
         let summaries = self.summaries();
-        let mut rich = summaries
-            .iter()
-            .filter_map(|(owner, summary)| {
-                summary
-                    .primitives
-                    .first()
-                    .map(|primitive| (owner.clone(), primitive.clone()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        loop {
-            let discovered = summaries
-                .iter()
-                .filter(|(owner, _)| !rich.contains_key(*owner))
-                .filter_map(|(owner, summary)| {
-                    summary.dependencies.iter().find_map(|dependency| {
-                        rich.get(dependency)
-                            .map(|primitive| (owner.clone(), primitive.clone()))
-                    })
-                })
-                .collect::<Vec<_>>();
-            if discovered.is_empty() {
-                break;
-            }
-            rich.extend(discovered);
-        }
+        let rich = rich_drop_owners(&summaries);
         self.armed_owners.iter().filter_map(|owner| rich.get(owner).map(|primitive| format!(
             "{}::{}::{}: armed aggregate implicitly destroys {primitive} ownership; field custody must survive abandonment",
             owner.source, owner.module, owner.name
         ))).collect()
     }
+}
+
+fn rich_drop_owners(
+    summaries: &BTreeMap<TypeIdentity, DropSummary>,
+) -> BTreeMap<TypeIdentity, String> {
+    let mut rich: BTreeMap<_, _> = summaries
+        .iter()
+        .filter_map(|(owner, summary)| {
+            summary
+                .primitives
+                .first()
+                .map(|primitive| (owner.clone(), primitive.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut reverse = BTreeMap::<TypeIdentity, BTreeSet<TypeIdentity>>::new();
+    for (owner, summary) in summaries {
+        for dependency in &summary.dependencies {
+            reverse
+                .entry(dependency.clone())
+                .or_default()
+                .insert(owner.clone());
+        }
+    }
+    let mut frontier = rich.keys().cloned().collect::<BTreeSet<_>>();
+    while !frontier.is_empty() {
+        let candidates = frontier
+            .iter()
+            .flat_map(|dependency| reverse.get(dependency).into_iter().flatten())
+            .filter(|owner| !rich.contains_key(*owner))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut next = BTreeMap::new();
+        for owner in candidates {
+            if let Some(primitive) = summaries[&owner]
+                .dependencies
+                .iter()
+                .find_map(|dependency| rich.get(dependency))
+            {
+                next.insert(owner, primitive.clone());
+            }
+        }
+        frontier = next.keys().cloned().collect();
+        rich.extend(next);
+    }
+    rich
 }
 
 enum StandardDrop {
@@ -332,7 +353,75 @@ pub(crate) fn implicit_armed_drop_violations(index: &RustSemanticIndex) -> Vec<S
 
 #[cfg(test)]
 mod tests {
-    use super::EvidenceSurfaceIndex;
+    use super::{DropSummary, EvidenceSurfaceIndex, TypeIdentity, rich_drop_owners};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn renamed_deep_cyclic_ownership_matches_round_based_cause_propagation() {
+        let identity = |number: usize| TypeIdentity {
+            source: "renamed_v81.rs".into(),
+            module: "deep::renamed_v81".into(),
+            name: format!("NodeV{number:03}"),
+        };
+        let mut summaries = BTreeMap::new();
+        for number in 0..150 {
+            let mut summary = DropSummary::default();
+            if number == 0 {
+                summary.primitives.insert("Arc".into());
+            } else if number == 1 {
+                summary.primitives.insert("Vec".into());
+            } else {
+                summary.dependencies.insert(identity(number - 1));
+                if number == 2 {
+                    summary.dependencies.insert(identity(0));
+                }
+                if number == 75 {
+                    summary.dependencies.insert(identity(80));
+                }
+            }
+            summaries.insert(identity(number), summary);
+        }
+        // An isolated cycle must never acquire a cause from an unrelated root.
+        for (owner, target) in [(151, 152), (152, 151)] {
+            summaries.insert(
+                identity(owner),
+                DropSummary {
+                    dependencies: BTreeSet::from([identity(target)]),
+                    ..DropSummary::default()
+                },
+            );
+        }
+        let mut expected: BTreeMap<_, _> = summaries
+            .iter()
+            .filter_map(|(owner, summary)| {
+                summary
+                    .primitives
+                    .first()
+                    .map(|cause| (owner.clone(), cause.clone()))
+            })
+            .collect();
+        loop {
+            let next: BTreeMap<_, _> = summaries
+                .iter()
+                .filter(|(owner, _)| !expected.contains_key(*owner))
+                .filter_map(|(owner, summary)| {
+                    summary
+                        .dependencies
+                        .iter()
+                        .find_map(|dependency| expected.get(dependency))
+                        .map(|cause| (owner.clone(), cause.clone()))
+                })
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            expected.extend(next);
+        }
+        let actual = rich_drop_owners(&summaries);
+        assert_eq!(actual, expected);
+        assert_eq!(actual.get(&identity(149)).map(String::as_str), Some("Arc"));
+        assert!(!actual.contains_key(&identity(151)));
+    }
 
     fn violations(source: &str) -> Vec<String> {
         let syntax = syn::parse_file(source).expect("implicit-drop fixture parses");
