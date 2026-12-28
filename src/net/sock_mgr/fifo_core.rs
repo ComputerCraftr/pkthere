@@ -130,11 +130,19 @@ impl<Atomic: AtomicU64Authority, const CAPACITY: usize> FifoTicketCore<Atomic, C
         self.serving.load_acquire() == ticket
     }
 
+    fn cancellation_slot(&self, ticket: u64) -> Result<&Atomic, FifoTicketError> {
+        u64::try_from(CAPACITY)
+            .ok()
+            .and_then(|capacity| ticket.checked_rem(capacity))
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(|index| self.cancelled.get(index))
+            .ok_or(FifoTicketError::CancellationCorrupted)
+    }
+
     pub(super) fn cancel(&self, ticket: u64) -> Result<(), FifoTicketError> {
-        let index =
-            usize::try_from(ticket % u64::try_from(CAPACITY).unwrap_or(u64::MAX)).unwrap_or(0);
-        mark_fifo_ticket_cancelled(&self.cancelled[index], ticket)?;
-        stabilize_fifo_cancellation(&self.serving, &self.cancelled[index], ticket)?;
+        let slot = self.cancellation_slot(ticket)?;
+        mark_fifo_ticket_cancelled(slot, ticket)?;
+        stabilize_fifo_cancellation(&self.serving, slot, ticket)?;
         self.skip_cancelled()
     }
 
@@ -146,9 +154,7 @@ impl<Atomic: AtomicU64Authority, const CAPACITY: usize> FifoTicketCore<Atomic, C
     fn skip_cancelled(&self) -> Result<(), FifoTicketError> {
         loop {
             let serving = self.serving.load_acquire();
-            let index =
-                usize::try_from(serving % u64::try_from(CAPACITY).unwrap_or(u64::MAX)).unwrap_or(0);
-            if !skip_cancelled_fifo_ticket(&self.serving, &self.cancelled[index])? {
+            if !skip_cancelled_fifo_ticket(&self.serving, self.cancellation_slot(serving)?)? {
                 return Ok(());
             }
         }
@@ -349,6 +355,15 @@ mod allocation_tests {
     use super::{FifoReservationLeaseV1, FifoReservationV1, FifoTicketCore};
     use crate::allocation_test_support::count_allocations;
     use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    #[test]
+    fn empty_cancellation_arena_returns_corruption() {
+        let core = FifoTicketCore::new(AtomicU64::new(2), AtomicU64::new(1), []);
+        assert!(matches!(
+            core.cancel(1),
+            Err(super::FifoTicketError::CancellationCorrupted)
+        ));
+    }
 
     #[test]
     fn high_ticket_cancellation_uses_full_width_before_modulo() {
