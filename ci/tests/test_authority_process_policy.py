@@ -898,6 +898,16 @@ def test_release_stress_builds_each_target_once_and_checks_direct_execution(
             with pytest.raises(RuntimeError):
                 runner.release_stress()
     assert sum(command[0] == "cargo" for command in observed) == 2
+    if outcome in {
+        "missing-listed",
+        "duplicate-listed",
+        "missing-list-total",
+        "wrong-list-total",
+        "extra-list-output",
+    }:
+        assert [command for command in observed if command[0] != "cargo"] == [
+            (str(executable), "--list")
+        ]
 
 
 @pytest.mark.parametrize("invalid", ["empty", "duplicate-id", "duplicate-selector"])
