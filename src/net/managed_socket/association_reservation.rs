@@ -901,6 +901,7 @@ impl TopologyReservationV1 {
 }
 
 impl Drop for TopologyReservationV1 {
+    #[doc = "pkthere-allocation-owner|managed-topology-reservation-abandonment-v1|drop"]
     fn drop(&mut self) {
         if self.state.completed && !self.state.socket_armed {
             return;

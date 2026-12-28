@@ -486,6 +486,7 @@ impl<Tag: AuthoritySpec> ParkedManagerTransactionGuardV1<'_, Tag> {
 }
 
 impl<Tag: AuthoritySpec> Drop for ParkedManagerTransactionGuardV1<'_, Tag> {
+    #[doc = "pkthere-allocation-owner|parked-manager-guard-v1|drop"]
     fn drop(&mut self) {
         if !self.terminal {
             #[cfg(not(test))]
@@ -512,7 +513,8 @@ mod transaction_lock_unit_tests {
     use crate::net::sock_mgr::fifo_core::{FifoReservationCoreError, FifoReservationV1};
     use crate::net::sock_mgr::transaction_lock::{
         MANAGER_RESERVATION_TIMEOUT, MAX_CANCELLED_TICKETS, ManagerTransactionGuardV1,
-        ManagerTransactionV1, OwnedManagerTransactionGuardV1, ReservationError,
+        ManagerTransactionV1, OwnedManagerTransactionGuardV1, ParkedManagerTransactionGuardV1,
+        ReservationError,
     };
     use crate::runtime_support::FailureClass;
     use crate::test_timing::BLOCKED_OPERATION_OBSERVATION_WAIT;
@@ -546,6 +548,20 @@ mod transaction_lock_unit_tests {
         owner.commit().unwrap().confirm();
         let successor = transaction.try_reserve_owned().unwrap();
         assert_eq!(successor.commit().unwrap().ticket().get(), 2);
+    }
+
+    #[test]
+    #[doc = "pkthere-allocation-evidence|parked-manager-guard-v1|drop"]
+    fn parked_manager_abandonment_keeps_the_fifo_closed_without_allocating() {
+        let transaction = ManagerTransactionV1::new(1);
+        let guard = transaction.try_reserve().unwrap();
+        let parked: ParkedManagerTransactionGuardV1<'_> = guard.park().unwrap();
+        let ((), allocations) = count_allocations(|| drop(parked));
+        assert_eq!(allocations, 0);
+        assert!(matches!(
+            transaction.try_reserve(),
+            Err(ReservationError::TimedOut)
+        ));
     }
 
     #[test]
