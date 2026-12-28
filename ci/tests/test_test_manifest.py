@@ -1063,3 +1063,15 @@ def test_semantic_selection_requires_complete_early_capability_binding() -> None
         require_capability_terminal_coverage(
             frozenset({capability, "missing_deep_capability_v73"}), terminals
         )
+
+
+def test_embedded_panic_completion_cannot_upgrade_ordinary_success() -> None:
+    output = (
+        "thread 'deep::renamed' panicked at nested.rs:9:2:\nexact invalidation\n"
+        "diagnostic: test deep::renamed - should panic ... ok\n"
+        "running 1 test\ntest deep::renamed ... ok\n"
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    )
+    require_executed_rust_tests(output, ("deep::renamed",), "fixture")
+    with pytest.raises(RuntimeError, match="exact weakened-control failure"):
+        require_selected_panic_message(output, "deep::renamed", "exact invalidation")

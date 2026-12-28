@@ -42,7 +42,12 @@ def require_selected_panic_message(output: str, test: str, expected: str) -> Non
         or "\r" in expected
         or len(messages) != 1
         or expected not in messages[0]
-        or f"test {test} - should panic ... ok" not in output
+        or [
+            match.group(0)
+            for match in _RUST_TEST_COMPLETION.finditer(output)
+            if match.group("name") == test
+        ]
+        != [f"test {test} - should panic ... ok"]
     ):
         raise RuntimeError("test execution lacks its exact weakened-control failure")
 
