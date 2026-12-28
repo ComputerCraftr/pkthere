@@ -802,3 +802,136 @@ fn exact_atomic_protocol_owner_parser_preserves_generic_type_paths() {
     .expect("legacy declaration remains parseable without receiving exact credit");
     assert!(nominal.owner.is_none());
 }
+
+#[test]
+fn reverse_dependency_worklists_preserve_exact_reachability_and_shortest_witness() {
+    use super::{
+        DiscoveredType, IdentityNameIndex, inherit_alias_classifications,
+        propagate_authority_dependencies, resolve_type_identity,
+    };
+    use std::collections::BTreeMap;
+
+    fn build() -> BTreeMap<TypeIdentity, DiscoveredType> {
+        [
+            (
+                "one",
+                "RootV71",
+                vec![],
+                vec!["reviewed-synchronization-owner"],
+                None,
+            ),
+            ("one", "FirstV72", vec!["RootV71"], vec![], Some("RootV71")),
+            (
+                "one",
+                "SecondV73",
+                vec!["FirstV72", "RootV71"],
+                vec![],
+                Some("FirstV72"),
+            ),
+            (
+                "one",
+                "CycleV74",
+                vec!["CycleV75"],
+                vec![],
+                Some("CycleV75"),
+            ),
+            (
+                "one",
+                "CycleV75",
+                vec!["CycleV74"],
+                vec![],
+                Some("CycleV74"),
+            ),
+            ("two", "RootV71", vec![], vec![], None),
+            ("two", "ShadowV76", vec!["RootV71"], vec![], Some("RootV71")),
+            ("three", "AmbiguousV77", vec!["RootV71"], vec![], None),
+        ]
+        .into_iter()
+        .map(|(module, name, dependencies, reasons, alias)| {
+            let identity = TypeIdentity {
+                source: "renamed.rs".into(),
+                module: module.into(),
+                name: name.into(),
+            };
+            let record = DiscoveredType {
+                source: identity.source.clone(),
+                module: identity.module.clone(),
+                name: identity.name.clone(),
+                dependencies: dependencies.into_iter().map(str::to_owned).collect(),
+                reasons: reasons.into_iter().map(str::to_owned).collect(),
+                declarations: Vec::new(),
+                alias_target: alias.map(str::to_owned),
+            };
+            (identity, record)
+        })
+        .collect()
+    }
+    let mut actual = build();
+    let names = IdentityNameIndex::new(actual.keys());
+    let previous = propagate_authority_dependencies(&mut actual, &names);
+    let mut expected = build();
+    let expected_names = IdentityNameIndex::new(expected.keys());
+    loop {
+        let roots = expected
+            .iter()
+            .filter(|(_, value)| !value.reasons.is_empty())
+            .map(|(key, _)| key.clone())
+            .collect::<BTreeSet<_>>();
+        let promoted = expected
+            .iter()
+            .filter(|(_, value)| !value.reasons.contains("transitive-authority-dependency"))
+            .filter(|(_, value)| {
+                value
+                    .dependencies
+                    .iter()
+                    .filter_map(|name| {
+                        resolve_type_identity(
+                            &expected,
+                            &expected_names,
+                            &value.source,
+                            &value.module,
+                            name,
+                        )
+                    })
+                    .any(|owner| roots.contains(&owner))
+            })
+            .map(|(owner, _)| owner.clone())
+            .collect::<Vec<_>>();
+        if promoted.is_empty() {
+            break;
+        }
+        for owner in promoted {
+            expected
+                .get_mut(&owner)
+                .unwrap()
+                .reasons
+                .insert("transitive-authority-dependency".into());
+        }
+    }
+    for (identity, record) in &actual {
+        assert_eq!(record.reasons, expected[identity].reasons, "{identity:?}");
+    }
+    let id = |module: &str, name: &str| TypeIdentity {
+        source: "renamed.rs".into(),
+        module: module.into(),
+        name: name.into(),
+    };
+    assert_eq!(
+        previous.get(&id("one", "SecondV73")),
+        Some(&id("one", "RootV71"))
+    );
+    assert!(!previous.contains_key(&id("one", "CycleV74")));
+    assert!(!previous.contains_key(&id("two", "ShadowV76")));
+    assert!(!previous.contains_key(&id("three", "AmbiguousV77")));
+    let mut classifications =
+        BTreeMap::from([(id("one", "RootV71"), "synchronization-owner".to_owned())]);
+    inherit_alias_classifications(&actual, &names, &mut classifications);
+    assert_eq!(
+        classifications
+            .get(&id("one", "SecondV73"))
+            .map(String::as_str),
+        Some("synchronization-owner")
+    );
+    assert!(!classifications.contains_key(&id("one", "CycleV74")));
+    assert!(!classifications.contains_key(&id("two", "ShadowV76")));
+}

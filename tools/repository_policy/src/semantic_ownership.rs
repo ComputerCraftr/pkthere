@@ -28,7 +28,7 @@ pub(crate) use implicit_drop::implicit_armed_drop_violations;
 use module_bindings::ModuleBindings;
 pub use must_use::must_use_obligation_violations;
 use quote::ToTokens;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use syn::parse::Parser;
 use syn::parse::{Parse, ParseStream};
 
@@ -820,53 +820,87 @@ pub fn semantic_ownership_rows(
     }
 }
 
+// Reverse edges preserve the exact resolved dependency graph while avoiding a
+// fresh scan of every type for every newly discovered authority. The returned
+// predecessor is a shortest route to an initial discovery seed.
+fn propagate_authority_dependencies(
+    records: &mut BTreeMap<TypeIdentity, DiscoveredType>,
+    names: &IdentityNameIndex,
+) -> BTreeMap<TypeIdentity, TypeIdentity> {
+    let mut reverse = BTreeMap::<TypeIdentity, BTreeSet<TypeIdentity>>::new();
+    for (identity, record) in records.iter() {
+        for dependency in &record.dependencies {
+            if let Some(target) =
+                resolve_type_identity(records, names, &record.source, &record.module, dependency)
+            {
+                reverse.entry(target).or_default().insert(identity.clone());
+            }
+        }
+    }
+    let mut queue = records
+        .iter()
+        .filter(|(_, record)| !record.reasons.is_empty())
+        .map(|(identity, _)| identity.clone())
+        .collect::<VecDeque<_>>();
+    let mut previous = BTreeMap::new();
+    while let Some(target) = queue.pop_front() {
+        for owner in reverse.get(&target).into_iter().flatten() {
+            let record = records
+                .get_mut(owner)
+                .expect("reverse edge remains discovered");
+            let newly_reached = record.reasons.is_empty();
+            record
+                .reasons
+                .insert("transitive-authority-dependency".to_owned());
+            if newly_reached {
+                previous.insert(owner.clone(), target.clone());
+                queue.push_back(owner.clone());
+            }
+        }
+    }
+    previous
+}
+
+fn inherit_alias_classifications(
+    records: &BTreeMap<TypeIdentity, DiscoveredType>,
+    names: &IdentityNameIndex,
+    classifications: &mut BTreeMap<TypeIdentity, String>,
+) {
+    let mut reverse = BTreeMap::<TypeIdentity, BTreeSet<TypeIdentity>>::new();
+    for (identity, record) in records {
+        if !record.declarations.is_empty() {
+            continue;
+        }
+        let Some(alias) = record.alias_target.as_deref() else {
+            continue;
+        };
+        if let Some(target) =
+            resolve_type_identity(records, names, &record.source, &record.module, alias)
+        {
+            reverse.entry(target).or_default().insert(identity.clone());
+        }
+    }
+    let mut queue = classifications.keys().cloned().collect::<VecDeque<_>>();
+    while let Some(target) = queue.pop_front() {
+        let classification = classifications
+            .get(&target)
+            .expect("queued classification remains present")
+            .clone();
+        for owner in reverse.get(&target).into_iter().flatten() {
+            if !classifications.contains_key(owner) {
+                classifications.insert(owner.clone(), classification.clone());
+                queue.push_back(owner.clone());
+            }
+        }
+    }
+}
+
 fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnershipRow>, Vec<String>) {
     let mut discovered = discover_types(index);
     let mut errors = must_use::discover_consuming_api_owners(index, &mut discovered);
     let names = IdentityNameIndex::new(discovered.keys());
     apply_marker_reasons(index, &mut discovered, &names);
-    loop {
-        let authorities = discovered
-            .values()
-            .filter(|record| !record.reasons.is_empty())
-            .map(|record| TypeIdentity {
-                source: record.source.clone(),
-                module: record.module.clone(),
-                name: record.name.clone(),
-            })
-            .collect::<BTreeSet<_>>();
-        let promoted = discovered
-            .iter()
-            .filter(|(_, record)| !record.reasons.contains("transitive-authority-dependency"))
-            .filter(|(_, record)| {
-                record
-                    .dependencies
-                    .iter()
-                    .filter_map(|dependency| {
-                        resolve_type_identity(
-                            &discovered,
-                            &names,
-                            &record.source,
-                            &record.module,
-                            dependency,
-                        )
-                    })
-                    .any(|dependency| authorities.contains(&dependency))
-            })
-            .map(|(identity, _)| identity.clone())
-            .collect::<Vec<_>>();
-        let changed = !promoted.is_empty();
-        for identity in promoted {
-            discovered
-                .get_mut(&identity)
-                .expect("promoted identity remains discovered")
-                .reasons
-                .insert("transitive-authority-dependency".to_owned());
-        }
-        if !changed {
-            break;
-        }
-    }
+    let provenance = propagate_authority_dependencies(&mut discovered, &names);
     discovered.retain(|_, record| !record.reasons.is_empty());
     // A Rust type alias introduces no new owner or behavior. Its single
     // nominal target's reviewed classification is authoritative; container
@@ -879,30 +913,7 @@ fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnership
                 .map(|classification| (identity.clone(), classification))
         })
         .collect::<BTreeMap<_, _>>();
-    loop {
-        let inherited = discovered
-            .iter()
-            .filter(|(identity, record)| {
-                !classifications.contains_key(*identity) && record.declarations.is_empty()
-            })
-            .filter_map(|(identity, record)| {
-                let target = resolve_type_identity(
-                    &discovered,
-                    &names,
-                    &record.source,
-                    &record.module,
-                    record.alias_target.as_deref()?,
-                )?;
-                classifications
-                    .get(&target)
-                    .map(|classification| (identity.clone(), classification.clone()))
-            })
-            .collect::<Vec<_>>();
-        if inherited.is_empty() {
-            break;
-        }
-        classifications.extend(inherited);
-    }
+    inherit_alias_classifications(&discovered, &names, &mut classifications);
     let mut rows = Vec::new();
     for (identity, record) in &discovered {
         let classification = match classifications
@@ -913,8 +924,22 @@ fn discover_classified_rows(index: &RustSemanticIndex) -> (Vec<SemanticOwnership
         {
             Ok(classification) => classification,
             Err(reason) => {
+                let mut witness = Vec::new();
+                let mut current = identity;
+                while let Some(parent) = provenance.get(current) {
+                    witness.push(format!(
+                        "{}::{}::{}",
+                        parent.source, parent.module, parent.name
+                    ));
+                    current = parent;
+                }
+                let witness = if witness.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (authority dependency path: {})", witness.join(" -> "))
+                };
                 errors.push(format!(
-                    "{}::{}::{}: {reason}",
+                    "{}::{}::{}: {reason}{witness}",
                     record.source, record.module, record.name
                 ));
                 if record.reasons.contains("transitive-authority-dependency") {
