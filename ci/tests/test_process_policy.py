@@ -17,7 +17,7 @@ import tomllib
 from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import pytest
 
@@ -46,7 +46,7 @@ from ci.pkthere_ci.platform_result import verify_platform_ci_result
 from ci.pkthere_ci.platform_selection import NativePlatform, native_platform
 from ci.pkthere_ci.provenance import sha256_file
 from ci.pkthere_ci.runner import TestRunner, _validate_local_operations
-from ci.pkthere_ci.selection_arguments import ExecutionIsolation
+from ci.pkthere_ci.selection_arguments import CargoTestSelection, ExecutionIsolation
 from ci.pkthere_ci.test_manifest import (
     catalog_owned_test_names,
     privileged_icmp_tests,
@@ -1641,6 +1641,95 @@ def test_ordinary_native_command_excludes_every_generated_phase_owner_exactly() 
     )
     assert set(skips) == catalog_owned_test_names()
     assert len(skips) == len(catalog_owned_test_names())
+
+
+@pytest.mark.parametrize("listing_valid", [True, False])
+def test_raw_semantic_listing_uses_resolved_executable_before_grant(
+    tmp_path: Path, listing_valid: bool
+) -> None:
+    selection = CargoTestSelection(
+        evidence_id="renamed-raw-owner",
+        package="renamed-package",
+        target_flag="--bin",
+        target_name="renamed-target",
+        test_name="deep::renamed_case",
+        staged_executable="renamed-test",
+        required_platforms=frozenset({"linux"}),
+        ignored=True,
+        evidence_class="capability-semantic",
+        ci_phase="platform-reality-native",
+        execution_isolation=ExecutionIsolation.NATIVE_RAW,
+    )
+    base = tmp_path / "renamed-target"
+    base.write_bytes(b"binary")
+    runner = TestRunner(tmp_path / "raw.log", platform=NativePlatform.LINUX)
+    listing = CommandResult(
+        (str(base), "--list"),
+        0,
+        "deep::renamed_case: test\n" if listing_valid else "foreign::case: test\n",
+        "",
+        0.1,
+    )
+    completed = CommandResult(("privileged",), 0, "", "", 0.1)
+    with (
+        patch(
+            "ci.pkthere_ci.reality_runner.resolve_test_executable", return_value=base
+        ) as resolve,
+        patch.object(
+            CargoTestSelection,
+            "invariant_id",
+            new_callable=PropertyMock,
+            return_value="renamed-invariant",
+        ),
+        patch.object(runner, "_prepare_privileged_copy") as grant,
+        patch.object(runner, "_destroy_privileged_copy") as cleanup,
+        patch.object(runner, "_run", side_effect=[listing, completed]) as run,
+    ):
+        if listing_valid:
+            assert runner._run_privileged_selection(selection, {}) is completed
+            grant.assert_called_once()
+            cleanup.assert_called_once()
+            assert len(run.call_args_list) == 2
+            assert run.call_args_list[1].args[1][0].endswith("-semantic-priv")
+        else:
+            with pytest.raises(RuntimeError, match="must be listed once"):
+                runner._run_privileged_selection(selection, {})
+            grant.assert_not_called()
+            cleanup.assert_not_called()
+            assert len(run.call_args_list) == 1
+    assert run.call_args_list[0].args[1] == (str(base), "--list")
+    assert run.call_args_list[0].kwargs["timeout_seconds"] > 0
+    assert resolve.call_args.kwargs["target_flag"] == "--bin"
+    assert resolve.call_args.args == ("renamed-package", "renamed-target")
+
+
+def test_raw_native_base_runs_its_exact_cargo_target_without_inventory_compile(
+    tmp_path: Path,
+) -> None:
+    selection = CargoTestSelection(
+        evidence_id="renamed-base-owner",
+        package="renamed-package",
+        target_flag="--lib",
+        target_name=None,
+        test_name="deep::renamed_case",
+        staged_executable="renamed-test",
+        required_platforms=frozenset({"linux"}),
+        ignored=True,
+        evidence_class="platform-reality",
+        ci_phase="platform-reality-native",
+        execution_isolation=ExecutionIsolation.NATIVE_BASE,
+    )
+    runner = TestRunner(tmp_path / "raw.log", platform=NativePlatform.LINUX)
+    with (
+        patch("ci.pkthere_ci.reality_runner.resolve_test_executable") as resolve,
+        patch.object(runner, "_run") as run,
+    ):
+        runner._run_privileged_selection(selection, {"TEST_APP_BIN": "app"})
+    resolve.assert_not_called()
+    assert run.call_count == 1
+    assert run.call_args.args[1] == selection.cargo_arguments()
+    assert "--list" not in run.call_args.args[1]
+    assert run.call_args.kwargs["environment_overrides"] == {"TEST_APP_BIN": "app"}
 
 
 def test_raw_reality_failure_cannot_unlock_privileged_semantic_tests() -> None:

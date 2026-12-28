@@ -42,23 +42,6 @@ class CargoArgumentMixin:
             *self.harness_arguments(),
         )
 
-    def cargo_listing_arguments(self) -> tuple[str, ...]:
-        target = (
-            (self.target_flag, self.target_name)
-            if self.target_name is not None
-            else (self.target_flag,)
-        )
-        return (
-            "cargo",
-            "test",
-            "--locked",
-            "-p",
-            self.package,
-            *target,
-            "--",
-            "--list",
-        )
-
     def executable_arguments(self, executable: str) -> tuple[str, ...]:
         return (executable, *self.harness_arguments())
 

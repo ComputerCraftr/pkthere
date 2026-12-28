@@ -338,12 +338,6 @@ class RealityRunnerMixin(RunnerSupportMixin):
                 selection, self.platform.value, "platform-reality-native"
             )
             require_listed_rust_test(discovered, selection.test_name)
-            listing = self._run(
-                f"List exact RAW-capability target: {selection.test_name}",
-                selection.cargo_listing_arguments(),
-                timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-            )
-            selection.bind_discovered_test(listing.stdout, "cargo")
             try:
                 result = self._run_privileged_selection(selection, raw_environment)
                 self._require_test_execution(
@@ -393,6 +387,12 @@ class RealityRunnerMixin(RunnerSupportMixin):
             runner=self.runner,
             environment={**os.environ, **self.platform_environment},
         )
+        listing = self._run(
+            f"Discover exact RAW-capability target: {selection.test_name}",
+            (str(base), "--list"),
+            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+        )
+        selection.bind_discovered_test(listing.stdout, str(base))
         privileged = base.with_name(f"{base.stem}-semantic-priv{base.suffix}")
         try:
             self._prepare_privileged_copy(base, privileged)
