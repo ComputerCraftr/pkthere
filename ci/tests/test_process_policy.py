@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
+import inspect
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 from contextlib import nullcontext
 from pathlib import Path
@@ -19,9 +22,15 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from ci.pkthere_ci import __main__ as runner_module
-from ci.pkthere_ci.candidate_plan import candidate_plan_path, load_catalog
+from ci.pkthere_ci.candidate_plan import (
+    LocalExecutionOperation,
+    candidate_plan_path,
+    load_catalog,
+    local_execution_operations,
+)
 from ci.pkthere_ci.ci_commands import (
     WORKSPACE_TARGETS,
+    CommandSpec,
     QualityInventory,
     aarch64_musl_commands,
     alpine_build_commands,
@@ -32,10 +41,11 @@ from ci.pkthere_ci.ci_commands import (
     workspace_test_command,
 )
 from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
+from ci.pkthere_ci.miri_manifest import MiriBoundarySelection
 from ci.pkthere_ci.platform_result import verify_platform_ci_result
 from ci.pkthere_ci.platform_selection import NativePlatform, native_platform
 from ci.pkthere_ci.provenance import sha256_file
-from ci.pkthere_ci.runner import TestRunner
+from ci.pkthere_ci.runner import TestRunner, _validate_local_operations
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_manifest import (
     catalog_owned_test_names,
@@ -46,39 +56,81 @@ from ci.pkthere_ci.test_manifest import (
 from ci.pkthere_ci.timing import load_ci_tool_versions
 
 ROOT = Path(__file__).resolve().parents[2]
-LOCAL_COMMIT_OPERATIONS = (
-    "quality-bootstrap",
-    "quality",
-    "platform-native",
-    "authority",
-    "stress",
-    "allocation",
-    "miri",
-    "msrv",
-    "dependencies",
-    "portable-aarch64-musl",
-    "alpine-image",
-    "alpine-runtime",
-)
 
 
 def local_commit_plan() -> dict[str, object]:
-    return {
-        "candidate_tree": "tree",
-        "local_execution_operations": [
+    source = textwrap.dedent(inspect.getsource(TestRunner.local_commit_ready))
+    tree = ast.parse(source)
+    schedule = next(
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "operations"
+            for target in node.targets
+        )
+    )
+    assert isinstance(schedule, ast.Tuple)
+    rows = []
+    for ordinal, entry in enumerate(schedule.elts):
+        assert isinstance(entry, ast.Tuple) and len(entry.elts) == 2
+        label, target = entry.elts
+        assert isinstance(label, ast.Constant) and isinstance(label.value, str)
+        assert isinstance(target, ast.Attribute)
+        rows.append(
             {
                 "ordinal": ordinal,
-                "operation_id": operation,
-                "callable_module": "renamed.runner",
-                "callable_scope": ["RenamedRunner", f"operation_{ordinal}"],
+                "operation_id": label.value,
+                "callable_module": TestRunner.__module__,
+                "callable_scope": [TestRunner.__qualname__, target.attr],
             }
-            for ordinal, operation in enumerate(LOCAL_COMMIT_OPERATIONS)
-        ],
-    }
+        )
+    return {"candidate_tree": "tree", "local_execution_operations": rows}
+
+
+@pytest.mark.parametrize("defect", ["none", "rename", "extra", "missing", "swap"])
+def test_local_operation_plan_binds_exact_callable_identities(
+    defect: str, tmp_path: Path
+) -> None:
+    runner = TestRunner(tmp_path / "plan.log", platform=NativePlatform.MACOS)
+    operations = (("one", runner.quality), ("two", runner.msrv))
+    planned: tuple[LocalExecutionOperation, ...] = (
+        LocalExecutionOperation(
+            "one", TestRunner.__module__, ("TestRunner", "quality")
+        ),
+        LocalExecutionOperation("two", TestRunner.__module__, ("TestRunner", "msrv")),
+    )
+    if defect == "rename":
+        planned = (
+            LocalExecutionOperation(
+                "renamed", TestRunner.__module__, ("TestRunner", "quality")
+            ),
+            planned[1],
+        )
+    elif defect == "extra":
+        planned += (
+            LocalExecutionOperation(
+                "extra", TestRunner.__module__, ("TestRunner", "quality")
+            ),
+        )
+    elif defect == "missing":
+        planned = planned[:1]
+    elif defect == "swap":
+        planned = (
+            LocalExecutionOperation(
+                "one", TestRunner.__module__, ("TestRunner", "msrv")
+            ),
+            planned[1],
+        )
+    if defect == "none":
+        _validate_local_operations(operations, planned)
+    else:
+        with pytest.raises(RuntimeError, match="differs from candidate plan"):
+            _validate_local_operations(operations, planned)
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_quality_uses_private_pipx_environment_despite_inherited_paths(
+def test_quality_reuses_bootstrapped_interpreter_despite_inherited_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     runner = TestRunner(tmp_path / "quality.log", platform=NativePlatform.MACOS)
@@ -97,15 +149,22 @@ def test_quality_uses_private_pipx_environment_despite_inherited_paths(
     monkeypatch.setattr(
         "ci.pkthere_ci.runner.cargo_benchmark_targets", lambda _value: ()
     )
-    captured: list[Path] = []
+    captured: list[str] = []
+    bootstrap = quality_bootstrap_commands(ROOT)
+    interpreter = next(
+        spec.arguments[0] for spec in bootstrap if "pip" in spec.arguments
+    )
 
-    def inspect(_phase: str, _commands: object, *, environment: dict[str, str]) -> None:
-        home = Path(environment["PIPX_HOME"])
-        assert home.parent.is_dir()
-        assert environment["PIPX_SHARED_LIBS"] == str(home.parent / "shared")
-        assert environment["PIPX_BIN_DIR"] == str(home.parent / "bin")
-        assert "PIPX_GLOBAL_HOME" not in environment
-        captured.append(home.parent)
+    def inspect(phase: str, commands: tuple[CommandSpec, ...]) -> None:
+        captured.append(phase)
+        modules = [spec.arguments for spec in commands if "-m" in spec.arguments]
+        assert all("pipx" not in argv for argv in modules)
+        assert [argv[4] for argv in modules if argv[4] in {"ruff", "yamllint"}] == [
+            "ruff",
+            "ruff",
+            "yamllint",
+        ]
+        assert all(argv[:4] == (interpreter, "-I", "-B", "-m") for argv in modules)
         if fails:
             raise RuntimeError("controlled quality failure")
 
@@ -115,8 +174,7 @@ def test_quality_uses_private_pipx_environment_despite_inherited_paths(
             runner.quality()
     else:
         runner.quality()
-    assert len(captured) == 1
-    assert not captured[0].exists()
+    assert captured == ["quality"]
 
 
 @pytest.fixture
@@ -138,6 +196,9 @@ def local_commit_context(
         "ci.pkthere_ci.runner.load_catalog", lambda _path: local_commit_plan()
     )
     monkeypatch.setattr(runner, "_local_execution_owner_report", lambda *_: [])
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner._validate_local_operations", lambda *_: None
+    )
     return plan, runner
 
 
@@ -155,26 +216,279 @@ def local_allocation_owner(platform: str = "windows") -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "none",
+        "missing",
+        "duplicate",
+        "foreign",
+        "stale",
+        "wrong-selector",
+        "wrong-panic",
+        "zero-execution",
+        "wrong-plan",
+        "forged",
+    ],
+)
+def test_authority_operation_requires_exact_replayable_sealed_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    monkeypatch.setattr("ci.pkthere_ci.runner.ROOT", tmp_path)
+    monkeypatch.setattr("ci.pkthere_ci.runner_support.ROOT", tmp_path)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
+    )
+    runner = TestRunner(tmp_path / "runner.log", platform=NativePlatform.MACOS)
+    plan_path = tmp_path / "candidate-plan.json"
+    plan_bytes = b"candidate plan"
+    plan_path.write_bytes(plan_bytes)
+    artifact = tmp_path / "target/candidate-execution/authority-owner/sealed/fixture"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"exact executable")
+    test = "fixture::exact"
+    plan = {
+        "evidence": [
+            {
+                "evidence_id": "owner",
+                "test_name": test,
+                "expected_failure": None,
+                "ignored": False,
+            }
+        ]
+    }
+    owners = frozenset({("owner", "macos", "authority")})
+    output = f"running 1 test\ntest {test} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    runner._active_candidate_phase = "authority"
+    runner._candidate_plan_identity = (
+        plan_path,
+        hashlib.sha256(plan_bytes).hexdigest(),
+    )
+    runner._candidate_sealed_root = artifact.parent
+    command = (str(artifact), test, "--exact", "--nocapture")
+    result = CommandResult(command, 0, output, "", 0.1)
+    with patch("ci.pkthere_ci.runner_support.run_ci_command", return_value=result):
+        result = runner._run("fixture execution", command)
+    runner._record_execution_receipt(
+        result,
+        (test,),
+        "owner",
+        expected_failure=None,
+    )
+    receipt = runner._candidate_execution_receipts[0]
+    if defect == "forged":
+        receipt = dict(receipt)
+    if defect == "foreign":
+        receipt["owner"] = "other"
+    elif defect == "stale":
+        artifact.write_bytes(b"changed")
+    elif defect == "wrong-selector":
+        receipt["selected"] = ["fixture::other"]
+    elif defect == "wrong-panic":
+        receipt["expected_failure"] = "invented"
+    elif defect == "zero-execution":
+        receipt["stdout"] = (
+            "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+    elif defect == "wrong-plan":
+        receipt["candidate_plan_sha256"] = "0" * 64
+    if defect not in {"forged", "none"}:
+        runner._issued_execution_receipts[id(receipt)] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    receipts = (
+        []
+        if defect == "missing"
+        else [receipt, receipt]
+        if defect == "duplicate"
+        else [receipt]
+    )
+    if defect == "none":
+        assert runner._verified_libtest_operation(
+            "authority", owners, plan, plan_path, plan_bytes, receipts
+        )
+    elif defect == "missing":
+        assert not runner._verified_libtest_operation(
+            "authority", owners, plan, plan_path, plan_bytes, receipts
+        )
+    else:
+        with pytest.raises(RuntimeError):
+            runner._verified_libtest_operation(
+                "authority", owners, plan, plan_path, plan_bytes, receipts
+            )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fixture uses a Unix executable script")
+def test_candidate_receipt_requires_current_runner_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ci.pkthere_ci.runner_support.ROOT", tmp_path)
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
+    )
+    runner = TestRunner(tmp_path / "runner.log", platform=NativePlatform.MACOS)
+    artifact = tmp_path / "sealed" / "probe"
+    artifact.parent.mkdir()
+    output = "running 1 test\ntest example::case ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    artifact.write_text(
+        f"#!{sys.executable}\nprint({output!r}, end='')\n", encoding="utf-8"
+    )
+    artifact.chmod(0o700)
+    plan = tmp_path / "candidate-plan.json"
+    plan.write_text("candidate", encoding="utf-8")
+    runner._active_candidate_phase = "authority"
+    runner._candidate_sealed_root = artifact.parent
+    runner._candidate_plan_identity = (plan, sha256_file(plan))
+    completed = runner._run(
+        "execute real fixture",
+        (str(artifact), "example::case", "--exact", "--nocapture"),
+    )
+    forged = CommandResult(
+        completed.argv,
+        completed.returncode,
+        completed.stdout,
+        completed.stderr,
+        completed.duration_seconds,
+    )
+    with pytest.raises(RuntimeError, match="not issued by the active command runner"):
+        runner._record_execution_receipt(
+            forged, ("example::case",), "forged", expected_failure=None
+        )
+    runner._record_execution_receipt(
+        completed, ("example::case",), "actual", expected_failure=None
+    )
+    object.__setattr__(completed, "stdout", "tampered")
+    with pytest.raises(RuntimeError, match="not issued by the active command runner"):
+        runner._record_execution_receipt(
+            completed, ("example::case",), "mutated", expected_failure=None
+        )
+    object.__setattr__(completed, "stdout", output)
+    runner._active_candidate_phase = "stress"
+    with pytest.raises(RuntimeError, match="not issued by the active command runner"):
+        runner._record_execution_receipt(
+            completed, ("example::case",), "stale", expected_failure=None
+        )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "none",
+        "missing",
+        "duplicate",
+        "forged",
+        "wrong-plan",
+        "wrong-target",
+        "wrong-batch",
+        "wrong-owner",
+        "zero",
+        "expected-failure",
+        "stale-config",
+    ],
+)
+def test_miri_operation_requires_runner_issued_exact_batch_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.load_ci_tool_versions",
+        lambda _root: Mock(miri_toolchain="nightly-test"),
+    )
+    runner = TestRunner(tmp_path / "miri.log", platform=NativePlatform.MACOS)
+    plan_path = tmp_path / "candidate-plan.json"
+    plan_bytes = b"fixture plan"
+    plan_path.write_bytes(plan_bytes)
+    one = MiriBoundarySelection(
+        "owner-one", "fixture", "--bin", "fixture", "scope::one"
+    )
+    two = MiriBoundarySelection(
+        "owner-two", "fixture", "--bin", "fixture", "scope::two"
+    )
+    selected = (one.test_name, two.test_name)
+    command = one.miri_batch_arguments("nightly-test", selected)
+    output = "running 2 tests\ntest scope::one ... ok\ntest scope::two ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    result = CommandResult(command, 0, output, "", 0.1)
+    runner._active_candidate_phase = "miri"
+    runner._candidate_plan_identity = (
+        plan_path,
+        hashlib.sha256(plan_bytes).hexdigest(),
+    )
+    runner._candidate_cache_state = (
+        tmp_path / "cache",
+        {},
+        {"cargo_invocations": json.dumps([list(command)])},
+    )
+    with patch("ci.pkthere_ci.runner_support.run_ci_command", return_value=result):
+        result = runner._run("Miri batch", command)
+    for selection in (one, two):
+        runner._record_cargo_execution_receipt(
+            result,
+            selected,
+            selection.label,
+            expected_failure=None,
+            owner_selected=(selection.test_name,),
+        )
+    receipts = runner._candidate_execution_receipts.copy()
+    plan = {
+        "miri_evidence": [
+            {
+                "label": item.label,
+                "package": item.package,
+                "target_flag": item.target_flag,
+                "target_name": item.target_name,
+                "test_name": item.test_name,
+            }
+            for item in (one, two)
+        ]
+    }
+    if defect == "missing":
+        receipts.pop()
+    elif defect == "duplicate":
+        receipts.append(receipts[0])
+    elif defect == "forged":
+        receipts[0] = dict(receipts[0])
+    elif defect == "wrong-plan":
+        receipts[0]["candidate_plan_sha256"] = "0" * 64
+    elif defect == "wrong-target":
+        receipts[0]["cargo_invocation"] = ["cargo", "test"]
+    elif defect == "wrong-batch":
+        receipts[0]["selected"] = [one.test_name]
+    elif defect == "wrong-owner":
+        receipts[0]["owner_selected"] = [two.test_name]
+    elif defect == "zero":
+        receipts[0]["stdout"] = (
+            "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+    elif defect == "expected-failure":
+        receipts[0]["expected_failure"] = "forged"
+    elif defect == "stale-config":
+        receipts[0]["cargo_configuration_sha256"] = "0" * 64
+    if defect not in {"none", "missing", "duplicate", "forged"}:
+        receipt = receipts[0]
+        runner._issued_execution_receipts[id(receipt)] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    if defect == "none":
+        assert runner._verified_miri_operation(plan, plan_path, plan_bytes, receipts)
+    elif defect == "missing":
+        assert not runner._verified_miri_operation(
+            plan, plan_path, plan_bytes, receipts
+        )
+    else:
+        with pytest.raises(RuntimeError):
+            runner._verified_miri_operation(plan, plan_path, plan_bytes, receipts)
+
+
 def test_local_commit_ready_runs_each_local_phase_once_but_requires_operation_receipts(
     local_commit_context: tuple[Path, TestRunner],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan, runner = local_commit_context
     executed: list[str] = []
-    phase_methods = {
-        "quality_bootstrap": "quality-bootstrap",
-        "quality": "quality",
-        "platform_ci": "platform-native",
-        "authority_audit": "authority",
-        "release_stress": "stress",
-        "allocation_audit": "allocation",
-        "miri_boundaries": "miri",
-        "msrv": "msrv",
-        "record_dependencies": "dependencies",
-        "aarch64_musl": "portable-aarch64-musl",
-        "_build_local_candidate_image": "alpine-image",
-        "alpine_runtime": "alpine-runtime",
-    }
+    planned = local_execution_operations(local_commit_plan())
+    phase_methods = {row.callable_scope[-1]: row.operation_id for row in planned}
     for method, phase in phase_methods.items():
 
         def execute(*_: object, phase: str = phase, **__: object) -> None:
@@ -208,7 +522,9 @@ def test_local_commit_ready_runs_each_local_phase_once_but_requires_operation_re
         {"owner": "owner", "phase": "platform-native", "platform": "macos"}
     ]
     assert report["future_ci_platforms"] == ["freebsd", "windows"]
-    assert report["operation_receipt_missing"] == sorted(LOCAL_COMMIT_OPERATIONS)
+    assert report["operation_receipt_missing"] == sorted(
+        row.operation_id for row in planned
+    )
     assert "development-evidence" not in report["completed_phases"]
 
 
@@ -344,6 +660,8 @@ def test_cargo_owned_receipt_requires_the_prebound_invocation_and_exact_executio
         "ci.pkthere_ci.runner_support.candidate_execution_is_claimed", lambda: True
     )
 
+    with patch("ci.pkthere_ci.runner_support.run_ci_command", return_value=result):
+        result = runner._run("fixture cargo", command)
     runner._require_cargo_test_execution(result, ("exact::owner",), "miri-owner")
 
     receipt = runner._candidate_execution_receipts[0]
@@ -351,7 +669,7 @@ def test_cargo_owned_receipt_requires_the_prebound_invocation_and_exact_executio
     assert receipt["receipt_kind"] == "cargo-libtest-v1"
     assert receipt["selected"] == ["exact::owner"]
     assert receipt["owner_selected"] == ["exact::owner"]
-    with pytest.raises(RuntimeError, match="absent from the configured build identity"):
+    with pytest.raises(RuntimeError, match="not issued by the active command runner"):
         runner._require_cargo_test_execution(
             CommandResult(("cargo", "test"), 0, result.stdout, "", 0.1),
             ("exact::owner",),
@@ -1090,11 +1408,11 @@ def test_ci_tool_versions_have_one_toml_authority() -> None:
         for command in (*alpine_build_commands(), *alpine_runtime_commands())
         for argument in command.arguments
     )
-    assert f"pipx=={tools.pipx}" in bootstrap
+    assert f"ruff=={tools.ruff}" in bootstrap
     assert f"pytest=={tools.pytest}" in bootstrap
     assert tools.taplo_cli in bootstrap
     assert f"prettier@{tools.prettier}" in quality
-    assert f"yamllint=={tools.yamllint}" in quality
+    assert f"yamllint=={tools.yamllint}" in bootstrap
     assert tools.shellcheck_image in quality
     assert tools.shfmt_image in quality
     assert tools.actionlint_image in quality
@@ -1119,7 +1437,6 @@ def test_ci_tool_versions_have_one_toml_authority() -> None:
         "cross_revision": "0123456789abcdef",
         "mypy": "9.8.6",
         "miri_toolchain": "nightly-2099-01-01",
-        "pipx": "9.8.5",
         "prettier": "9.8.4",
         "pytest": "9.8.8",
         "ruff": "9.8.3",
@@ -1165,7 +1482,7 @@ def test_ci_tool_versions_have_one_toml_authority() -> None:
             else synthetic_miri
             if name == "miri_toolchain"
             else synthetic_bootstrap
-            if name in {"mypy", "pipx", "pytest", "taplo_cli"}
+            if name in {"mypy", "ruff", "yamllint", "pytest", "taplo_cli"}
             else synthetic_quality
         )
         assert any(value in argument for argument in planned)
@@ -1174,7 +1491,7 @@ def test_ci_tool_versions_have_one_toml_authority() -> None:
 def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:
     inventory = QualityInventory(python=("sample.py",), toml=(), shell=())
     commands = (*quality_bootstrap_commands(ROOT), *quality_commands(ROOT, inventory))
-    required = {"pip", "pipx", "mypy", "pytest", "venv"}
+    required = {"pip", "ruff", "yamllint", "mypy", "pytest", "venv"}
     observed = set()
     for command in commands:
         arguments = command.arguments
@@ -1186,8 +1503,6 @@ def test_quality_python_commands_disable_bytecode_in_isolated_mode() -> None:
             assert arguments[1:4] == ("-I", "-B", "-m")
         if module == "pip":
             assert "--no-compile" in arguments
-        if module == "pipx":
-            assert "--pip-args=--no-compile" in arguments
     assert observed == required
 
 

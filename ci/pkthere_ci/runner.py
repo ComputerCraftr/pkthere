@@ -6,16 +6,17 @@ import hashlib
 import json
 import os
 import subprocess
-import tempfile
-from collections.abc import Mapping
+import weakref
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ci.pkthere_ci.candidate_plan import (
+    LocalExecutionOperation,
     candidate_execution_is_claimed,
     candidate_plan_path,
     execution_owner_platforms,
     load_catalog,
-    local_execution_operation_ids,
+    local_execution_operations,
     require_isolated_candidate_root,
 )
 from ci.pkthere_ci.cargo import cargo_benchmark_targets, cargo_executables
@@ -112,6 +113,22 @@ def _bind_allocation_evidence_selections(
     return bound
 
 
+def _validate_local_operations(
+    operations: tuple[tuple[str, Callable[[], None]], ...],
+    planned: tuple[LocalExecutionOperation, ...],
+) -> None:
+    actual = tuple(
+        LocalExecutionOperation(
+            name, operation.__module__, tuple(operation.__qualname__.split("."))
+        )
+        for name, operation in operations
+    )
+    if actual != planned:
+        raise RuntimeError(
+            "local commit phase implementation differs from candidate plan"
+        )
+
+
 class TestRunner(RealityRunnerMixin):
     __test__ = False
 
@@ -132,6 +149,10 @@ class TestRunner(RealityRunnerMixin):
         self._candidate_workspace_tests = ()
         self._active_candidate_phase = None
         self._candidate_execution_receipts = []
+        self._issued_execution_receipts: dict[int, str] = {}
+        self._observed_command_results: dict[
+            int, tuple[weakref.ReferenceType[CommandResult], str, str]
+        ] = {}
         self._freebsd_unprivileged_gid: int | None = None
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -186,20 +207,15 @@ class TestRunner(RealityRunnerMixin):
             benchmarks=cargo_benchmark_targets(metadata.stdout),
         )
         commands = quality_commands(ROOT, inventory)
-        with tempfile.TemporaryDirectory(prefix="pkthere-pipx-") as temporary:
-            environment = {
-                key: value
-                for key, value in os.environ.items()
-                if not key.upper().startswith("PIPX_")
-            }
-            environment.update(
-                {
-                    "PIPX_HOME": str(Path(temporary) / "home"),
-                    "PIPX_BIN_DIR": str(Path(temporary) / "bin"),
-                    "PIPX_SHARED_LIBS": str(Path(temporary) / "shared"),
-                }
-            )
-            self._guarded_commands("quality", commands, environment=environment)
+        self._guarded_commands("quality", commands)
+
+    def _local_authority(self) -> None:
+        self.authority_audit(deep=True)
+
+    def _local_dependencies(self) -> None:
+        self.record_dependencies(
+            candidate_plan_path(ROOT).resolve().parent / "dependencies"
+        )
 
     def local_commit_ready(self) -> None:
         """Run every pre-commit owner available on macOS and local Colima.
@@ -218,7 +234,8 @@ class TestRunner(RealityRunnerMixin):
         candidate_tree = str(plan["candidate_tree"])
         phase_owners: frozenset[tuple[str, str, str]] = frozenset()
         future_ci: frozenset[str] = frozenset()
-        required = local_execution_operation_ids(plan)
+        planned = local_execution_operations(plan)
+        required = tuple(row.operation_id for row in planned)
         report_path = plan_path.parent / "local-commit-ready.json"
         completed: list[str] = []
         missing_receipts: list[tuple[str, str, str]] = []
@@ -227,19 +244,18 @@ class TestRunner(RealityRunnerMixin):
         unexpected_operation_receipts: list[str] = []
         failure: BaseException | None = None
         self._candidate_execution_receipts.clear()
+        self._issued_execution_receipts.clear()
+        operation_receipts: set[str] = set()
         operations = (
             ("quality-bootstrap", self.quality_bootstrap),
             ("quality", self.quality),
             ("platform-native", self.platform_ci),
-            ("authority", lambda: self.authority_audit(deep=True)),
+            ("authority", self._local_authority),
             ("stress", self.release_stress),
             ("allocation", self.allocation_audit),
             ("miri", self.miri_boundaries),
             ("msrv", self.msrv),
-            (
-                "dependencies",
-                lambda: self.record_dependencies(plan_path.parent / "dependencies"),
-            ),
+            ("dependencies", self._local_dependencies),
             ("portable-aarch64-musl", self.aarch64_musl),
             ("alpine-image", self._build_local_candidate_image),
             ("alpine-runtime", self.alpine_runtime),
@@ -250,15 +266,32 @@ class TestRunner(RealityRunnerMixin):
                 raise RuntimeError(
                     "local commit readiness selected zero execution owners"
                 )
-            if tuple(name for name, _ in operations) != required:
-                raise RuntimeError("local commit phase implementation is incomplete")
+            _validate_local_operations(operations, planned)
             for name, operation in operations:
+                prior_receipts = len(self._candidate_execution_receipts)
                 operation()
+                if name in {"authority", "stress"} and self._verified_libtest_operation(
+                    name,
+                    phase_owners,
+                    plan,
+                    plan_path,
+                    plan_bytes,
+                    self._candidate_execution_receipts[prior_receipts:],
+                ):
+                    operation_receipts.add(name)
+                if name == "miri" and self._verified_miri_operation(
+                    plan,
+                    plan_path,
+                    plan_bytes,
+                    self._candidate_execution_receipts[prior_receipts:],
+                ):
+                    operation_receipts.add(name)
                 completed.append(name)
             expected_receipts = set(phase_owners)
             actual_receipts = {
                 (str(row["owner"]), str(row["platform"]), str(row["phase"]))
                 for row in self._candidate_execution_receipts
+                if row.get("phase") != "miri"
             }
             missing_receipts = sorted(expected_receipts - actual_receipts)
             unexpected_receipts = sorted(actual_receipts - expected_receipts)
@@ -269,8 +302,8 @@ class TestRunner(RealityRunnerMixin):
             # Scheduling rows deliberately cannot mint execution terminals.
             # Operation-specific adapters populate this only once their exact
             # behavioral boundary is implemented and validated.
-            missing_operation_receipts = sorted(set(required))
-            unexpected_operation_receipts = []
+            missing_operation_receipts = sorted(set(required) - operation_receipts)
+            unexpected_operation_receipts = sorted(operation_receipts - set(required))
             if missing_operation_receipts or unexpected_operation_receipts:
                 raise RuntimeError(
                     "local commit readiness operation receipts do not equal the source graph"
@@ -290,10 +323,10 @@ class TestRunner(RealityRunnerMixin):
             actual_receipts = {
                 (str(row["owner"]), str(row["platform"]), str(row["phase"]))
                 for row in self._candidate_execution_receipts
+                if row.get("phase") != "miri"
             }
             missing_receipts = sorted(set(phase_owners) - actual_receipts)
             unexpected_receipts = sorted(actual_receipts - set(phase_owners))
-            operation_receipts: set[str] = set()
             missing_operation_receipts = sorted(set(required) - operation_receipts)
             unexpected_operation_receipts = sorted(operation_receipts - set(required))
             unchanged = plan_path.read_bytes() == plan_bytes
@@ -364,6 +397,216 @@ class TestRunner(RealityRunnerMixin):
                     failure.add_note(str(mutation))
         if failure is not None:
             raise failure
+
+    def _verified_miri_operation(
+        self,
+        plan: Mapping[str, object],
+        plan_path: Path,
+        plan_bytes: bytes,
+        receipts: list[dict[str, object]],
+    ) -> bool:
+        """Reconcile runner-issued Miri batches with every generated owner."""
+        if not receipts:
+            return False
+        rows = plan.get("miri_evidence")
+        if not isinstance(rows, list) or not rows:
+            raise RuntimeError("Miri operation has no evidence owners")
+        selections: list[MiriBoundarySelection] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise TypeError("Miri evidence row is malformed")
+            label, package, flag, target, test = (
+                row.get(key)
+                for key in (
+                    "label",
+                    "package",
+                    "target_flag",
+                    "target_name",
+                    "test_name",
+                )
+            )
+            if not all(
+                isinstance(value, str) and value
+                for value in (label, package, flag, test)
+            ) or (target is not None and (not isinstance(target, str) or not target)):
+                raise RuntimeError("Miri evidence identity is malformed")
+            selections.append(
+                MiriBoundarySelection(
+                    str(label), str(package), str(flag), target, str(test)
+                )
+            )
+        batches = miri_batches(tuple(selections))
+        expected: dict[str, tuple[MiriBoundarySelection, tuple[str, ...]]] = {}
+        for batch in batches:
+            selected = exact_miri_batch_tests(tuple(item.test_name for item in batch))
+            for selection in batch:
+                if selection.label in expected:
+                    raise RuntimeError("Miri evidence owner is duplicated")
+                expected[selection.label] = (selection, selected)
+        toolchain = load_ci_tool_versions(ROOT).miri_toolchain
+        actual: set[str] = set()
+        configuration: str | None = None
+        for receipt in receipts:
+            issued = hashlib.sha256(
+                json.dumps(receipt, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            if self._issued_execution_receipts.get(id(receipt)) != issued:
+                raise RuntimeError("Miri receipt was not issued by validated execution")
+            owner = receipt.get("owner")
+            if not isinstance(owner, str) or owner not in expected or owner in actual:
+                raise RuntimeError("Miri receipt owner is unexpected or duplicated")
+            selection, selected = expected[owner]
+            config = receipt.get("cargo_configuration_sha256")
+            if (
+                not isinstance(config, str)
+                or len(config) != 64
+                or any(c not in "0123456789abcdef" for c in config)
+            ):
+                raise RuntimeError("Miri receipt configuration identity is malformed")
+            if configuration is not None and config != configuration:
+                raise RuntimeError("Miri receipt configuration changed between batches")
+            configuration = config
+            if (
+                receipt.get("candidate_plan") != str(plan_path)
+                or receipt.get("candidate_plan_sha256")
+                != hashlib.sha256(plan_bytes).hexdigest()
+                or receipt.get("receipt_kind") != "cargo-libtest-v1"
+                or receipt.get("executor") != "cargo"
+                or receipt.get("phase") != "miri"
+                or receipt.get("platform") != self.platform.value
+                or receipt.get("outcome") != "executed-pass"
+                or receipt.get("expected_failure") is not None
+                or receipt.get("selected") != list(selected)
+                or receipt.get("owner_selected") != [selection.test_name]
+                or receipt.get("cargo_invocation")
+                != list(selection.miri_batch_arguments(toolchain, selected))
+            ):
+                raise RuntimeError(
+                    "Miri receipt does not match its exact candidate batch"
+                )
+            stdout, stderr = receipt.get("stdout"), receipt.get("stderr")
+            if not isinstance(stdout, str) or not isinstance(stderr, str):
+                raise TypeError("Miri receipt lacks execution output")
+            self._validate_test_execution(
+                CommandResult(
+                    tuple(selection.miri_batch_arguments(toolchain, selected)),
+                    0,
+                    stdout,
+                    stderr,
+                    0.0,
+                ),
+                selected,
+                owner,
+                expected_failure=None,
+            )
+            actual.add(owner)
+        return actual == set(expected)
+
+    def _verified_libtest_operation(
+        self,
+        operation: str,
+        owners: frozenset[tuple[str, str, str]],
+        plan: Mapping[str, object],
+        plan_path: Path,
+        plan_bytes: bytes,
+        receipts: list[dict[str, object]],
+    ) -> bool:
+        """Recheck sealed authority/stress receipts against their exact plan rows."""
+        expected = {owner for owner in owners if owner[2] == operation}
+        if not expected or not receipts:
+            return False
+        evidence = plan.get("evidence")
+        if not isinstance(evidence, list):
+            raise TypeError("operation evidence is missing")
+        actual: set[tuple[str, str, str]] = set()
+        for receipt in receipts:
+            receipt_hash = hashlib.sha256(
+                json.dumps(receipt, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            if self._issued_execution_receipts.get(id(receipt)) != receipt_hash:
+                raise RuntimeError(
+                    "operation receipt was not issued by the validated execution"
+                )
+            owner = receipt.get("owner")
+            identity = (owner, receipt.get("platform"), receipt.get("phase"))
+            if identity not in expected or identity in actual:
+                raise RuntimeError(
+                    "operation receipt owner is unexpected or duplicated"
+                )
+            matching = [
+                row
+                for row in evidence
+                if isinstance(row, dict) and row.get("evidence_id") == owner
+            ]
+            if len(matching) != 1:
+                raise RuntimeError("operation receipt has no unique evidence row")
+            row = matching[0]
+            test = row.get("test_name")
+            failure = row.get("expected_failure")
+            ignored = row.get("ignored")
+            if (
+                not isinstance(test, str)
+                or not test
+                or (failure is not None and not isinstance(failure, str))
+            ):
+                raise RuntimeError("operation evidence selector is malformed")
+            if (
+                receipt.get("receipt_kind") != "sealed-libtest-v1"
+                or receipt.get("outcome") != "executed-pass"
+                or receipt.get("candidate_plan") != str(plan_path)
+                or receipt.get("candidate_plan_sha256")
+                != hashlib.sha256(plan_bytes).hexdigest()
+                or receipt.get("selected") != [test]
+                or receipt.get("expected_failure") != failure
+                or not isinstance(ignored, bool)
+                or receipt.get("invocation")
+                != [
+                    receipt.get("executable"),
+                    test,
+                    "--exact",
+                    *(["--ignored"] if ignored else []),
+                    "--nocapture",
+                ]
+            ):
+                raise RuntimeError(
+                    "operation receipt does not match its candidate and selector"
+                )
+            executable = receipt.get("executable")
+            digest = receipt.get("executable_sha256")
+            stdout, stderr = receipt.get("stdout"), receipt.get("stderr")
+            if (
+                not isinstance(executable, str)
+                or not isinstance(digest, str)
+                or not isinstance(stdout, str)
+                or not isinstance(stderr, str)
+            ):
+                raise TypeError(
+                    "operation receipt is missing artifact or execution evidence"
+                )
+            original_path = Path(executable)
+            path = original_path.resolve()
+            namespace = (ROOT / "target/candidate-execution").resolve()
+            relative = (
+                path.relative_to(namespace) if path.is_relative_to(namespace) else None
+            )
+            if (
+                relative is None
+                or len(relative.parts) != 3
+                or not relative.parts[0].startswith(f"{operation}-")
+                or relative.parts[1] != "sealed"
+                or original_path.is_symlink()
+                or not path.is_file()
+                or sha256_file(path) != digest
+            ):
+                raise RuntimeError("operation receipt executable is stale or foreign")
+            self._validate_test_execution(
+                CommandResult((executable,), 0, stdout, stderr, 0.0),
+                (test,),
+                str(owner),
+                expected_failure=failure,
+            )
+            actual.add(identity)
+        return actual == expected
 
     def _local_commit_owner_projection(
         self, plan: Mapping[str, object]

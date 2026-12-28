@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 
@@ -838,7 +839,7 @@ def test_runtime_capability_parser_requires_sealed_exact_probe_terminal() -> Non
                 "domain": "ipv4",
                 "target_domain": None,
                 "operation": "icmp-dgram-shared-id",
-                "protocol": "icmp",
+                "protocol": "ICMP",
                 "socket_type": "dgram",
                 "policy_role": "upstream",
                 "connection_scenario": "direct-connected",
@@ -909,6 +910,33 @@ def test_runtime_capability_parser_requires_sealed_exact_probe_terminal() -> Non
         list[dict[str, Any]], fingerprint["observed_socket_topology"]
     )[0]["listen_socket_evidence"]
 
+    shared = deepcopy(payload)
+    shared_fp = cast(dict[str, Any], shared["execution_fingerprint"])
+    shared_fp["worker_pairs"] = 2
+    owners = shared_fp["observed_socket_topology"]
+    owners.append(deepcopy(owners[0]))
+    for field in ("listen_socket_evidence", "upstream_socket_evidence"):
+        owners[1][field]["socket_slot"] = 1
+    shared_fp["timing_execution_domains"].append(dict(timing_domain, worker=1))
+    assert (
+        len(
+            parse_runtime_capability_terminals(
+                "runtime-capability " + json.dumps(shared)
+            )
+        )
+        == 1
+    )
+    owners[1]["flow_key"] = "foreign"
+    with pytest.raises(RuntimeError, match="incomplete socket topology"):
+        parse_runtime_capability_terminals("runtime-capability " + json.dumps(shared))
+    owners[1]["flow_key"] = owners[0]["flow_key"]
+    owners[1]["upstream_socket_evidence"]["socket_slot"] = 0
+    with pytest.raises(RuntimeError, match="invalid socket identity"):
+        parse_runtime_capability_terminals("runtime-capability " + json.dumps(shared))
+    requested_case["protocol"] = "icmp"
+    with pytest.raises(RuntimeError, match="wrong socket operation"):
+        parse_runtime_capability_terminals("runtime-capability " + json.dumps(payload))
+    requested_case["protocol"] = "ICMP"
     requested_case["operation"] = "icmp-dgram-fixed-id"
     with pytest.raises(RuntimeError, match="wrong socket operation"):
         parse_runtime_capability_terminals(

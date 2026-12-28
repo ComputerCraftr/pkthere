@@ -34,7 +34,6 @@ class CiToolVersions:
     cross_revision: str
     mypy: str
     miri_toolchain: str
-    pipx: str
     prettier: str
     pytest: str
     ruff: str

@@ -195,11 +195,7 @@ def quality_commands(
 ) -> tuple[CommandSpec, ...]:
     tools = load_ci_tool_versions(root)
     quality_python = _quality_venv_python(root)
-    pipx = (
-        *python_argv("isolated", "-m", "pipx", executable=quality_python),
-        "run",
-        "--pip-args=--no-compile",
-    )
+    isolated = python_argv("isolated", "-m", executable=quality_python)
     strict = (
         "-D",
         "warnings",
@@ -268,8 +264,8 @@ def quality_commands(
             CommandSpec(
                 "Check Python formatting",
                 (
-                    *pipx,
-                    f"ruff=={tools.ruff}",
+                    *isolated,
+                    "ruff",
                     "format",
                     "--check",
                     *inventory.python,
@@ -278,8 +274,8 @@ def quality_commands(
             CommandSpec(
                 "Check Python lint",
                 (
-                    *pipx,
-                    f"ruff=={tools.ruff}",
+                    *isolated,
+                    "ruff",
                     "check",
                     *inventory.python,
                 ),
@@ -354,8 +350,8 @@ def quality_commands(
             CommandSpec(
                 "Check workflow YAML style",
                 (
-                    *pipx,
-                    f"yamllint=={tools.yamllint}",
+                    *isolated,
+                    "yamllint",
                     "-d",
                     "{extends: default, rules: {line-length: disable, truthy: disable, document-start: disable}}",
                     ".github/workflows",
@@ -421,7 +417,8 @@ def quality_bootstrap_commands(root: Path) -> tuple[CommandSpec, ...]:
                 ),
                 "--no-compile",
                 "--disable-pip-version-check",
-                f"pipx=={tools.pipx}",
+                f"ruff=={tools.ruff}",
+                f"yamllint=={tools.yamllint}",
                 f"mypy=={tools.mypy}",
                 f"pytest=={tools.pytest}",
             ),

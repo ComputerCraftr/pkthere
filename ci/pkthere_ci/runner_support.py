@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import weakref
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -314,7 +315,7 @@ def _validate_executed_runtime_fingerprint(
     if requested_case != {
         "domain": "ipv4",
         "target_domain": None,
-        "protocol": "icmp",
+        "protocol": "ICMP",
         "socket_type": "dgram",
         "policy_role": "upstream",
         "connection_scenario": "direct-connected",
@@ -351,7 +352,7 @@ def _validate_executed_runtime_fingerprint(
     process_ids: set[int] = set()
     listen_slots: set[int] = set()
     upstream_slots: set[int] = set()
-    flow_keys: set[str] = set()
+    shared_routes: set[tuple[str, str, str]] = set()
     for row in topology:
         if not isinstance(row, dict) or frozenset(row) != topology_fields:
             raise TypeError(
@@ -363,7 +364,6 @@ def _validate_executed_runtime_fingerprint(
         if (
             not isinstance(flow_key, str)
             or not flow_key
-            or flow_key in flow_keys
             or not isinstance(local_filter, str)
             or not local_filter
             or not isinstance(remote_filter, str)
@@ -372,7 +372,10 @@ def _validate_executed_runtime_fingerprint(
             raise RuntimeError(
                 f"runtime capability {capability} has ambiguous flow identity"
             )
-        flow_keys.add(flow_key)
+        # Shared-flow owners share one logical route. Physical sockets remain
+        # distinct and paired by slot across the listener and upstream roles.
+        shared_routes.add((flow_key, local_filter, remote_filter))
+        pair_slot: int | None = None
         for field, role, slots in (
             ("listen_socket_evidence", "listener", listen_slots),
             ("upstream_socket_evidence", "upstream", upstream_slots),
@@ -393,17 +396,20 @@ def _validate_executed_runtime_fingerprint(
                 or not isinstance(slot, int)
                 or slot < 0
                 or slot in slots
+                or (pair_slot is not None and pair_slot != slot)
                 or not isinstance(generation, int)
                 or generation <= 0
             ):
                 raise RuntimeError(
                     f"runtime capability {capability} has invalid socket identity"
                 )
+            pair_slot = slot
             process_ids.add(process_id)
             slots.add(slot)
     expected_slots = set(range(worker_pairs))
     if (
-        len(process_ids) != 1
+        len(shared_routes) != 1
+        or len(process_ids) != 1
         or listen_slots != expected_slots
         or upstream_slots != expected_slots
     ):
@@ -533,6 +539,10 @@ class RunnerSupportMixin:
     _candidate_workspace_tests: tuple[Path, ...]
     _active_candidate_phase: str | None
     _candidate_execution_receipts: list[dict[str, object]]
+    _issued_execution_receipts: dict[int, str]
+    _observed_command_results: dict[
+        int, tuple[weakref.ReferenceType[CommandResult], str, str]
+    ]
 
     def _record_candidate_cargo_invocation(self, arguments: tuple[str, ...]) -> None:
         """Bind every actual Cargo build shape to the cache success record."""
@@ -565,6 +575,7 @@ class RunnerSupportMixin:
         """
         if self._active_candidate_phase is not None:
             raise RuntimeError("candidate behavioral phases cannot overlap")
+        self._observed_command_results.clear()
         target = candidate_phase_target(ROOT, phase)
         if target is None:
             print(f"NONCANDIDATE_EXECUTION phase={phase}", flush=True)
@@ -1021,7 +1032,7 @@ class RunnerSupportMixin:
         environment: Mapping[str, str] | None = None,
         windows_restricted: bool = False,
     ) -> CommandResult:
-        return run_ci_command(
+        result = run_ci_command(
             self.runner,
             label,
             command,
@@ -1033,6 +1044,28 @@ class RunnerSupportMixin:
             environment=environment,
             windows_restricted=windows_restricted,
         )
+        if self._active_candidate_phase is not None:
+            if result.argv != command:
+                raise RuntimeError("command runner returned a foreign invocation")
+            self._observed_command_results[id(result)] = (
+                weakref.ref(result),
+                self._active_candidate_phase,
+                hashlib.sha256(repr(result).encode("utf-8")).hexdigest(),
+            )
+        return result
+
+    def _require_observed_command(self, completed: CommandResult) -> None:
+        observed = self._observed_command_results.get(id(completed))
+        if (
+            observed is None
+            or observed[0]() is not completed
+            or observed[1] != self._active_candidate_phase
+            or observed[2]
+            != hashlib.sha256(repr(completed).encode("utf-8")).hexdigest()
+        ):
+            raise RuntimeError(
+                "execution result was not issued by the active command runner"
+            )
 
     def _require_test_execution(
         self,
@@ -1102,6 +1135,14 @@ class RunnerSupportMixin:
     ) -> None:
         if not candidate_execution_is_claimed():
             return
+        self._require_observed_command(completed)
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "failed Cargo execution cannot produce a passing receipt"
+            )
+        self._validate_test_execution(
+            completed, selected, owner, expected_failure=expected_failure
+        )
         phase = self._active_candidate_phase
         plan_identity = self._candidate_plan_identity
         cache_state = self._candidate_cache_state
@@ -1130,23 +1171,27 @@ class RunnerSupportMixin:
         configuration_sha256 = hashlib.sha256(
             json.dumps(cache_state[2], sort_keys=True).encode("utf-8")
         ).hexdigest()
-        self._append_candidate_execution_receipt(
-            {
-                "candidate_plan": str(plan_path),
-                "candidate_plan_sha256": plan_sha256,
-                "cargo_configuration_sha256": configuration_sha256,
-                "cargo_invocation": invocation,
-                "executor": "cargo",
-                "expected_failure": expected_failure,
-                "outcome": "executed-pass",
-                "owner": owner,
-                "owner_selected": list(attributed),
-                "phase": phase,
-                "platform": self.platform.value,
-                "receipt_kind": "cargo-libtest-v1",
-                "selected": list(selected),
-            }
-        )
+        receipt: dict[str, object] = {
+            "candidate_plan": str(plan_path),
+            "candidate_plan_sha256": plan_sha256,
+            "cargo_configuration_sha256": configuration_sha256,
+            "cargo_invocation": invocation,
+            "executor": "cargo",
+            "expected_failure": expected_failure,
+            "outcome": "executed-pass",
+            "owner": owner,
+            "owner_selected": list(attributed),
+            "phase": phase,
+            "platform": self.platform.value,
+            "receipt_kind": "cargo-libtest-v1",
+            "selected": list(selected),
+            "stdout": completed.stdout,
+            "stderr": completed.stderr,
+        }
+        self._append_candidate_execution_receipt(receipt)
+        self._issued_execution_receipts[id(receipt)] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True).encode("utf-8")
+        ).hexdigest()
 
     def _record_execution_receipt(
         self,
@@ -1158,6 +1203,12 @@ class RunnerSupportMixin:
     ) -> None:
         if not candidate_execution_is_claimed():
             return
+        self._require_observed_command(completed)
+        if completed.returncode != 0:
+            raise RuntimeError("failed execution cannot produce a passing receipt")
+        self._validate_test_execution(
+            completed, selected, owner, expected_failure=expected_failure
+        )
         phase = self._active_candidate_phase
         plan_identity = self._candidate_plan_identity
         sealed_root = self._candidate_sealed_root
@@ -1172,6 +1223,11 @@ class RunnerSupportMixin:
             # Cargo/rustdoc owns its own execution boundary. It needs a distinct
             # typed adapter and cannot be credited as a sealed test receipt.
             return
+        if len(selected) != 1 or completed.argv[1:] not in (
+            (selected[0], "--exact", "--nocapture"),
+            (selected[0], "--exact", "--ignored", "--nocapture"),
+        ):
+            raise RuntimeError("sealed execution did not use its exact selector")
         artifact = self._artifact_identity(executable)
         plan_path, plan_sha256 = plan_identity
         receipt: dict[str, object] = {
@@ -1186,8 +1242,14 @@ class RunnerSupportMixin:
             "platform": self.platform.value,
             "receipt_kind": "sealed-libtest-v1",
             "selected": list(selected),
+            "invocation": list(completed.argv),
+            "stdout": completed.stdout,
+            "stderr": completed.stderr,
         }
         self._append_candidate_execution_receipt(receipt)
+        self._issued_execution_receipts[id(receipt)] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True).encode("utf-8")
+        ).hexdigest()
 
     def _append_candidate_execution_receipt(self, receipt: dict[str, object]) -> None:
         identity = (receipt["owner"], receipt["phase"], receipt["platform"])

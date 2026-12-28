@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -461,12 +462,21 @@ def load_catalog(
     return raw
 
 
-def local_execution_operation_ids(plan: Mapping[str, object]) -> tuple[str, ...]:
-    """Return exact source-derived local scheduling identities in source order."""
+@dataclass(frozen=True)
+class LocalExecutionOperation:
+    operation_id: str
+    callable_module: str
+    callable_scope: tuple[str, ...]
+
+
+def local_execution_operations(
+    plan: Mapping[str, object],
+) -> tuple[LocalExecutionOperation, ...]:
+    """Return validated source-derived scheduling and callable identities."""
     values = plan.get("local_execution_operations")
     if not isinstance(values, list) or not values:
         raise RuntimeError("candidate plan has no local execution operations")
-    operations: list[str] = []
+    operations: list[LocalExecutionOperation] = []
     callables: set[tuple[str, tuple[str, ...]]] = set()
     for expected_ordinal, value in enumerate(values):
         if not isinstance(value, dict):
@@ -488,13 +498,20 @@ def local_execution_operation_ids(plan: Mapping[str, object]) -> tuple[str, ...]
         ):
             raise RuntimeError("candidate-plan local execution operation is malformed")
         callable_identity = (module, tuple(scope))
-        if operation_id in operations or callable_identity in callables:
+        if (
+            any(row.operation_id == operation_id for row in operations)
+            or callable_identity in callables
+        ):
             raise RuntimeError(
                 "candidate plan has duplicate local execution operations"
             )
-        operations.append(operation_id)
+        operations.append(LocalExecutionOperation(operation_id, module, tuple(scope)))
         callables.add(callable_identity)
     return tuple(operations)
+
+
+def local_execution_operation_ids(plan: Mapping[str, object]) -> tuple[str, ...]:
+    return tuple(row.operation_id for row in local_execution_operations(plan))
 
 
 def _execution_domain_bindings(

@@ -431,7 +431,7 @@ jobs:
             freebsd-${{ matrix.release }}-rust-v1-
 
       - name: Run canonical FreeBSD platform lifecycle
-        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1.6.1
         with:
           release: ${{ matrix.release }}
           sync: rsync
