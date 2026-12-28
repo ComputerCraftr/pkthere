@@ -37,6 +37,8 @@ type WindowReservationV1<'a, Atomic, Wide, Store, Control> = ReservedSendComplet
 mod observation;
 #[path = "transmit_completion_window/received_activation.rs"]
 mod received_activation;
+#[cfg(all(test, not(loom), not(miri)))]
+pub(crate) use received_activation::AppliedSessionActivationV1;
 pub(super) use received_activation::BoundArmedOutboundDataSequenceV1;
 #[cfg(all(test, not(loom), not(miri)))]
 pub(crate) use received_activation::RejectedCompletedControlRequestV1;

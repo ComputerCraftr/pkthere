@@ -196,6 +196,8 @@ type ProductionTransmitCompletionWindowV1 = transmit_completion_window::Transmit
     DeferredPeerControl,
 >;
 #[cfg(all(test, not(loom), not(miri)))]
+pub(crate) use transmit_completion_window::AppliedSessionActivationV1;
+#[cfg(all(test, not(loom), not(miri)))]
 pub(crate) use transmit_completion_window::RejectedCompletedControlRequestV1;
 pub(crate) use transmit_completion_window::{
     BoundReceivedSessionActivationV1, BoundSessionActivationV1, CompletedDeferredPeerControlV1,

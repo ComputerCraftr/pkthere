@@ -18,9 +18,10 @@ use crate::net::framing_shim::{
     encode_icmp_control_prefix_with_source,
 };
 use crate::net::icmp_sequence::{
-    FlowSequenceBootstrapV1, IcmpCompletionRetentionPlanV1, IcmpReplayWindowPlanV1,
-    IcmpSequenceArenaOwnerV1, IcmpSequenceTxLifecycleV1, ReceivedSessionActivationOutcomeV1,
-    claim_prepared_outbound_session, install_outbound_request_session,
+    AppliedSessionActivationV1, BoundSessionActivationV1, FlowSequenceBootstrapV1,
+    IcmpCompletionRetentionPlanV1, IcmpReplayWindowPlanV1, IcmpSequenceArenaOwnerV1,
+    IcmpSequenceTxLifecycleV1, ReceivedSessionActivationOutcomeV1, claim_prepared_outbound_session,
+    install_outbound_request_session,
 };
 use crate::net::packet_transaction::SocketLeg::UpstreamFacing;
 use crate::net::packet_transaction::StableProtocolReservationV1;
@@ -135,7 +136,28 @@ enum Scenario {
     PoolResetIntervalWeak,
 }
 
-fn received_activation_composition(scenario: Scenario) {
+trait ActivationMeasurementV1 {
+    fn run<T>(operation: impl FnOnce() -> T) -> T;
+}
+
+struct MeasureActivationV1;
+struct ObserveActivationV1;
+
+impl ActivationMeasurementV1 for MeasureActivationV1 {
+    fn run<T>(operation: impl FnOnce() -> T) -> T {
+        let (result, allocations) = count_allocations(operation);
+        assert_eq!(allocations, 0);
+        result
+    }
+}
+
+impl ActivationMeasurementV1 for ObserveActivationV1 {
+    fn run<T>(operation: impl FnOnce() -> T) -> T {
+        operation()
+    }
+}
+
+fn received_activation_composition<M: ActivationMeasurementV1>(scenario: Scenario) {
     let (flow, client_bootstrap, upstream_bootstrap) =
         FlowSequenceBootstrapV1::new(FlowRuntimeStateV1::new()).into_parts();
     let replay = IcmpReplayWindowPlanV1::for_receive_capacity(8).unwrap();
@@ -211,14 +233,12 @@ fn received_activation_composition(scenario: Scenario) {
                     .unwrap();
                 ready_tx.send(()).unwrap();
                 complete_rx.recv_timeout(RUNTIME_READINESS_WAIT).unwrap();
-                let (completed, allocations) = count_allocations(|| {
+                M::run(|| {
                     armed
                         .complete_success_with_control_for_test()
                         .unwrap()
                         .unwrap()
-                });
-                assert_eq!(allocations, 0);
-                completed
+                })
             });
             ready_rx.recv_timeout(RUNTIME_READINESS_WAIT).unwrap();
             Some(sender)
@@ -247,9 +267,7 @@ fn received_activation_composition(scenario: Scenario) {
         } else {
             &worker
         };
-        let (bound, allocations) =
-            count_allocations(|| packet.bind_session_activation(capability).unwrap().unwrap());
-        assert_eq!(allocations, 0);
+        let bound = M::run(|| packet.bind_session_activation(capability).unwrap().unwrap());
         let (packet, read) = packet.into_parts();
         read.release();
         packet.bind_no_send(&mut recorder).terminalize();
@@ -287,7 +305,7 @@ fn received_activation_composition(scenario: Scenario) {
             }
             ReceivedSessionActivationOutcomeV1::Completed(completed)
         } else if matches!(scenario, Scenario::QueuedReset | Scenario::QueuedResetWeak) {
-            let outcome = bound.execute().unwrap();
+            let outcome = M::run(|| bound.execute().unwrap());
             lifecycle.retire_control_send_session(&tx, actual_key.session_id());
             lifecycle
                 .prepare_control_send_session(&tx, actual_key.session_id())
@@ -324,8 +342,7 @@ fn received_activation_composition(scenario: Scenario) {
             } else {
                 None
             };
-            let (outcome, allocations) = count_allocations(|| bound.execute().unwrap());
-            assert_eq!(allocations, 0);
+            let outcome = bound.execute().unwrap();
             if let Some(replacement) = replacement {
                 assert!(
                     replacement.complete_success_for_test().unwrap().is_none(),
@@ -356,23 +373,16 @@ fn received_activation_composition(scenario: Scenario) {
             // publish to the actual reset lane. No synthetic identity/gate.
             let rebound = if matches!(scenario, Scenario::PoolResetIntervalWeak) {
                 let weakened = applied.release_reset_interval_for_negative_control();
-                let (rebound, allocations) = count_allocations(|| {
+                let rebound = M::run(|| {
                     worker.try_rebind_exact_activation_window_for_test(actual_key.session_id())
                 });
-                assert_eq!(allocations, 0);
-                let ((), allocations) =
-                    count_allocations(|| weakened.finish().expect("publish weakened reset"));
-                assert_eq!(allocations, 0);
+                M::run(|| weakened.finish().expect("publish weakened reset"));
                 rebound
             } else {
-                let (rebound, allocations) = count_allocations(|| {
+                let rebound = M::run(|| {
                     worker.try_rebind_exact_activation_window_for_test(actual_key.session_id())
                 });
-                assert_eq!(allocations, 0);
-                let ((), allocations) = count_allocations(|| {
-                    applied.finish_for_test().expect("publish retained reset")
-                });
-                assert_eq!(allocations, 0);
+                M::run(|| applied.finish_for_test().expect("publish retained reset"));
                 rebound
             };
             let reset = sync_worker.consume_actual_activation_reset_for_test();
@@ -420,14 +430,13 @@ fn received_activation_composition(scenario: Scenario) {
             } else {
                 evidence
             };
-            let ((), allocations) = count_allocations(|| {
+            M::run(|| {
                 sync_control
                     .bind_session_activation(evidence, &flow, &worker, 0)
                     .unwrap()
                     .execute()
-                    .unwrap();
+                    .unwrap()
             });
-            assert_eq!(allocations, 0);
             crossed_incarnation = sync_worker.consume_actual_activation_reset_for_test();
         }
         (
@@ -435,19 +444,18 @@ fn received_activation_composition(scenario: Scenario) {
             ReceivedSessionActivationOutcomeV1::Completed(completed),
         ) => {
             let evidence = SessionActivationSequenceEvidenceV1::from_received_completion(completed);
-            let ((), allocations) = count_allocations(|| {
+            M::run(|| {
                 sync_control
                     .bind_session_activation(evidence, &flow, &worker, 0)
                     .unwrap()
                     .execute()
-                    .unwrap();
+                    .unwrap()
             });
-            assert_eq!(allocations, 0);
             assert!(sync_worker.consume_actual_activation_reset_for_test());
         }
         (Scenario::WrongResetTarget, ReceivedSessionActivationOutcomeV1::Completed(completed)) => {
             flow.assert_activation_unconfirmed_for_test();
-            let (result, allocations) = count_allocations(|| {
+            let result = M::run(|| {
                 sync_control.bind_session_activation(
                     SessionActivationSequenceEvidenceV1::from_received_completion(completed),
                     &flow,
@@ -456,14 +464,13 @@ fn received_activation_composition(scenario: Scenario) {
                 )
             });
             assert!(result.is_err());
-            assert_eq!(allocations, 0);
             flow.assert_activation_unconfirmed_for_test();
             reset_flow.assert_activation_unconfirmed_for_test();
             assert!(!sync_worker.consume_actual_activation_reset_for_test());
         }
         (Scenario::WrongPoolSequence, ReceivedSessionActivationOutcomeV1::Completed(completed)) => {
             flow.assert_activation_unconfirmed_for_test();
-            let ((), allocations) = count_allocations(|| {
+            M::run(|| {
                 sync_control
                     .bind_session_activation(
                         SessionActivationSequenceEvidenceV1::from_received_completion(completed),
@@ -475,7 +482,6 @@ fn received_activation_composition(scenario: Scenario) {
                     .execute()
                     .unwrap()
             });
-            assert_eq!(allocations, 0);
             flow.assert_activation_unconfirmed_for_test();
             assert!(!sync_worker.consume_actual_activation_reset_for_test());
         }
@@ -485,7 +491,7 @@ fn received_activation_composition(scenario: Scenario) {
         ) => {
             let flow_refs = Arc::strong_count(&flow);
             let arena_refs = arena.strong_owner_count_for_test();
-            let bound = sync_control
+            let bound: BoundSessionActivationV1<'_, '_> = sync_control
                 .bind_session_activation(
                     SessionActivationSequenceEvidenceV1::from_received_completion(completed),
                     &flow,
@@ -495,12 +501,13 @@ fn received_activation_composition(scenario: Scenario) {
                 .unwrap();
             let (((), allocations), deallocations) = if matches!(scenario, Scenario::AbandonApplied)
             {
-                let applied = bound.pause_after_pool_for_test();
+                let applied: AppliedSessionActivationV1<'_, '_> = bound.pause_after_pool_for_test();
                 count_deallocations(|| count_allocations(|| drop(applied)))
             } else {
                 count_deallocations(|| count_allocations(|| drop(bound)))
             };
-            assert_eq!((allocations, deallocations), (0, 0));
+            assert_eq!(allocations, 0);
+            assert_eq!(deallocations, 0);
             assert_eq!(Arc::strong_count(&flow), flow_refs);
             assert_eq!(arena.strong_owner_count_for_test(), arena_refs);
             worker.assert_activation_binding_retained_for_test(actual_key.session_id());
@@ -590,92 +597,111 @@ fn received_activation_composition(scenario: Scenario) {
 }
 
 #[test]
+#[doc = "pkthere-allocation-supplement|activation-positive-composition-v1"]
+fn activation_positive_compositions_preserve_zero_allocation_checks() {
+    for scenario in [
+        Scenario::PoolResetInterval,
+        Scenario::CapturedReset,
+        Scenario::ForeignArena,
+        Scenario::QueuedReset,
+        Scenario::QueuedCurrent,
+        Scenario::RecreatedArena,
+        Scenario::DeferredCurrent,
+        Scenario::DeferredReset,
+        Scenario::WrongResetTarget,
+        Scenario::WrongPoolSequence,
+    ] {
+        received_activation_composition::<MeasureActivationV1>(scenario);
+    }
+}
+
+#[test]
 fn activation_retains_exact_binding_through_actual_reset_publication() {
-    received_activation_composition(Scenario::PoolResetInterval);
+    received_activation_composition::<ObserveActivationV1>(Scenario::PoolResetInterval);
 }
 
 #[test]
 #[should_panic(expected = "activation reset publication reached a successor incarnation")]
 #[doc = "pkthere-evidence|activation-reset-interval-early-release|SESSION-ACTIVATION-SEQUENCE-001|negative-control|native"]
 fn weakened_pool_to_reset_retention_publishes_reset_after_exact_window_rebind() {
-    received_activation_composition(Scenario::PoolResetIntervalWeak);
+    received_activation_composition::<ObserveActivationV1>(Scenario::PoolResetIntervalWeak);
 }
 
 #[test]
 fn captured_activation_preserves_old_completion_across_same_id_successor_installation() {
-    received_activation_composition(Scenario::CapturedReset);
+    received_activation_composition::<ObserveActivationV1>(Scenario::CapturedReset);
 }
 #[test]
 #[doc = "pkthere-allocation-supplement|activation-rejected-foreign-key-v1"]
 fn same_session_id_with_wrong_full_key_is_rejected_before_binding() {
-    received_activation_composition(Scenario::WrongFullKey);
+    received_activation_composition::<MeasureActivationV1>(Scenario::WrongFullKey);
 }
 #[test]
 fn exact_packet_cannot_bind_a_foreign_completion_arena() {
-    received_activation_composition(Scenario::ForeignArena);
+    received_activation_composition::<ObserveActivationV1>(Scenario::ForeignArena);
 }
 
 #[test]
 fn queued_activation_rejects_same_key_successor() {
-    received_activation_composition(Scenario::QueuedReset);
+    received_activation_composition::<ObserveActivationV1>(Scenario::QueuedReset);
 }
 
 #[test]
 #[should_panic(expected = "queued activation confirmed a successor incarnation")]
 fn weakened_key_only_activation_evidence_accepts_same_key_successor() {
-    received_activation_composition(Scenario::QueuedResetWeak);
+    received_activation_composition::<ObserveActivationV1>(Scenario::QueuedResetWeak);
 }
 
 #[test]
 fn queued_activation_confirms_its_current_incarnation() {
-    received_activation_composition(Scenario::QueuedCurrent);
+    received_activation_composition::<ObserveActivationV1>(Scenario::QueuedCurrent);
 }
 
 #[test]
 fn recreated_same_flow_arena_rejects_captured_activation() {
-    received_activation_composition(Scenario::RecreatedArena);
+    received_activation_composition::<ObserveActivationV1>(Scenario::RecreatedArena);
 }
 
 #[test]
 #[should_panic(expected = "captured activation crossed a physical arena replacement")]
 fn weakened_physical_arena_check_accepts_recreated_arena() {
-    received_activation_composition(Scenario::RecreatedArenaWeak);
+    received_activation_composition::<ObserveActivationV1>(Scenario::RecreatedArenaWeak);
 }
 
 #[test]
 fn deferred_send_terminal_confirms_only_its_current_incarnation() {
-    received_activation_composition(Scenario::DeferredCurrent);
+    received_activation_composition::<ObserveActivationV1>(Scenario::DeferredCurrent);
 }
 
 #[test]
 fn deferred_send_terminal_rejects_queued_same_key_successor() {
-    received_activation_composition(Scenario::DeferredReset);
+    received_activation_composition::<ObserveActivationV1>(Scenario::DeferredReset);
 }
 
 #[test]
 fn activation_binding_rejects_another_flows_reset_target_before_mutation() {
-    received_activation_composition(Scenario::WrongResetTarget);
+    received_activation_composition::<ObserveActivationV1>(Scenario::WrongResetTarget);
 }
 
 #[test]
 fn activation_binding_rejects_another_sequence_owner_before_mutation() {
-    received_activation_composition(Scenario::WrongPoolSequence);
+    received_activation_composition::<ObserveActivationV1>(Scenario::WrongPoolSequence);
 }
 
 #[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-bound-session-activation|drop"]
 fn abandoned_bound_activation_retains_owners_without_allocation_or_finalization() {
-    received_activation_composition(Scenario::AbandonBound);
+    received_activation_composition::<ObserveActivationV1>(Scenario::AbandonBound);
 }
 
 #[test]
 #[doc = "pkthere-allocation-evidence|allocation-drop-applied-session-activation|drop"]
 fn abandoned_applied_activation_retains_binding_and_reset_owner_without_finalization() {
-    received_activation_composition(Scenario::AbandonApplied);
+    received_activation_composition::<ObserveActivationV1>(Scenario::AbandonApplied);
 }
 
 #[test]
 #[should_panic(expected = "queued activation confirmed a successor incarnation")]
 fn weakened_deferred_send_ticket_confirms_same_key_successor() {
-    received_activation_composition(Scenario::DeferredResetWeak);
+    received_activation_composition::<ObserveActivationV1>(Scenario::DeferredResetWeak);
 }
