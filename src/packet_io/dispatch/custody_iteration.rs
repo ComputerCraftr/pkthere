@@ -122,6 +122,8 @@ mod tests {
     use crate::worker_support::with_forced_realtime_poll_failure;
     use pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     use pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1;
+    #[cfg(not(loom))]
+    use std::mem::ManuallyDrop;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -950,6 +952,22 @@ mod tests {
     #[doc = "pkthere-allocation-supplement|native-retained-custody-ingress-progress-v1"]
     fn retained_iteration_services_real_reset_and_ingress_before_guard() {
         assert!(retained_iteration_composition(Scenario::Progress));
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-idle-sync-custody|drop"]
+    fn armed_idle_custody_retains_its_control_lane_and_flow() {
+        let flow = Arc::new(FlowRuntimeStateV1::new());
+        let (idle, graph): (IdleSyncCustodyV1, MiriCustodyGraphV1) =
+            MiriCustodyGraphV1::new(Arc::clone(&flow), None);
+        let retained = Arc::strong_count(&flow);
+        assert!(retained > 2, "fixture must include the worker's bound flow");
+        let (((), frees), allocations) = count_allocations(|| count_deallocations(|| drop(idle)));
+        assert_eq!(allocations, 0);
+        assert_eq!(frees, 0);
+        assert_eq!(Arc::strong_count(&flow), retained);
+        let _retained_peers = ManuallyDrop::new((graph, flow));
     }
 
     #[cfg(not(loom))]
