@@ -61,7 +61,7 @@ impl PollWaitScopeV1 {
     }
 }
 
-#[cfg(any(windows, target_vendor = "apple"))]
+#[cfg(any(test, windows, target_vendor = "apple"))]
 fn poll_timeout_millis(timeout: Duration) -> i32 {
     // This is an upper wait budget, not a minimum sleep. Rounding a sub-ms
     // wake lead up to one millisecond crosses a 1-kHz slot before the worker
@@ -69,27 +69,6 @@ fn poll_timeout_millis(timeout: Duration) -> i32 {
     // with a bounded real timer; Windows uses a microsecond wake-socket wait.
     // Neither path introduces a packet/socket-authority exclusion interval.
     timeout.as_millis().min(i32::MAX as u128) as i32
-}
-
-#[cfg(all(test, any(windows, target_vendor = "apple")))]
-mod budget_tests {
-    use super::poll_timeout_millis;
-    use std::time::Duration;
-
-    #[test]
-    #[doc = "pkthere-evidence|coarse-readiness-wait-slot-budget|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::managed_socket::platform::budget_tests::coarse_poll_never_rounds_beyond_the_absolute_wait_budget"]
-    fn coarse_poll_never_rounds_beyond_the_absolute_wait_budget() {
-        for nanos in [
-            0, 1, 62_500, 250_000, 999_999, 1_000_000, 1_000_001, 3_500_000,
-        ] {
-            let budget = Duration::from_nanos(nanos);
-            let actual = poll_timeout_millis(budget);
-            assert!(Duration::from_millis(actual as u64) <= budget);
-            if budget < Duration::from_millis(1) {
-                assert_eq!(actual, 0);
-            }
-        }
-    }
 }
 
 /// Poll registration is advisory, not descriptor access authority. Closing or
@@ -764,4 +743,38 @@ pub(super) fn disconnect(socket: &Socket) -> io::Result<()> {
     let operation = audited_operation(SocketDisconnect);
     operation.terminal_release();
     Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::poll_timeout_millis;
+    use std::time::Duration;
+
+    #[test]
+    #[doc = "pkthere-evidence|coarse-readiness-wait-slot-budget|ICMP-TIMING-CERTIFICATION-001|production-core|native|net::managed_socket::platform::budget_tests::coarse_poll_never_rounds_beyond_the_absolute_wait_budget"]
+    fn coarse_poll_never_rounds_beyond_the_absolute_wait_budget() {
+        for nanos in [
+            0, 1, 62_500, 250_000, 999_999, 1_000_000, 1_000_001, 3_500_000,
+        ] {
+            let budget = Duration::from_nanos(nanos);
+            let actual = poll_timeout_millis(budget);
+            assert!(Duration::from_millis(actual as u64) <= budget);
+            if budget < Duration::from_millis(1) {
+                assert_eq!(actual, 0);
+            }
+        }
+        assert_eq!(
+            poll_timeout_millis(Duration::from_millis(i32::MAX as u64)),
+            i32::MAX
+        );
+        assert_eq!(poll_timeout_millis(Duration::MAX), i32::MAX);
+    }
+
+    #[test]
+    fn rounding_fractional_budget_up_would_cross_the_deadline() {
+        let budget = Duration::from_nanos(62_500);
+        let weakened_rounded_up = Duration::from_millis(1);
+        assert!(weakened_rounded_up > budget);
+        assert_eq!(poll_timeout_millis(budget), 0);
+    }
 }
