@@ -140,6 +140,13 @@ def _validate_local_operations(
         )
 
 
+def _require_unbounded_deep_authority(deep: bool) -> None:
+    if deep and os.environ.get("PKTHERE_LOOM_DEEP_DURATION_SECS") is not None:
+        raise RuntimeError(
+            "complete deep Loom evidence forbids duration-bounded partial models"
+        )
+
+
 class TestRunner(RealityRunnerMixin):
     __test__ = False
 
@@ -1351,10 +1358,7 @@ class TestRunner(RealityRunnerMixin):
         self.platform_environment["SUDO_UID"] = str(uid)
 
     def _authority_audit_bound(self, *, deep: bool) -> None:
-        if deep and os.environ.get("PKTHERE_LOOM_DEEP_DURATION_SECS") is not None:
-            raise RuntimeError(
-                "complete deep Loom evidence forbids duration-bounded partial models"
-            )
+        _require_unbounded_deep_authority(deep)
         if deep:
             registry_policy = "authority_evidence_registry_is_source_bound"
             registry_command = (
@@ -1527,6 +1531,7 @@ class TestRunner(RealityRunnerMixin):
             )
 
     def authority_audit(self, *, deep: bool = False) -> None:
+        _require_unbounded_deep_authority(deep)
         with candidate_plan_phase(ROOT):
             native = authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
             loom = authority_tests_for_platform(self.platform, TestScheduler.LOOM)

@@ -252,6 +252,129 @@ def authority_result_for(
     return authority_result
 
 
+@pytest.fixture
+def synthetic_authority_selections(
+    noncandidate_runner_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise runner orchestration without borrowing source-discovery results."""
+    base = CargoTestSelection(
+        evidence_id="renamed-native",
+        package="pkthere",
+        target_flag="--bin",
+        target_name="pkthere",
+        test_name="renamed::native",
+        staged_executable="fixture-test",
+        required_platforms=frozenset({"linux"}),
+        ignored=False,
+        evidence_class="production-core",
+        ci_phase="authority",
+    )
+    native = base
+    loom = replace(
+        base,
+        evidence_id="renamed-loom",
+        test_name="renamed::loom",
+        scheduler=TestScheduler.LOOM,
+    )
+    allocation = replace(
+        base,
+        evidence_id="renamed-allocation",
+        test_name="renamed::allocation",
+        ci_phase="allocation",
+    )
+    negative_native = replace(
+        base,
+        evidence_id="renamed-negative-native",
+        test_name="renamed::negative_native",
+        evidence_class="negative-control",
+        expected_failure="weakened native",
+    )
+    negative_loom = replace(
+        negative_native,
+        evidence_id="renamed-negative-loom",
+        test_name="renamed::negative_loom",
+        scheduler=TestScheduler.LOOM,
+        expected_failure="weakened loom",
+    )
+    negative_allocation = replace(
+        negative_native,
+        evidence_id="renamed-negative-allocation",
+        test_name="renamed::negative_allocation",
+        ci_phase="allocation",
+    )
+    stress = replace(
+        base,
+        evidence_id="renamed-stress",
+        test_name="renamed::stress",
+        target_flag="--test",
+        target_name="stress",
+        staged_executable="stress-test",
+        ci_phase="stress",
+    )
+    positive = (native, loom, allocation)
+    negative = (negative_native, negative_loom, negative_allocation)
+
+    def select(
+        _platform: NativePlatform, scheduler: TestScheduler
+    ) -> tuple[tuple[CargoTestSelection, ...], tuple[CargoTestSelection, ...]]:
+        return (
+            tuple(
+                item
+                for item in positive
+                if item.scheduler is scheduler and item.ci_phase == "authority"
+            ),
+            tuple(
+                item
+                for item in negative
+                if item.scheduler is scheduler and item.ci_phase == "authority"
+            ),
+        )
+
+    def reject_live(_root: Path) -> tuple[Path | None, str]:
+        raise AssertionError(
+            "synthetic authority unit invoked live candidate discovery"
+        )
+
+    monkeypatch.setattr(
+        "ci.pkthere_ci.candidate_plan._generated_candidate_plan_result", reject_live
+    )
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_plan_phase", Mock(return_value=nullcontext())
+    )
+    monkeypatch.setattr("ci.pkthere_ci.runner.authority_tests_for_platform", select)
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.positive_authority_tests",
+        Mock(return_value=positive),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.negative_authority_smoke_tests",
+        Mock(return_value=negative),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.native_authority_tests",
+        Mock(return_value=(native, allocation)),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.loom_authority_tests",
+        Mock(return_value=(loom,)),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.native_authority_stress_tests",
+        Mock(return_value=(stress,)),
+    )
+    monkeypatch.setattr(
+        "ci.tests.test_authority_process_policy.alpine_concurrency_tests",
+        Mock(return_value=(stress,)),
+    )
+    contracts = {
+        item.evidence_id: EvidenceContract("renamed-invariant", item.evidence_class)
+        for item in (*positive, *negative)
+    }
+    monkeypatch.setattr(
+        "ci.pkthere_ci.test_manifest.evidence_contracts", Mock(return_value=contracts)
+    )
+
+
 def test_deep_authority_audit_rejects_duration_bounded_partial_evidence(
     noncandidate_runner_environment: None,
 ) -> None:
@@ -267,7 +390,7 @@ def test_deep_authority_audit_rejects_duration_bounded_partial_evidence(
 
 
 def test_authority_audit_rejects_zero_test_success(
-    noncandidate_runner_environment: None,
+    synthetic_authority_selections: None,
 ) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         app_executable = str(Path(temporary) / "pkthere-authority-audit-app")
@@ -301,7 +424,7 @@ def test_authority_audit_rejects_zero_test_success(
 
 
 def test_authority_audit_uses_the_feature_and_an_isolated_target(
-    noncandidate_runner_environment: None,
+    synthetic_authority_selections: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     with tempfile.TemporaryDirectory() as temporary:
@@ -397,7 +520,7 @@ def test_authority_audit_uses_the_feature_and_an_isolated_target(
 
 
 def test_authority_audit_accepts_an_external_target_directory(
-    noncandidate_runner_environment: None,
+    synthetic_authority_selections: None,
 ) -> None:
     mocked_runner = Mock(spec=CommandRunner)
     with tempfile.TemporaryDirectory() as temporary:
