@@ -5,7 +5,6 @@ use pkthere_test_support::socket_reality::requirement::{
 use pkthere_test_support::socket_reality::verify::{DerivedFacts, RealityCaseTerminalResultV1};
 use pkthere_test_support::socket_reality::{collect, diagnostic, verify};
 use pkthere_wire::SupportedProtocol;
-#[cfg(unix)]
 use socket2::Protocol;
 #[cfg(windows)]
 use socket2::SockAddr;
@@ -46,6 +45,13 @@ fn assert_unprivileged_raw_privilege_boundary() {
 
 #[cfg(windows)]
 fn assert_unprivileged_raw_privilege_boundary() {
+    // Match the application's bootstrap probe exactly. A denied protocol-zero
+    // capture socket does not establish that an ICMP RAW socket is denied.
+    let error = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))
+        .err()
+        .unwrap_or_else(|| panic!("unprivileged process unexpectedly created IPv4 RAW ICMP"));
+    require_permission_denied("IPv4 RAW ICMP creation", &error);
+
     let specification = pkthere_socket_policy::v1::socket_create_spec(
         pkthere_socket_policy::v1::SocketCreationPath::WindowsProtocolZeroCapture,
         SupportedProtocol::ICMP,
