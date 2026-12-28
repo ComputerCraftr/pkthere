@@ -633,3 +633,32 @@ def test_configured_plan_rejects_object_existence_or_other_root_identity(
     assert len(invoked) == 1
     assert "verify-root" in invoked[0]
     assert "cat-file" not in invoked[0]
+
+
+def test_hosted_discovery_fetches_all_locked_targets_once_per_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+    monkeypatch.setattr(candidate_plan_module, "_repository_root", lambda: tmp_path)
+    commands: list[tuple[str, ...]] = []
+
+    def run(
+        _runner: CommandRunner, command: tuple[str, ...], **_kwargs: object
+    ) -> CommandResult:
+        commands.append(command)
+        if command == ("cargo", "fetch", "--locked"):
+            return CommandResult(command, 0, "", "", 0.01)
+        return CommandResult(
+            command, 1, "", "old detail\n" * 300 + "::error::offline failure", 0.01
+        )
+
+    monkeypatch.setattr(CommandRunner, "run", run)
+    for lock in ("first", "first", "second"):
+        (tmp_path / "Cargo.lock").write_text(lock, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="candidate-plan generation failed"):
+            candidate_plan_path(tmp_path)
+        lines = capsys.readouterr().err.splitlines()
+        assert len(lines) <= 12
+        assert lines[-1] == "candidate diagnostic | ::error::offline failure"
+    assert [cmd[1] for cmd in commands] == ["fetch", "run", "run", "fetch", "run"]

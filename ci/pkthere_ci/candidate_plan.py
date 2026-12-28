@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
@@ -180,8 +181,22 @@ def _configured_candidate_plan_path(repository: Path, configured: str) -> Path:
     return path
 
 
+@cache
+def _prepare_hosted_metadata(repository: Path, lock: bytes) -> None:
+    """Offline metadata covers every locked target, including foreign targets."""
+    if not lock:
+        raise RuntimeError("empty workspace lockfile")
+    CommandRunner().run(
+        ("cargo", "fetch", "--locked"),
+        cwd=repository,
+        timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
+    )
+
+
 def _generated_candidate_plan_result(repository: Path) -> tuple[Path | None, str]:
     """Discover the current mutable tree without retaining cross-query state."""
+    if os.environ.get("GITHUB_ACTIONS") == "true" and repository == _repository_root():
+        _prepare_hosted_metadata(repository, (repository / "Cargo.lock").read_bytes())
     try:
         result = CommandRunner().run(
             (
@@ -245,6 +260,10 @@ def _failed_candidate_plan(
         # A log failure must not hide the original analysis failure or convert
         # it into success. The fallback is verbose because no retained copy exists.
         return None, f"{summary}; could not retain diagnostics: {error}\n{detail}"
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # Prefix every line so output from candidate code cannot inject commands.
+        for line in detail[-3000:].splitlines()[-12:]:
+            print(f"candidate diagnostic | {line}", file=sys.stderr)
     return None, f"{summary}; full diagnostics: {path}"
 
 
