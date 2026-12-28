@@ -3,16 +3,34 @@ use quote::ToTokens;
 use std::collections::BTreeMap;
 use syn::parse::Parser as _;
 
+fn loom_domain() -> BTreeMap<String, bool> {
+    BTreeMap::from([
+        ("test".to_owned(), true),
+        ("loom".to_owned(), true),
+        ("miri".to_owned(), false),
+    ])
+}
+
+/// Only discard a declaration proved inactive. An unsupported condition
+/// must still participate in ambiguity detection.
+pub(crate) fn excluded_from_loom(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .any(|attr| {
+            attr.parse_args::<syn::Meta>()
+                .ok()
+                .and_then(|meta| known_cfg_value(&meta, &loom_domain()))
+                == Some(CfgTruth::Known(false))
+        })
+}
+
 /// Positive provenance needs implication, unlike the conservative overlap
 /// used for safety discovery. Unsupported cfg algebra stays unresolved.
 pub(crate) fn loom_condition_requirements(
     attrs: &[syn::Attribute],
 ) -> Option<BTreeMap<String, bool>> {
-    let model_domain = BTreeMap::from([
-        ("test".to_owned(), true),
-        ("loom".to_owned(), true),
-        ("miri".to_owned(), false),
-    ]);
+    let model_domain = loom_domain();
     let mut requirements = model_domain.clone();
     let mut pending = Vec::new();
     for attribute in attrs {

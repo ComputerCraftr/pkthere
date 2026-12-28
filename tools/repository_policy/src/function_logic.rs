@@ -38,7 +38,7 @@ pub(crate) use proven_graph::proven_function_call_graph_in_sources;
 pub(crate) use proven_graph::proven_function_call_graph_with_callbacks;
 pub(crate) use proven_graph::rooted_symbol;
 pub(crate) use target_mask::{CfgTargetDomain, cfg_target_domain};
-pub(crate) use target_mask::{cfg_target_mask, loom_condition_requirements};
+pub(crate) use target_mask::{cfg_target_mask, excluded_from_loom, loom_condition_requirements};
 
 const TARGET_LINUX: u8 = 1 << 0;
 const TARGET_MACOS: u8 = 1 << 1;

@@ -2,7 +2,8 @@ use super::EvidenceRow;
 use crate::RustSemanticIndex;
 use crate::function_logic::{
     CanonicalFunctionInput, ExternalCallbackContracts, FunctionRecord, canonical_source_contexts,
-    proven_function_call_graph_in_modules_with_callbacks, qualified_function_name,
+    excluded_from_loom, proven_function_call_graph_in_modules_with_callbacks,
+    qualified_function_name,
 };
 #[cfg(test)]
 use crate::function_logic::{
@@ -68,6 +69,9 @@ impl ProductionReachabilityIndex {
                 .push(scope);
         }
         let mut input = CanonicalFunctionInput::new(index);
+        input
+            .functions
+            .retain(|function| !excluded_from_loom(&function.context_attributes));
         for function in &mut input.functions {
             function.calls = function.execution_calls.clone();
         }
@@ -222,6 +226,7 @@ impl ProductionReachabilityIndex {
             .flat_map(|(path, syntax)| {
                 collect_function_records(path, syntax, !production_paths.contains(path))
             })
+            .filter(|function| !excluded_from_loom(&function.context_attributes))
             .map(|mut function| {
                 // A declaration inside an uncalled closure/future or a disabled
                 // branch is not actual production-core execution evidence.
@@ -383,6 +388,29 @@ mod tests {
     fn reaches(source: &str) -> bool {
         fixture_graph(source)
             .record_reaches_production(&evidence("production-core", "RENAMED-CORE"))
+    }
+
+    #[test]
+    fn only_proven_inactive_twins_are_removed_before_loom_graph_construction() {
+        let row = evidence("production-core", "RENAMED-CORE");
+        for (condition, unique) in [
+            ("not(loom)", true),
+            ("any(miri, not(test))", true),
+            ("loom", false),
+            ("any(unknown_a, unknown_b)", false),
+        ] {
+            let graph = fixture_graph(&format!(
+                "fn native_only() {{}}
+                #[cfg(test)] mod deep {{ mod renamed {{
+                    #[cfg({condition})] #[test] fn evidence_v91() {{ crate::native_only(); }}
+                    #[cfg(loom)] #[test] fn evidence_v91() {{}}
+                }} }}"
+            ));
+            assert_eq!(graph.entry_function(&row).is_some(), unique, "{condition}");
+            if unique {
+                assert!(!graph.record_reaches_production(&row), "{condition}");
+            }
+        }
     }
 
     #[test]
