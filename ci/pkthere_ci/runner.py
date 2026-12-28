@@ -1527,64 +1527,68 @@ class TestRunner(RealityRunnerMixin):
             )
 
     def authority_audit(self, *, deep: bool = False) -> None:
-        native = authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
-        loom = authority_tests_for_platform(self.platform, TestScheduler.LOOM)
-        invocations = [
-            ("cargo", *authority_build_arguments(tests=False)),
-            *self._selection_build_invocations((*native[0], *native[1])),
-            *self._selection_build_invocations((*loom[0], *loom[1])),
-        ]
-        if deep:
-            registry_policy = "authority_evidence_registry_is_source_bound"
-            invocations.append(
-                (
-                    "cargo",
-                    "test",
-                    "--locked",
-                    *REPOSITORY_POLICY_FEATURE,
-                    "--test",
-                    "policy",
-                    registry_policy,
-                    "--",
-                    "--exact",
-                    "--nocapture",
+        with candidate_plan_phase(ROOT):
+            native = authority_tests_for_platform(self.platform, TestScheduler.NATIVE)
+            loom = authority_tests_for_platform(self.platform, TestScheduler.LOOM)
+            invocations = [
+                ("cargo", *authority_build_arguments(tests=False)),
+                *self._selection_build_invocations((*native[0], *native[1])),
+                *self._selection_build_invocations((*loom[0], *loom[1])),
+            ]
+            if deep:
+                registry_policy = "authority_evidence_registry_is_source_bound"
+                invocations.append(
+                    (
+                        "cargo",
+                        "test",
+                        "--locked",
+                        *REPOSITORY_POLICY_FEATURE,
+                        "--test",
+                        "policy",
+                        registry_policy,
+                        "--",
+                        "--exact",
+                        "--nocapture",
+                    )
                 )
+            candidate_claimed = self._begin_behavioral_phase(
+                "authority", tuple(invocations)
             )
-        candidate_claimed = self._begin_behavioral_phase(
-            "authority", tuple(invocations)
-        )
-        succeeded = False
-        try:
-            self._authority_audit_bound(deep=deep)
-            succeeded = True
-        finally:
-            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+            succeeded = False
+            try:
+                self._authority_audit_bound(deep=deep)
+                succeeded = True
+            finally:
+                self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def allocation_audit(self) -> None:
-        policy_name = "allocation_evidence_registry_is_structurally_exact"
-        policy_command = (
-            "cargo",
-            "test",
-            "--locked",
-            *REPOSITORY_POLICY_FEATURE,
-            "--test",
-            "policy",
-            policy_name,
-            "--",
-            "--exact",
-            "--nocapture",
-        )
-        build_arguments = authority_build_arguments(tests=True)
-        candidate_claimed = self._begin_behavioral_phase(
-            "allocation",
-            (policy_command, ("cargo", *build_arguments)),
-        )
-        succeeded = False
-        try:
-            self._allocation_audit_bound(policy_name, policy_command, build_arguments)
-            succeeded = True
-        finally:
-            self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
+        with candidate_plan_phase(ROOT):
+            policy_name = "allocation_evidence_registry_is_structurally_exact"
+            policy_command = (
+                "cargo",
+                "test",
+                "--locked",
+                *REPOSITORY_POLICY_FEATURE,
+                "--test",
+                "policy",
+                policy_name,
+                "--",
+                "--exact",
+                "--nocapture",
+            )
+            build_arguments = authority_build_arguments(tests=True)
+            candidate_claimed = self._begin_behavioral_phase(
+                "allocation",
+                (policy_command, ("cargo", *build_arguments)),
+            )
+            succeeded = False
+            try:
+                self._allocation_audit_bound(
+                    policy_name, policy_command, build_arguments
+                )
+                succeeded = True
+            finally:
+                self._finish_behavioral_phase(candidate_claimed, succeeded=succeeded)
 
     def _allocation_audit_bound(
         self,

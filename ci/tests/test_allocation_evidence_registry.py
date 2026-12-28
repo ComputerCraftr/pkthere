@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
+from ci.pkthere_ci import candidate_plan
 from ci.pkthere_ci import runner as runner_module
 from ci.pkthere_ci.command_runner import CommandResult
 from ci.pkthere_ci.evidence.allocation_registry import (
@@ -21,6 +23,7 @@ from ci.pkthere_ci.platform_selection import (
     authority_tests_for_platform,
 )
 from ci.pkthere_ci.runner import TestRunner
+from ci.pkthere_ci.runner_support import ROOT
 from ci.pkthere_ci.selection_arguments import CargoTestSelection, TestScheduler
 
 
@@ -161,6 +164,9 @@ def test_allocation_execution_requires_strict_policy_before_loading_discovery_ro
     noncandidate_runner_environment: None,
 ) -> None:
     runner = TestRunner(tmp_path / "allocation-policy-order.log")
+    monkeypatch.setattr(
+        runner_module, "candidate_plan_phase", Mock(return_value=nullcontext())
+    )
     events: list[str] = []
 
     def policy(
@@ -199,6 +205,7 @@ def test_candidate_allocation_failure_cannot_commit_phase_success(
 ) -> None:
     runner = TestRunner(tmp_path / "allocation-candidate-failure.log")
     with (
+        patch.object(runner_module, "candidate_plan_phase", return_value=nullcontext()),
         patch.object(runner, "_begin_behavioral_phase", return_value=True),
         patch.object(
             runner,
@@ -520,3 +527,70 @@ def test_exact_execution_rejects_decoy_duplicate_ignored_and_failure(
             require_exact_allocation_evidence_execution(
                 records, source_ids, listing, selections, execution
             )
+
+
+@pytest.mark.parametrize("phase", ["authority", "allocation"])
+@pytest.mark.parametrize("defect", ["none", "plan", "tree"])
+def test_behavioral_phase_reuses_only_its_recaptured_candidate_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, defect: str
+) -> None:
+    plan = tmp_path / "first/candidate-plan.json"
+    other = tmp_path / "second/candidate-plan.json"
+    plan.parent.mkdir()
+    other.parent.mkdir()
+    plan.write_text("first", encoding="utf-8")
+    other.write_text("second", encoding="utf-8")
+    captures: list[Path] = []
+    observed: list[Path] = []
+    monkeypatch.delenv("PKTHERE_CANDIDATE_PLAN", raising=False)
+
+    def capture(repository: Path) -> tuple[Path, str]:
+        captures.append(repository)
+        return (other if defect == "tree" and len(captures) > 1 else plan), ""
+
+    def query() -> None:
+        observed.append(candidate_plan.candidate_plan_path(ROOT))
+
+    def authority_selection(
+        _platform: NativePlatform, _scheduler: TestScheduler
+    ) -> tuple[tuple[CargoTestSelection, ...], tuple[CargoTestSelection, ...]]:
+        query()
+        return (), ()
+
+    def begin(_phase: str, _commands: tuple[tuple[str, ...], ...]) -> bool:
+        query()
+        return False
+
+    def finish(_claimed: bool, *, succeeded: bool = False) -> None:
+        assert succeeded
+        query()
+
+    def execute(*_args: object, **_kwargs: object) -> None:
+        query()
+        if defect == "plan":
+            plan.write_text("changed", encoding="utf-8")
+
+    runner = TestRunner(tmp_path / "phase.log", platform=NativePlatform.MACOS)
+    monkeypatch.setattr(candidate_plan, "_generated_candidate_plan_result", capture)
+    monkeypatch.setattr(
+        runner_module, "authority_tests_for_platform", authority_selection
+    )
+    monkeypatch.setattr(runner, "_begin_behavioral_phase", begin)
+    monkeypatch.setattr(runner, "_finish_behavioral_phase", finish)
+    monkeypatch.setattr(runner, "_authority_audit_bound", execute)
+    monkeypatch.setattr(runner, "_allocation_audit_bound", execute)
+    operation = (
+        runner.authority_audit if phase == "authority" else runner.allocation_audit
+    )
+    if defect == "none":
+        operation()
+        assert len(captures) == 2
+        assert len(observed) == (5 if phase == "authority" else 3)
+        assert all(value == plan for value in observed)
+    else:
+        with pytest.raises(
+            RuntimeError, match="candidate (plan|tree) changed during phase"
+        ):
+            operation()
+    assert candidate_plan.candidate_plan_path(ROOT) in (plan, other)
+    assert len(captures) == (2 if defect == "plan" else 3)

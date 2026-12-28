@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -427,6 +428,9 @@ def test_freebsd_authority_audit_does_not_duplicate_release_stress(
     noncandidate_runner_environment: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        "ci.pkthere_ci.runner.candidate_plan_phase", Mock(return_value=nullcontext())
+    )
     native = CargoTestSelection(
         evidence_id="fixture-native",
         package="pkthere",
