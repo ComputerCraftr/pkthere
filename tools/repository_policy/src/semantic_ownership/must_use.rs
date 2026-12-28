@@ -37,6 +37,33 @@ pub(super) fn discover_consuming_api_owners(
     let bindings = CanonicalTypeBindings::new(index);
     let paths = ModuleBindings::new(index);
     let (traits, mut errors) = consuming_trait_domains(index);
+    let mut aliases = BTreeMap::<TypeIdentity, Vec<AliasDeclaration<'_>>>::new();
+    let mut generic_aliases = BTreeSet::<TypeIdentity>::new();
+    for source in index
+        .sources()
+        .iter()
+        .filter(|source| source.is_production())
+    {
+        let source_name = source.relative().to_string_lossy().into_owned();
+        for (module, domain, requirements, item) in source_items_with_target_domains(source) {
+            let syn::Item::Type(alias) = item else {
+                continue;
+            };
+            let identity = TypeIdentity {
+                source: source_name.clone(),
+                module,
+                name: alias.ident.to_string(),
+            };
+            if !alias.generics.params.is_empty() {
+                generic_aliases.insert(identity.clone());
+            }
+            aliases.entry(identity).or_default().push(AliasDeclaration {
+                domain,
+                requirements,
+                target: &alias.ty,
+            });
+        }
+    }
     for source in index
         .sources()
         .iter()
@@ -80,24 +107,70 @@ pub(super) fn discover_consuming_api_owners(
             if !(direct || inherited) || !domain.possible.overlaps(TargetMask::all()) {
                 continue;
             }
-            match bindings.resolve_declaration_in_context(
+            let direct_owner = bindings.resolve_declaration_in_context(
                 &source_name,
                 &module,
                 &item.self_ty,
                 domain.possible,
                 Some(&requirements),
-            ) {
+            );
+            let mut resolved = BTreeSet::new();
+            match direct_owner {
                 Ok(owner) => {
-                    if let Some(record) = discovered.get_mut(&owner.0) {
-                        record.reasons.insert("ownership-consuming-api".to_owned());
+                    resolved.insert(owner.0);
+                }
+                Err(reason) => {
+                    let alias = match item.self_ty.as_ref() {
+                        syn::Type::Path(path)
+                            if path.qself.is_none()
+                                && path.path.segments.iter().all(|segment| {
+                                    matches!(segment.arguments, syn::PathArguments::None)
+                                }) =>
+                        {
+                            bindings.resolve(&source_name, &module, &path.path).ok()
+                        }
+                        _ => None,
+                    };
+                    let alias = alias
+                        .filter(|owners| owners.len() == 1)
+                        .and_then(|owners| owners.into_iter().next());
+                    let resolved_alias = alias
+                        .filter(|owner| !generic_aliases.contains(&owner.0))
+                        .and_then(|owner| {
+                            let variants = aliases.get(&owner.0)?;
+                            if !alias_presence_is_guaranteed(
+                                variants,
+                                domain.possible,
+                                &requirements,
+                                owner.0.source == source_name,
+                            ) {
+                                return None;
+                            }
+                            let mut alias_errors = Vec::new();
+                            let targets = resolve_alias_obligations(
+                                BTreeMap::from([(owner.0, domain.possible)]),
+                                &aliases,
+                                &bindings,
+                                &mut alias_errors,
+                            );
+                            if !alias_errors.is_empty() || targets.is_empty() {
+                                return None;
+                            }
+                            Some(targets.into_keys().collect::<BTreeSet<_>>())
+                        });
+                    if let Some(owners) = resolved_alias {
+                        resolved.extend(owners);
                     } else {
-                        errors.push(format!("{source_name}:{module}: consuming API declaration is absent from canonical discovery"));
+                        errors.push(format!("{source_name}:{module}:{}: consuming API owner is unresolved: {reason}", item.span().start().line));
                     }
                 }
-                Err(reason) => errors.push(format!(
-                    "{source_name}:{module}:{}: consuming API owner is unresolved: {reason}",
-                    item.span().start().line
-                )),
+            }
+            for owner in resolved {
+                if let Some(record) = discovered.get_mut(&owner) {
+                    record.reasons.insert("ownership-consuming-api".to_owned());
+                } else {
+                    errors.push(format!("{source_name}:{module}: consuming API declaration is absent from canonical discovery"));
+                }
             }
         }
     }
@@ -551,6 +624,48 @@ mod tests {
             ("src/lib.rs", source),
         ]);
         must_use_obligation_violations(&fixture.index)
+    }
+
+    #[test]
+    fn concrete_alias_impl_resolves_exact_owner_without_approving_it() {
+        fn audit(source: &str) -> (Vec<String>, Vec<String>) {
+            let fixture = canonical_fixture(&[
+                (
+                    "Cargo.toml",
+                    "[package]\nname='alias-consumption-fixture'\nversion='0.0.0'\nedition='2024'\n[package.metadata.repository-policy]\nsource-domain='runtime'\n",
+                ),
+                ("src/lib.rs", source),
+            ]);
+            let mut types = super::super::discover_types(&fixture.index);
+            let errors = super::discover_consuming_api_owners(&fixture.index, &mut types);
+            let owners = types
+                .into_iter()
+                .filter_map(|(identity, record)| {
+                    record
+                        .reasons
+                        .contains("ownership-consuming-api")
+                        .then_some(identity.name)
+                })
+                .collect();
+            (owners, errors)
+        }
+        let (owners, errors) = audit(
+            "mod renamed { enum Actual<T> { Value(T) } type Concrete = Actual<u64>; impl Concrete { fn finish(self) {} } }",
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(owners, ["Actual"]);
+        for source in [
+            "enum Actual<T> { Value(T) } type Generic<T> = Actual<T>; impl Generic<u64> { fn finish(self) {} }",
+            "struct Actual; #[cfg(target_os=\"linux\")] type Conditional = Actual; impl Conditional { fn finish(self) {} }",
+        ] {
+            let (_, errors) = audit(source);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("consuming API owner is unresolved")),
+                "{source}: {errors:?}"
+            );
+        }
     }
 
     #[test]
