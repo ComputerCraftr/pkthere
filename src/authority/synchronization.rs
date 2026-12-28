@@ -987,7 +987,21 @@ macro_rules! impl_atomic_checked_add {
     };
 }
 
-impl_atomic_compare_exchange!(AtomicU64, u64);
+// The process-deadline production primitive is indexed as an explicit impl so
+// its reviewed CAS body and type binding are part of the semantic proof.
+impl AtomicCompareExchange for AtomicU64 {
+    type Value = u64;
+
+    fn compare_exchange_raw(
+        &self,
+        current: Self::Value,
+        new: Self::Value,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<Self::Value, Self::Value> {
+        self.compare_exchange(current, new, success, failure)
+    }
+}
 impl_atomic_compare_exchange!(AtomicBool, bool);
 impl_atomic_compare_exchange!(AtomicU8, u8);
 impl_atomic_compare_exchange!(AtomicU32, u32);
