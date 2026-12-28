@@ -164,7 +164,7 @@ impl ModuleBindings {
                 lexical_rooted_symbol(&self.roots, &module, &path, absolute, &self.imports);
             let expanded =
                 crate::function_logic::expand_imported_symbols(initial, &self.roots, &self.imports);
-            if expanded.ambiguous {
+            if expanded.ambiguous || (terminals_only && expanded.terminals.is_empty()) {
                 return None;
             }
             symbols.extend(if terminals_only {
