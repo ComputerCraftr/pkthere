@@ -693,8 +693,7 @@ impl FlowRuntimeStateV1 {
     pub(crate) fn try_diagnostic_topology_read(
         &self,
     ) -> Result<super::FlowTopologyReadPermitV1<'_>, super::FlowTopologyError> {
-        self.topology
-            .try_read_lane(FlowReaderLane::new(self.topology.reader_lane_count() - 1))
+        self.topology.try_read_diagnostics()
     }
 
     pub(crate) fn try_watchdog_topology_read(

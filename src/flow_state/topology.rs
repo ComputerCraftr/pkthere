@@ -357,7 +357,19 @@ impl FlowTopologyV1 {
         &self,
         lane: FlowReaderLane,
     ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
+        if process_shutdown_requested() {
+            return Err(FlowTopologyError::Shutdown);
+        }
         self.try_read_lane_internal(lane, None)
+    }
+
+    /// The stats producer must still read the last published generation after
+    /// forwarding stops. Only its dedicated lane can enter during shutdown.
+    /// A writer, poisoned topology, or stale generation still denies capture.
+    pub(super) fn try_read_diagnostics(
+        &self,
+    ) -> Result<FlowTopologyReadPermitV1<'_>, FlowTopologyError> {
+        self.try_read_lane_internal(FlowReaderLane::new(self.reader_lane_count() - 1), None)
     }
 
     #[track_caller]
@@ -369,9 +381,6 @@ impl FlowTopologyV1 {
         if self.corrupted.load(Ordering::Acquire) {
             self.publish_corruption(FlowTopologyError::Poisoned);
             return Err(FlowTopologyError::Poisoned);
-        }
-        if process_shutdown_requested() {
-            return Err(FlowTopologyError::Shutdown);
         }
         if self.writer_is_pending() {
             return Err(FlowTopologyError::Busy);

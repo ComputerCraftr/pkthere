@@ -9,7 +9,8 @@ use crate::app_runtime::SequenceControlWorkspaceDimensionV1;
 use crate::cli::IcmpReplyIdRequest::Default;
 use crate::cli::SupportedProtocol::UDP;
 use crate::flow_state::{
-    ClientFlowTransactionV1, FlowRuntimeStateV1, TxHandshakeAckExecutionV1, send_due_control_at,
+    ClientFlowTransactionV1, FlowReaderLane, FlowRuntimeStateV1, FlowTopologyError,
+    TxHandshakeAckExecutionV1, send_due_control_at,
 };
 use crate::flow_state::{TxPoolMaintenanceAttemptV1, activate_upstream_session};
 use crate::net::framing_shim::{SessionId, SessionKey};
@@ -23,6 +24,9 @@ use crate::net::packet_transaction::admission_test_support::test_config;
 use crate::net::packet_transaction::test_support::unused_manager;
 use crate::net::packet_transaction::{ScriptedControlAttemptV1, ScriptedControlSendHarnessV1};
 use crate::net::payload::{BufferedPayload, PayloadEvent};
+use crate::runtime_support::{ShutdownControllerV1, register_shutdown_controller};
+use crate::stats::diagnostic_sessions_for_test;
+use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -411,4 +415,55 @@ fn abandoned_client_flow_reservation_excludes_a_successor_without_allocating() {
     let ((), allocations) = count_allocations(|| drop(writer));
     assert_eq!(allocations, 0);
     assert!(flow.try_reserve_client_flow().is_err());
+}
+
+#[test]
+fn graceful_shutdown_preserves_ready_diagnostics_but_denies_forwarding() {
+    // Registering the real process controller is irreversible. Isolate this
+    // test from parallel libtest workers, and require the child assertion.
+    const CHILD: &str = "PKTHERE_TERMINAL_RESERVE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let thread = std::thread::current();
+        let selector = thread.name().unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", selector, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .lines()
+                .any(|line| line == CHILD),
+            "{result:?}"
+        );
+        return;
+    }
+    let shutdown = ShutdownControllerV1::new(1).unwrap();
+    register_shutdown_controller(&shutdown).unwrap();
+    let flow = FlowRuntimeStateV1::with_ready_session_target_and_reader_lanes(4, 1);
+    let mut core = ready_core(&flow);
+    let receipt = actual_pending_ready(&flow, &mut core);
+    core.bind_pending_ready_ack(0, receipt, flow.reserve_client_flow())
+        .execute()
+        .unwrap();
+    let manager = unused_manager("127.0.0.1:43212".parse().unwrap());
+    let observation = manager.try_snapshot_state().unwrap();
+    shutdown.request_graceful();
+    assert!(matches!(
+        flow.try_topology_read(FlowReaderLane::new(0)),
+        Err(FlowTopologyError::Shutdown)
+    ));
+    assert!(matches!(
+        flow.try_watchdog_topology_read(),
+        Err(FlowTopologyError::Shutdown)
+    ));
+    let snapshot = diagnostic_sessions_for_test(&observation, &flow).unwrap();
+    assert_eq!(snapshot.pool.transmit_ready, 1);
+    assert_eq!(snapshot.metrics.ready_publications, 1);
+    assert!(flow.reserve_accounting_snapshot_is_current(
+        snapshot.pool.pool_epoch,
+        &snapshot.pool.ready_session_ids
+    ));
+    eprintln!("{CHILD}");
 }
