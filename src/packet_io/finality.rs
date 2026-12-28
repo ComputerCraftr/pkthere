@@ -8,11 +8,12 @@ use crate::authority::record_worker_phase;
 use crate::authority::runtime_fatal_emergency_failure_code;
 use crate::net::packet_transaction::client_loop::ClientPacketRunFailureV1;
 use crate::net::packet_transaction::upstream::UpstreamPacketRunFailureV1;
-use crate::runtime_support::RuntimeFailure;
+use crate::runtime_support::{RuntimeFailure, WorkerBootstrapTokenV1};
 use crate::stats::ProducerSealResult::DeadlineExceeded;
 use crate::stats::ProducerSealResult::Failed;
 use crate::stats::ProducerSealResult::Sealed;
 use crate::stats::StatsRecorder;
+use std::mem::ManuallyDrop;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,7 +80,7 @@ pub(super) trait WorkerPacketRunCausalEvidenceV1:
 #[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
 pub(crate) struct WorkerPacketFinalityDrainedV1 {
     result: Result<(), RuntimeFailure>,
-    startup_failure: std::mem::ManuallyDrop<Option<crate::runtime_support::WorkerBootstrapTokenV1>>,
+    startup_failure: ManuallyDrop<Option<WorkerBootstrapTokenV1>>,
 }
 
 /// Proof that packet finality preceded the worker recorder's terminal seal.
@@ -87,7 +88,7 @@ pub(crate) struct WorkerPacketFinalityDrainedV1 {
 #[doc = "pkthere-semantic-classification|sealed-causal-evidence"]
 pub(crate) struct WorkerStatsSealedV1 {
     result: Result<(), RuntimeFailure>,
-    startup_failure: std::mem::ManuallyDrop<Option<crate::runtime_support::WorkerBootstrapTokenV1>>,
+    startup_failure: ManuallyDrop<Option<WorkerBootstrapTokenV1>>,
 }
 
 pub(super) fn begin_worker_packet_finality() -> WorkerPacketFinalityOwnerV1 {
@@ -115,17 +116,28 @@ impl BoundWorkerPacketCompletionV1 {
         self.owner.armed = false;
         WorkerPacketFinalityDrainedV1 {
             result: Ok(()),
-            startup_failure: std::mem::ManuallyDrop::new(None),
+            startup_failure: ManuallyDrop::new(None),
         }
     }
 }
 
 impl BoundWorkerPacketFailureV1 {
+    pub(super) fn terminalize_startup_failure(
+        mut self,
+        token: WorkerBootstrapTokenV1,
+    ) -> WorkerPacketFinalityDrainedV1 {
+        self.owner.armed = false;
+        WorkerPacketFinalityDrainedV1 {
+            result: Err(self.failure),
+            startup_failure: ManuallyDrop::new(Some(token)),
+        }
+    }
+
     pub(super) fn terminalize(mut self) -> WorkerPacketFinalityDrainedV1 {
         self.owner.armed = false;
         WorkerPacketFinalityDrainedV1 {
             result: Err(self.failure),
-            startup_failure: std::mem::ManuallyDrop::new(None),
+            startup_failure: ManuallyDrop::new(None),
         }
     }
 }
@@ -143,14 +155,6 @@ impl Drop for WorkerPacketFinalityOwnerV1 {
 }
 
 impl WorkerPacketFinalityDrainedV1 {
-    pub(super) fn retain_failed_startup(
-        mut self,
-        token: crate::runtime_support::WorkerBootstrapTokenV1,
-    ) -> Self {
-        *self.startup_failure = Some(token);
-        self
-    }
-
     pub(crate) fn seal_stats(self, recorder: StatsRecorder) -> WorkerStatsSealedV1 {
         #[cfg(any(test, feature = "authority-audit"))]
         record_worker_phase(StatsFinality);
@@ -184,7 +188,7 @@ impl WorkerStatsSealedV1 {
         self,
         resources: &mut crate::app_runtime::ReturnedWorkerResourcesV1,
     ) -> Result<(), RuntimeFailure> {
-        resources.retain_failed_startup(std::mem::ManuallyDrop::into_inner(self.startup_failure));
+        resources.retain_failed_startup(ManuallyDrop::into_inner(self.startup_failure));
         self.result
     }
 }
