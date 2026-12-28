@@ -242,7 +242,6 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "-m ci.pkthere_ci allocation-audit",
         "-m ci.pkthere_ci authority-audit-deep",
         "-m ci.pkthere_ci bootstrap-quality-tools",
-        "-m ci.pkthere_ci ci-tool-outputs",
         "-m ci.pkthere_ci quality",
         "-m ci.pkthere_ci msrv",
         "-m ci.pkthere_ci release-stress",
@@ -252,6 +251,30 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
             active_command_count(&workflow, command),
             1,
             "active workflow must execute {command} exactly once"
+        );
+    }
+
+    let tool_outputs = "-m ci.pkthere_ci ci-tool-outputs";
+    let tool_consumers = [
+        ("quality", "Set up Rust", "rust_quality_toolchain"),
+        (
+            "miri-production-units",
+            "Set up pinned nightly Miri",
+            "miri_toolchain",
+        ),
+    ];
+    assert_eq!(
+        active_command_count(&workflow, tool_outputs),
+        tool_consumers.len()
+    );
+    for (owner, setup, output) in tool_consumers {
+        assert_eq!(active_job_command_count(&workflow, owner, tool_outputs), 1);
+        let resolver = named_step(&workflow, owner, "Resolve pinned CI tool versions");
+        assert_eq!(resolver["id"].as_str(), Some("ci-tools"));
+        let toolchain = &named_step(&workflow, owner, setup)["with"]["toolchain"];
+        assert_eq!(
+            toolchain.as_str().unwrap(),
+            format!("${{{{ steps.ci-tools.outputs.{output} }}}}")
         );
     }
 
