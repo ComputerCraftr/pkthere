@@ -461,17 +461,26 @@ impl PersistentControlSendV1 {
 
 #[cfg(all(test, not(loom)))]
 mod tests {
+    use super::super::prepared_custody::PersistentSyncSendV1;
+    use super::super::sync_custody::prepared_owner_test_support::MiriCustodyGraphV1;
+    #[cfg(not(miri))]
+    use super::CompletedPersistentControlCustodyV1;
     use super::PersistentControlSendV1;
     use super::RetainedPreparedControlProtocolV1;
     use crate::allocation_test_support::count_allocations;
+    #[cfg(not(miri))]
+    use crate::allocation_test_support::count_deallocations;
     use crate::cli::SupportedProtocol;
     use crate::flow_state::{FlowRuntimeStateV1, PreparedReplyIdControlSendV1};
     use crate::net::packet_transaction::ScriptedControlSendHarnessV1;
     use crate::net::packet_transaction::admission_test_support::test_config;
+    use crate::net::packet_transaction::pacing::{IcmpRealtimeScheduleV1, UtcPhaseAnchorV1};
     use crate::net::payload::{BufferedPayload, PayloadEvent};
+    use pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
     use pkthere_socket_policy::v1::{IcmpChecksumMode, IpHeaderMode, SocketSendPolicy};
     use socket2::SockAddr;
     use std::net::SocketAddr;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn reserve_actual_control(
@@ -551,15 +560,42 @@ mod tests {
         );
     }
 
+    #[cfg(not(miri))]
+    #[test]
+    #[doc = "pkthere-allocation-evidence|allocation-drop-completed-persistent-control|drop"]
+    fn published_control_abandonment_retains_custody_without_losing_completion() {
+        let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
+        let mut transport =
+            ScriptedControlSendHarnessV1::at(Instant::now() + Duration::from_secs(1), 0);
+        let task = reserve_actual_control(&flow, &mut transport);
+        let (mut idle, graph) = MiriCustodyGraphV1::new(Arc::clone(&flow), None);
+        let published = graph.publish_control_task(task);
+        idle.control
+            .poll_control_send()
+            .expect("receive actual control");
+        let completion = idle
+            .control
+            .retained_send
+            .take()
+            .expect("retained task")
+            .cancel_before_submission();
+        let completed: CompletedPersistentControlCustodyV1 =
+            CompletedPersistentControlCustodyV1::publish(idle, completion);
+        let refs = Arc::strong_count(&flow);
+        let (((), frees), allocations) =
+            count_allocations(|| count_deallocations(|| drop(completed)));
+        assert_eq!(allocations, 0);
+        assert_eq!(frees, 0);
+        assert_eq!(Arc::strong_count(&flow), refs);
+        assert!(flow.tx_control_in_flight_fixture_v1());
+        let graph = published.complete();
+        assert!(!flow.tx_control_in_flight_fixture_v1());
+        let _retained = std::mem::ManuallyDrop::new((graph, flow));
+    }
+
     #[test]
     #[doc = "pkthere-miri|Actual persistent control-send custody retains its queued protocol task and every companion lane through consuming cancellation"]
     fn actual_control_prepared_owner_cancels_and_terminalizes_every_companion_once() {
-        use super::super::prepared_custody::PersistentSyncSendV1;
-        use super::super::sync_custody::prepared_owner_test_support::MiriCustodyGraphV1;
-        use crate::net::packet_transaction::pacing::{IcmpRealtimeScheduleV1, UtcPhaseAnchorV1};
-        use pkthere_runtime_profile::CERTIFIED_PEAK_SEQUENCE_PPS_PER_SESSION_OWNER_V1;
-        use std::sync::Arc;
-
         let flow = Arc::new(FlowRuntimeStateV1::for_single_owner_test());
         let client = "127.0.0.1:41911".parse().expect("client");
         flow.reserve_client_flow()
