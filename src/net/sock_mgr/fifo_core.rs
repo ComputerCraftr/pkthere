@@ -346,9 +346,27 @@ const fn map_ticket_error(error: FifoTicketError) -> FifoReservationCoreError {
 
 #[cfg(all(test, not(loom), not(miri)))]
 mod allocation_tests {
-    use super::{FifoReservationLeaseV1, FifoReservationV1};
+    use super::{FifoReservationLeaseV1, FifoReservationV1, FifoTicketCore};
     use crate::allocation_test_support::count_allocations;
     use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    #[test]
+    fn high_ticket_cancellation_uses_full_width_before_modulo() {
+        let serving = u64::from(u32::MAX) + 1;
+        let ticket = serving + 1;
+        let core = FifoTicketCore::new(
+            AtomicU64::new(ticket + 1),
+            AtomicU64::new(serving),
+            std::array::from_fn::<_, 3, _>(|_| AtomicU64::new(0)),
+        );
+        core.cancel(ticket).expect("cancel future ticket");
+        assert_eq!(
+            core.cancelled[2].load(std::sync::atomic::Ordering::Acquire),
+            ticket
+        );
+        core.release(serving).expect("release serving ticket");
+        assert!(core.is_serving(ticket + 1));
+    }
 
     #[test]
     #[doc = "pkthere-allocation-evidence|fifo-reservation-lease-v1|drop"]
