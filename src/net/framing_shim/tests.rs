@@ -399,3 +399,27 @@ fn reset_required_never_echoes_user_payload() {
         .is_err()
     );
 }
+
+#[test]
+fn control_parser_preserves_full_width_ids_and_rejects_malformed_extents() {
+    for opcode in [
+        super::ICMP_CONTROL_NEGOTIATE,
+        super::ICMP_CONTROL_NEGOTIATE_ACK,
+    ] {
+        let mut body = test_control_body(opcode, 1);
+        for id in [1_u64, (1 << 32) + 1, (1 << 53) + 1, u64::MAX - 1] {
+            body[16..].copy_from_slice(&id.to_be_bytes());
+            let parsed = parse_icmp_reply_negotiation(0, &body).unwrap().unwrap();
+            assert_eq!(parsed.instance().get(), id);
+            assert_eq!(parsed.session_key().pool_generation(), 1);
+            assert_eq!(parsed.session_key().ordinal(), 0);
+        }
+        for end in 0..body.len() {
+            assert!(parse_icmp_control(0, &body[..end]).is_err());
+        }
+        for invalid in [0, u64::MAX] {
+            body[16..].copy_from_slice(&invalid.to_be_bytes());
+            assert!(parse_icmp_control(0, &body).is_err());
+        }
+    }
+}
