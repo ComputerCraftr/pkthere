@@ -18,9 +18,8 @@ const MAX_HANDSHAKE_RETRY_ATTEMPTS: u32 =
 pub(crate) const MAX_CONCURRENT_SESSION_CANDIDATES: usize = 1;
 const CONTROL_SEND_POOL_CAPACITY: usize = MAX_CONCURRENT_SESSION_CANDIDATES + 1;
 const MAX_STATELESS_RESET_CHALLENGES: usize = 64;
-const ORDINAL_RETIREMENT_WINDOW_BITS: u32 = MAX_RECEIVE_SESSION_CANDIDATES as u32;
-// Receive capacity still admits peers that negotiate two reserves concurrently.
-pub(crate) const MAX_RECEIVE_SESSION_CANDIDATES: usize = crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 2;
+const ORDINAL_RETIREMENT_WINDOW_BITS: u32 = u64::BITS;
+pub(crate) const MAX_RECEIVE_SESSION_CANDIDATES: usize = ORDINAL_RETIREMENT_WINDOW_BITS as usize;
 pub(crate) const MAX_DRAINING_SESSIONS: usize = crate::cli::MAX_ICMP_SESSION_POOL_SIZE;
 pub(crate) const ACTIVITY_LANE_BYTES: usize = size_of::<ActivityLane>();
 const OBSERVATION_PHASE_MASK: u64 = 0b11;
@@ -31,7 +30,8 @@ const CONTROL_OBSERVATION_WORDS: usize = 16;
 pub(crate) const CONTROL_OBSERVATION_LANE_BYTES: usize = size_of::<ControlObservationLane>();
 const NO_MAINTENANCE_DEADLINE: u64 = u64::MAX;
 pub(crate) const SESSION_MAINTENANCE_FALLBACK: Duration = Duration::from_millis(50);
-const _: () = assert!(MAX_HANDSHAKE_RETRY_ATTEMPTS < u16::MAX as u32 + 1);
+const _: () =
+    assert!(MAX_HANDSHAKE_RETRY_ATTEMPTS < pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get());
 
 const fn maximum_handshake_retry_attempts(timeout_seconds: u64) -> u32 {
     let deadline_ms = timeout_seconds.saturating_mul(1_000);
@@ -674,7 +674,8 @@ struct SentControlSequences {
 }
 
 impl SentControlSequences {
-    const WORD_COUNT: usize = (u16::MAX as usize + 1) / u64::BITS as usize;
+    const WORD_COUNT: usize =
+        pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get() as usize / u64::BITS as usize;
 
     fn insert(&mut self, sequence: u16) -> Result<(), ReplyIdHandshakeInvariantError> {
         let index = usize::from(sequence);

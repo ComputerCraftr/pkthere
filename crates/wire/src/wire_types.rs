@@ -1,4 +1,19 @@
+/// Number of distinct sequence values before a session must be replaced.
+pub const USABLE_ICMP_SEQUENCE_CARDINALITY_V1: UsableSequenceCardinalityV1 =
+    UsableSequenceCardinalityV1(u16::MAX as u32 + 1);
+
 pub const MAX_WIRE_PAYLOAD: usize = 65535;
+
+/// The nonwrapping sequence space defined by the wire field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+pub struct UsableSequenceCardinalityV1(u32);
+
+impl UsableSequenceCardinalityV1 {
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupportedProtocol {

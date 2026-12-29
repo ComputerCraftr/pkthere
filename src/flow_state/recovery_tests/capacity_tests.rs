@@ -70,7 +70,7 @@ fn receive_candidate_capacity_is_protocol_wide_not_local_pool_sized() {
                 0,
             )
             .is_err(),
-        "the bounded 32-ready plus two-negotiating capacity rejects another session"
+        "the full retirement window rejects another candidate"
     );
 }
 

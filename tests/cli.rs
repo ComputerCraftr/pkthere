@@ -622,7 +622,26 @@ fn rejects_duplicate_icmp_sync_pps() {
 fn rejects_icmp_session_pool_sizes_outside_protocol_bounds() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 0));
     let there = render_icmp_arg(localhost_addr(Domain::IPV4, 0).ip(), 2222);
-    for invalid in ["0", "33"] {
+    for (pps, target, minimum) in [("0", "3", "4"), ("1000", "56", "57")] {
+        assert_cli_rejects(
+            &[
+                "--here",
+                &here,
+                "--there",
+                &there,
+                "--icmp-sync-pps",
+                pps,
+                "--icmp-handshake-timeout-secs",
+                "3600",
+                "--icmp-session-pool-size",
+                target,
+            ],
+            &[&format!(
+                "--icmp-session-pool-size must be at least {minimum}"
+            )],
+        );
+    }
+    for invalid in ["0", "64"] {
         assert_cli_rejects(
             &[
                 "--here",
@@ -632,7 +651,7 @@ fn rejects_icmp_session_pool_sizes_outside_protocol_bounds() {
                 "--icmp-session-pool-size",
                 invalid,
             ],
-            &["--icmp-session-pool-size must be between 1 and 32"],
+            &["--icmp-session-pool-size must be between 1 and 63"],
         );
     }
 }

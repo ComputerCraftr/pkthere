@@ -109,7 +109,7 @@ impl SharedIcmpSequenceState {
         &self,
         session_ids: impl IntoIterator<Item = SessionId>,
     ) -> Option<u64> {
-        const SEQUENCES_PER_SESSION: u32 = u16::MAX as u32 + 1;
+        const SEQUENCES_PER_SESSION: u32 = pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get();
 
         let transmit = crate::runtime_support::lock_authority_or_shutdown(
             &self.transmit,

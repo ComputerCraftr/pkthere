@@ -29,9 +29,9 @@ Notable CLI options:
 - `--debug-force-raw-icmp-wildcard-upstream` – test-only override that forces RAW for wildcard `--there ICMP:host:0` while keeping DGRAM-like collapsed/no-disjoint ID semantics.
 - `--debug-log WHAT` – enable one debug category per flag; repeat for multiple categories. `handshake` emits structured reply-ID lifecycle transitions. `packet-dump` is bounded diagnostic sampling: it emits correlated receive/admission/disposition JSON from separate accepted, filtered, and noise budgets, with bounded retained traces and hex bytes. Structured diagnostics use schema `3`; order records across stdout/stderr by `diagnostic_sequence`.
 - `--icmp-handshake-timeout-secs N` – expire a pending reply-ID handshake after `N` seconds; defaults to `--timeout-secs`.
-- `--icmp-session-pool-size N` – keep `N` ACKed reserve sessions per ICMP transmit leg (`1..=32`, default `4`) so sequence rollover does not interrupt valid traffic.
+- `--icmp-session-pool-size N` – override the automatic ready reserve per transmit leg, up to 63. Ordinary ICMP requires at least four. Synchronized mode budgets one handshake timeout plus 250 ms at the configured rate, rounded up to whole sequence spaces, plus two spare sessions. At 1,000 PPS and a 10-second timeout the minimum is three.
 - `--stats-interval-mins N` – periodic JSON stats interval (0 disables stats thread).
-- `--icmp-sync-pps N` – global total best-effort ICMP sync request target in packets/s.
+- `--icmp-sync-pps N` – global best-effort ICMP sync request target, up to 1,000 packets/s. Zero disables synchronization.
 - `--reresolve-secs N` / `--reresolve-mode WHAT` – periodically re-resolve upstream, listener, both, or neither.
 - `--debug-reresolve-address-file PATH` – test-only revisioned JSON address source. It is inactive unless explicitly supplied and accepts only strictly increasing complete revisions via atomic file replacement.
 - `--user/--group NAME` (Unix) – drop privileges after binding low ports.

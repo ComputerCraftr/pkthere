@@ -65,7 +65,7 @@ impl TransmitSequenceWindow {
                 crate::authority::AtomicProtocolId::TransmitCompletion,
             ),
             completion: ProductionCompletionCore::new(
-                usize::from(u16::MAX) + 1,
+                pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get() as usize,
                 crate::cli::MAX_FORWARDING_THREADS,
                 |capacity| {
                     send_completion_store::production_deferred_store(capacity, authority_flow)

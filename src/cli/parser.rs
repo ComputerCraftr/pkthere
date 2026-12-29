@@ -1,10 +1,10 @@
 use super::{
-    DEFAULT_ICMP_SESSION_POOL_SIZE, DEFAULT_ICMP_SYNC_PPS, DEFAULT_MAX_PAYLOAD,
-    DEFAULT_RERESOLVE_SECS, DEFAULT_STATS_INTERVAL_MINS, DEFAULT_TIMEOUT_SECS, DEFAULT_WORKERS,
-    DebugBehavior, DebugLogs, IcmpReplyIdRequest, ListenMode, LogicalEndpoint,
-    MAX_ICMP_HANDSHAKE_TIMEOUT_SECS, MAX_ICMP_SESSION_POOL_SIZE, MAX_WORKER_PAIRS,
-    ParsedEndpointTarget, RequestedConfig, ReresolveMode, RuntimeOptions, SupportedProtocol,
-    TimeoutAction, WorkerFlowMode, id_request_from_u16, parse_endpoint_target, resolve_host_id,
+    DEFAULT_ICMP_SYNC_PPS, DEFAULT_MAX_PAYLOAD, DEFAULT_RERESOLVE_SECS,
+    DEFAULT_STATS_INTERVAL_MINS, DEFAULT_TIMEOUT_SECS, DEFAULT_WORKERS, DebugBehavior, DebugLogs,
+    IcmpReplyIdRequest, ListenMode, LogicalEndpoint, MAX_ICMP_HANDSHAKE_TIMEOUT_SECS,
+    MAX_ICMP_SESSION_POOL_SIZE, MAX_WORKER_PAIRS, ParsedEndpointTarget, RequestedConfig,
+    ReresolveMode, RuntimeOptions, SupportedProtocol, TimeoutAction, WorkerFlowMode,
+    id_request_from_u16, parse_endpoint_target, resolve_host_id,
 };
 use crate::net::params::{
     MAX_SAFE_ICMP_IPV4_PAYLOAD, MAX_SAFE_ICMP_IPV6_PAYLOAD, MAX_SAFE_UDP_IPV4_PAYLOAD,
@@ -441,6 +441,15 @@ fn build_runtime_options(
             "--max-payload {max_payload} exceeds the maximum supported by the selected protocols and address families ({absolute_max})"
         ));
     }
+    let icmp_sync_pps = arguments.icmp_sync_pps.unwrap_or(DEFAULT_ICMP_SYNC_PPS);
+    let minimum = super::minimum_ready_sessions(icmp_sync_pps, handshake_timeout)
+        .unwrap_or_else(|message| cli_error(message));
+    let icmp_session_pool_size = arguments.icmp_session_pool_size.unwrap_or(minimum);
+    if icmp_session_pool_size < minimum {
+        cli_error(&format!(
+            "--icmp-session-pool-size must be at least {minimum} for this configuration"
+        ));
+    }
     RuntimeOptions {
         workers: arguments.workers.unwrap_or(DEFAULT_WORKERS),
         worker_flow_mode: arguments
@@ -453,10 +462,8 @@ fn build_runtime_options(
             .stats_interval_mins
             .unwrap_or(DEFAULT_STATS_INTERVAL_MINS),
         max_payload,
-        icmp_sync_pps: arguments.icmp_sync_pps.unwrap_or(DEFAULT_ICMP_SYNC_PPS),
-        icmp_session_pool_size: arguments
-            .icmp_session_pool_size
-            .unwrap_or(DEFAULT_ICMP_SESSION_POOL_SIZE),
+        icmp_sync_pps,
+        icmp_session_pool_size,
         reresolve_secs: arguments.reresolve_secs.unwrap_or(DEFAULT_RERESOLVE_SECS),
         reresolve_mode: arguments.reresolve_mode.unwrap_or(ReresolveMode::Upstream),
         debug_reresolve_address_file: arguments.debug_reresolve_address_file,
@@ -524,6 +531,7 @@ fn cli_error(message: &str) -> ! {
 }
 
 fn print_usage_and_exit(code: i32) -> ! {
+    let max_sync_pps = super::MAX_SYNC_SEQUENCE_PPS_PER_OWNER;
     let program = env::args()
         .next()
         .unwrap_or_else(|| String::from("pkthere"));
@@ -551,9 +559,9 @@ fn print_usage_and_exit(code: i32) -> ! {
          \t--there-source-id S                ICMP upstream logical source id carried in tunnel packets\n\
          \t--there-reply-id R                 ICMP upstream local reply destination id negotiated by session control\n\
          \t--max-payload N          Payload limit (default: 1500)\n\
-         \t--icmp-sync-pps N        Global total best-effort ICMP sync request target in packets/s (0=disabled, default: 0)\n\
+         \t--icmp-sync-pps N        Global total best-effort ICMP sync request target in packets/s (0=disabled, default: 0, max: {max_sync_pps})\n\
          \t--icmp-session-pool-size N\n\
-         \t                         Ready reserve sessions per ICMP transmit leg (1..=32, default: 4)\n\
+         \t                         Ready sessions per ICMP transmit leg (auto: ordinary 4, sync by rate and handshake timeout; max {MAX_ICMP_SESSION_POOL_SIZE})\n\
          \t--reresolve-secs N       Re-resolve host(s) every N seconds (0=disabled)\n\
          \t--reresolve-mode WHAT    Which sockets to re-resolve: upstream|listen|both|none (default: upstream)\n\
          \t--debug-reresolve-address-file PATH\n\

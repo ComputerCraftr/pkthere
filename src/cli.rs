@@ -11,12 +11,37 @@ const DEFAULT_STATS_INTERVAL_MINS: u32 = 60;
 const DEFAULT_MAX_PAYLOAD: usize = 1500;
 const DEFAULT_ICMP_SYNC_PPS: u32 = 0;
 pub(crate) const DEFAULT_ICMP_SESSION_POOL_SIZE: usize = 4;
-pub(crate) const MAX_ICMP_SESSION_POOL_SIZE: usize = 32;
+// Leave one ordinal available for the outstanding negotiation.
+pub(crate) const MAX_ICMP_SESSION_POOL_SIZE: usize =
+    crate::flow_state::MAX_RECEIVE_SESSION_CANDIDATES
+        - crate::flow_state::MAX_CONCURRENT_SESSION_CANDIDATES;
+const MAX_SYNC_SEQUENCE_PPS_PER_OWNER: u32 = 1_000;
+const REPLACEMENT_BUDGET_MS: u128 = 250;
+const READY_SESSION_MARGIN: u128 = 2;
 pub(crate) const MAX_ICMP_HANDSHAKE_TIMEOUT_SECS: u64 = 3_600;
 const DEFAULT_WORKERS: usize = 1;
 pub(crate) const MAX_WORKER_PAIRS: usize = 256;
 pub(crate) const MAX_FORWARDING_THREADS: usize = MAX_WORKER_PAIRS * 2;
 const DEFAULT_RERESOLVE_SECS: u64 = 0;
+
+/// Ordinary forwarding has no cadence-derived runway. Each synchronized
+/// owner budgets the full rate, including when several workers share it.
+fn minimum_ready_sessions(sync_pps: u32, timeout_secs: u64) -> Result<usize, &'static str> {
+    if sync_pps == 0 {
+        return Ok(DEFAULT_ICMP_SESSION_POOL_SIZE);
+    }
+    if sync_pps > MAX_SYNC_SEQUENCE_PPS_PER_OWNER {
+        return Err("--icmp-sync-pps exceeds the synchronized per-owner rate limit");
+    }
+    // A u64 timeout in milliseconds multiplied by a u32 rate fits in u128.
+    let gap_ms = u128::from(timeout_secs) * 1_000 + REPLACEMENT_BUDGET_MS;
+    let space = u128::from(pkthere_wire::USABLE_ICMP_SEQUENCE_CARDINALITY_V1.get());
+    let needed = (u128::from(sync_pps) * gap_ms).div_ceil(space * 1_000) + READY_SESSION_MARGIN;
+    usize::try_from(needed)
+        .ok()
+        .filter(|&n| n <= MAX_ICMP_SESSION_POOL_SIZE)
+        .ok_or("ICMP reserve exceeds ordinal retirement capacity")
+}
 
 pub(crate) use pkthere_socket_policy::TimeoutAction;
 pub(crate) use pkthere_wire::SupportedProtocol;

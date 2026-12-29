@@ -7,9 +7,17 @@ use crate::endpoint::LogicalEndpoint;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 #[test]
-fn icmp_session_pool_defaults_to_four_ready_reserves() {
-    assert_eq!(crate::cli::DEFAULT_ICMP_SESSION_POOL_SIZE, 4);
-    assert_eq!(crate::cli::MAX_ICMP_SESSION_POOL_SIZE, 32);
+fn icmp_reserve_uses_only_the_selected_owners_rate_policy() {
+    for timeout in [1, 10, 3600, u64::MAX] {
+        assert_eq!(super::minimum_ready_sessions(0, timeout), Ok(4));
+    }
+    assert_eq!(super::minimum_ready_sessions(1_000, 10), Ok(3));
+    assert_eq!(super::minimum_ready_sessions(1_000, 65), Ok(3));
+    assert_eq!(super::minimum_ready_sessions(1_000, 66), Ok(4));
+    assert_eq!(super::minimum_ready_sessions(1_000, 3600), Ok(57));
+    assert_eq!(super::minimum_ready_sessions(500, 3600), Ok(30));
+    assert!(super::minimum_ready_sessions(1_001, 1).is_err());
+    assert!(super::minimum_ready_sessions(1_000, u64::MAX).is_err());
 }
 
 fn requested_icmp_listener(id: u16) -> RequestedConfig {
