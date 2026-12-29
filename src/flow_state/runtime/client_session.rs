@@ -5,6 +5,9 @@ use super::{
     SessionKey, TimedPendingIcmpClientLock, push_draining_session,
 };
 use crate::flow_state::ControlTransactionKey;
+use crate::net::icmp_sequence::{
+    SharedIcmpSequenceState, register_receive_candidate, retain_admitted_receive_sessions,
+};
 use std::sync::atomic::Ordering;
 
 impl FlowRuntimeState {
@@ -64,7 +67,9 @@ impl FlowRuntimeState {
                     .client_pool
                     .client_draining_sessions
                     .iter()
-                    .any(|draining| draining.session_key == session_key)
+                    .any(|draining| {
+                        draining.session_key == session_key && observed_at < draining.expires_at
+                    })
             {
                 return Ok(PendingIcmpClientLockSet::Reused);
             }
@@ -202,7 +207,9 @@ impl FlowRuntimeState {
                     .client_pool
                     .client_draining_sessions
                     .iter()
-                    .any(|draining| draining.session_key == session_key);
+                    .any(|draining| {
+                        draining.session_key == session_key && observed_at < draining.expires_at
+                    });
             return if already_admitted {
                 Ok(None)
             } else {
@@ -416,5 +423,39 @@ impl FlowRuntimeState {
             started_s: pending.started_s,
             trace: pending.trace,
         })
+    }
+}
+
+impl super::ClientFlowReservation<'_> {
+    pub(crate) fn admit_receive_candidate(
+        &self,
+        sequences: &SharedIcmpSequenceState,
+        candidate: PendingIcmpClientLock,
+        started_s: u64,
+        trace: PacketTraceId,
+        acknowledge_sequence: u16,
+        lifetime: std::ops::Range<Instant>,
+    ) -> std::io::Result<Option<PendingIcmpClientLockSet>> {
+        let Some(session_id) = candidate.session_id() else {
+            return Ok(None);
+        };
+        // Admission can evict an old ready candidate. Pruning against the
+        // pre-admission snapshot would keep its window and reject the replacement.
+        let Ok(set) = self.state.set_pending_icmp_client_lock_until(
+            candidate,
+            started_s,
+            trace,
+            acknowledge_sequence,
+            lifetime.start,
+            lifetime.end,
+        ) else {
+            return Ok(None);
+        };
+        retain_admitted_receive_sessions(
+            sequences,
+            self.state.client_session_admission(lifetime.start),
+        );
+        register_receive_candidate(sequences, session_id)?;
+        Ok(Some(set))
     }
 }

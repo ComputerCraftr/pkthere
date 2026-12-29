@@ -754,3 +754,133 @@ fn reset_and_reuse_cannot_apply_an_old_ack_to_the_new_candidate() {
             .is_candidate(id)
     );
 }
+
+#[test]
+fn full_receive_table_replaces_only_the_oldest_ready_window() {
+    let key = |ordinal: usize| {
+        SessionKey::for_tests_with(
+            SessionId::new(1000 + ordinal as u64).unwrap(),
+            ordinal as u32,
+        )
+    };
+    let (state, sequences, first) = active_receive_state_with_candidate(key(1).session_id());
+    assert_eq!(first, key(1));
+    let mut cache = sequences.cache();
+    let now = Instant::now();
+    let until = now + Duration::from_secs(30);
+    let drains = super::super::MAX_DRAINING_SESSIONS;
+    let capacity = drains + super::super::MAX_RECEIVE_SESSION_CANDIDATES;
+    let install = |ordinal: usize| {
+        let pending = super::pending_client_lock_with_session(pending_client_lock(), key(ordinal));
+        let trace = PacketTraceId {
+            worker_id: 0,
+            c2u: true,
+            packet_id: ordinal as u64,
+        };
+        assert_eq!(
+            state
+                .reserve_client_flow()
+                .admit_receive_candidate(&sequences, pending, 2, trace, ordinal as u16, now..until,)
+                .unwrap(),
+            Some(super::super::PendingIcmpClientLockSet::Started)
+        );
+        assert!(
+            state
+                .mark_client_candidate_acknowledged(key(ordinal), now)
+                .unwrap()
+        );
+    };
+    assert!(
+        state
+            .mark_client_candidate_acknowledged(first, now)
+            .unwrap()
+    );
+    for ordinal in 1..=capacity {
+        if ordinal > 1 {
+            install(ordinal);
+        }
+        if ordinal <= drains {
+            assert_eq!(
+                promote_ready_with_replay(
+                    &state,
+                    key(ordinal).session_id(),
+                    until,
+                    &sequences,
+                    &mut cache
+                ),
+                Ok(true)
+            );
+        }
+    }
+    assert_eq!(
+        sequences.tracked_receive_session_count_for_tests(),
+        capacity + 1
+    );
+    install(capacity + 1);
+    let snapshot = state.client_session_admission(now);
+    assert!(!snapshot.contains(key(drains + 1).session_id()));
+    assert!(snapshot.is_candidate(key(capacity + 1).session_id()));
+    assert_eq!(
+        sequences.tracked_receive_session_count_for_tests(),
+        capacity + 1
+    );
+    for ordinal in 1..=capacity + 1 {
+        if ordinal != drains + 1 {
+            assert!(snapshot.contains(key(ordinal).session_id()));
+            assert!(!register_receive_candidate(&sequences, key(ordinal).session_id()).unwrap());
+        }
+    }
+    assert_eq!(
+        register_receive_candidate(&sequences, key(drains + 1).session_id())
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::OutOfMemory
+    );
+}
+
+#[test]
+fn expired_draining_entry_cannot_reacquire_a_replay_window() {
+    let (state, sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(150).unwrap());
+    let now = Instant::now();
+    let until = now + Duration::from_secs(10);
+    assert!(
+        state
+            .mark_client_candidate_acknowledged(first, now)
+            .unwrap()
+    );
+    assert_eq!(
+        promote_ready_with_replay(
+            &state,
+            first.session_id(),
+            until,
+            &sequences,
+            &mut sequences.cache()
+        ),
+        Ok(true)
+    );
+    let original = pending_client_lock();
+    let old = original.session_id().unwrap();
+    assert!(state.client_session_admission(now).is_draining(old));
+    let reservation = state.reserve_client_flow();
+    let set = reservation
+        .admit_receive_candidate(
+            &sequences,
+            original,
+            12,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 3,
+            },
+            2,
+            until..until + Duration::from_secs(1),
+        )
+        .unwrap();
+    assert_eq!(set, None);
+    assert!(!state.client_session_admission(until).contains(old));
+    assert_eq!(
+        sequences.receive_session_id_for_tests(),
+        Some(first.session_id())
+    );
+}

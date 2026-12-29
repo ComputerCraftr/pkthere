@@ -5,10 +5,7 @@ use super::{
 use crate::cli::WorkerFlowMode;
 use crate::endpoint::LogicalEndpoint;
 use crate::flow_state::{ClientFlowReservation, PendingIcmpClientLock, PendingIcmpClientLockSet};
-use crate::net::icmp_sequence::{
-    IcmpSequenceCache, register_receive_candidate, reset_sequence_pair_for_client_lock,
-    retain_admitted_receive_sessions, unregister_receive_candidate,
-};
+use crate::net::icmp_sequence::{IcmpSequenceCache, reset_sequence_pair_for_client_lock};
 use crate::net::payload::IcmpPayloadMeta;
 use crate::net::sock_mgr::{
     ClientFlowUpdate, ManagerError, PreparedClientFlowGroup, SocketHandles, SocketManager,
@@ -42,10 +39,6 @@ pub(super) fn accept_pending_negotiation(
     let Some(candidate) = candidate else {
         return Ok(None);
     };
-    let Some(session_id) = candidate.session_id() else {
-        context.stats.topology_error(C2U);
-        return Err(());
-    };
     if let Err(error) = flow_transaction.assert_current() {
         match error.class() {
             crate::runtime_support::FailureClass::RetryableContention
@@ -63,14 +56,29 @@ pub(super) fn accept_pending_negotiation(
         }
         return Err(());
     }
-    retain_admitted_receive_sessions(
+    let set = match flow_transaction.admit_receive_candidate(
         context.client_side_state,
-        context
-            .flow_state
-            .client_session_admission(std::time::Instant::now()),
-    );
-    let inserted = match register_receive_candidate(context.client_side_state, session_id) {
-        Ok(inserted) => inserted,
+        candidate,
+        observed_at
+            .saturating_duration_since(context.t_start)
+            .as_secs(),
+        trace,
+        acknowledge_sequence,
+        observed_at
+            ..observed_at + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
+    ) {
+        Ok(Some(set)) => set,
+        Ok(None) => {
+            log_debug_dir!(
+                context.cfg.debug_logs.drops,
+                context.worker_id,
+                C2U,
+                "dropping mismatched pre-lock ICMP reply-ID negotiation"
+            );
+            context.stats.topology_error(C2U);
+            super::log_packet_disposition(context.cfg, trace, PacketDisposition::DropFlowConflict);
+            return Err(());
+        }
         Err(error) => {
             log_error_dir!(
                 context.worker_id,
@@ -81,31 +89,6 @@ pub(super) fn accept_pending_negotiation(
             context.stats.invariant_failure(C2U);
             return Err(());
         }
-    };
-    let set = if let Ok(set) = context.flow_state.set_pending_icmp_client_lock_until(
-        candidate,
-        observed_at
-            .saturating_duration_since(context.t_start)
-            .as_secs(),
-        trace,
-        acknowledge_sequence,
-        observed_at,
-        observed_at + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
-    ) {
-        set
-    } else {
-        if inserted {
-            unregister_receive_candidate(context.client_side_state, session_id);
-        }
-        log_debug_dir!(
-            context.cfg.debug_logs.drops,
-            context.worker_id,
-            C2U,
-            "dropping mismatched pre-lock ICMP reply-ID negotiation"
-        );
-        context.stats.topology_error(C2U);
-        super::log_packet_disposition(context.cfg, trace, PacketDisposition::DropFlowConflict);
-        return Err(());
     };
     Ok(pending_session_control_reply_route(candidate)
         .map(|route| (route, matches!(set, PendingIcmpClientLockSet::Started))))
