@@ -359,3 +359,154 @@ fn generation_ack_before_send_completion_cannot_mutate_the_recycled_control() {
         ReplyIdControlSendCompletion::RetryScheduled
     );
 }
+
+#[test]
+fn cross_generation_handoff_fences_in_flight_old_generation_reserve_retry() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+
+    let state = FlowRuntimeState::with_session_pool_size(2);
+    activate_upstream_session(&state, 17);
+    let active = state.upstream_session_id().unwrap();
+    let sequences = SharedIcmpSequenceState::new();
+    let mut cache = sequences.cache();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+
+    assert_eq!(
+        state
+            .maintain_upstream_session_pool_until(&sequences, 2002, now, deadline)
+            .unwrap(),
+        1
+    );
+    let old_retry = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let old_reserve_id = old_retry.session_id;
+    install_outbound_request_session(&sequences, &mut cache, old_reserve_id).unwrap();
+
+    let next_gen = crate::net::framing_shim::SessionKey::new(
+        2,
+        0,
+        crate::net::framing_shim::SessionId::new(29).unwrap(),
+    )
+    .unwrap();
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions
+            .upstream_pool
+            .upstream_ready_sessions
+            .push_back(super::ReadySession {
+                session_key: next_gen,
+            });
+    }
+
+    assert_eq!(
+        state.handoff_upstream_session(active, deadline).unwrap(),
+        Some(next_gen.session_id())
+    );
+    assert_eq!(
+        state
+            .record_upstream_negotiation_sequence(&old_retry, 7)
+            .expect("fenced old-generation reserve retry must not report invariant corruption"),
+        super::ReplyIdControlSequenceRecord::ResetWon
+    );
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, old_retry, Instant::now())
+        .expect("fenced old-generation reserve retry must release cleanly");
+    assert_eq!(
+        sequences.remaining_outbound_sequences([old_reserve_id]),
+        None,
+        "fenced old-generation reserve retry must retire its orphaned transmit window"
+    );
+
+    assert_eq!(
+        state
+            .maintain_upstream_session_pool_until(&sequences, 2002, now, deadline)
+            .unwrap(),
+        1
+    );
+    let fresh = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    assert_eq!(fresh.session_key.generation(), next_gen.generation());
+    state
+        .record_upstream_negotiation_sequence(&fresh, 1)
+        .unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(fresh, 1, true, now),
+        ReplyIdControlSendCompletion::RetryScheduled
+    );
+}
+
+#[test]
+fn stale_control_completion_after_reset_does_not_steal_new_flow_deferred_reset() {
+    use crate::cli::SupportedProtocol;
+    use crate::net::framing_shim::{RejectedFrameEvidence, ResetRequired, SessionId, SessionKey};
+    use crate::net::icmp_sequence::SharedIcmpSequenceState;
+    use crate::net::payload::{BufferedPayload, PayloadEvent};
+
+    let state = FlowRuntimeState::new();
+    let sequences = SharedIcmpSequenceState::new();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+    let reused_key = SessionKey::initial(SessionId::new(404).unwrap()).unwrap();
+    let payload = PayloadEvent::user_payload_plain(SupportedProtocol::ICMP, b"reused");
+
+    state.begin_upstream_reply_id_handshake_with_key(
+        2002,
+        reused_key,
+        1,
+        deadline,
+        BufferedPayload::from_event(&payload, None),
+    );
+    let stale_lease = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    state
+        .record_upstream_negotiation_sequence(&stale_lease, 0)
+        .unwrap();
+
+    // Reset the flow and start a new handshake reusing the same session ID and sequence.
+    assert!(state.reset().is_some());
+    state.begin_upstream_reply_id_handshake_with_key(
+        2002,
+        reused_key,
+        2,
+        deadline,
+        BufferedPayload::from_event(&payload, None),
+    );
+    let live_lease = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    state
+        .record_upstream_negotiation_sequence(&live_lease, 0)
+        .unwrap();
+    let reset = ResetRequired::for_evidence(
+        RejectedFrameEvidence::Negotiate {
+            candidate: reused_key,
+            sequence: 0,
+        },
+        None,
+        NonZeroU64::new(99).unwrap(),
+    );
+    assert!(
+        state
+            .accept_upstream_rollover_challenge(&sequences, reset, 2002, now, deadline)
+            .unwrap()
+    );
+    assert_eq!(
+        state.try_complete_upstream_reply_id_negotiation_send_with_deferred(
+            stale_lease,
+            0,
+            true,
+            now
+        ),
+        (Ok(ReplyIdControlSendCompletion::ResetWon), None)
+    );
+    let (live_completion, live_deferred) = state
+        .try_complete_upstream_reply_id_negotiation_send_with_deferred(live_lease, 0, true, now);
+    assert_eq!(
+        live_completion,
+        Ok(ReplyIdControlSendCompletion::RetryScheduled)
+    );
+    assert!(matches!(
+        live_deferred,
+        Some(super::DeferredPeerControl::ResetRequired { control, .. }) if control == reset
+    ));
+}

@@ -614,14 +614,12 @@ impl FlowRuntimeState {
                 if sessions.upstream_pool.upstream_ready_sessions.len() != ready_before {
                     sessions.publish_upstream_pool_change();
                 }
-                if sessions
-                    .upstream_pool
-                    .upstream_reserve_handshake
-                    .as_ref()
-                    .is_some_and(|candidate| {
-                        candidate.session_key.generation() != next.session_key.generation()
-                    })
+                if let Some(candidate) = sessions.upstream_pool.upstream_reserve_handshake.as_ref()
+                    && candidate.session_key.generation() != next.session_key.generation()
                 {
+                    if candidate.control.in_flight() {
+                        sessions.invalidate_control_leases();
+                    }
                     sessions.upstream_pool.clear_reserve_handshakes();
                 }
                 sessions.upstream_pool.upstream_pool_generation =
