@@ -218,6 +218,7 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                 .context
                 .flow_state
                 .begin_upstream_rekey_under(
+                    self.context.upstream_side_state,
                     transition,
                     rekey.session_id,
                     new_session_id,
@@ -227,7 +228,7 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                         .as_secs()
                         .max(1),
                     drain_until,
-                    payload,
+                    &mut Some(payload),
                     prepared,
                 )
                 .map_err(|error| {
@@ -236,10 +237,11 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                         super::flow_mutation_io_error("ICMP critical rekey failed", error),
                     )
                 })?;
+            if !outcome.should_send_control() {
+                // Retry handoff under the same writer. The event still owns its bytes.
+                continue;
+            }
             drop(self.flow_transaction.take());
-            self.context
-                .upstream_side_state
-                .retire_outbound_sessions(&[rekey.session_id]);
             crate::worker_support::handshake_trace::log_handshake_begin(
                 self.context.cfg,
                 self.context.worker_id,

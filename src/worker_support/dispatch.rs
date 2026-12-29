@@ -755,7 +755,7 @@ pub(crate) fn perform_sync_session_transition(
             }
             let expected_ack_destination_id =
                 cache.expected_upstream_ack_destination_id(handles)?;
-            let payload = match owned_buffered_payload.take() {
+            let payload = match owned_buffered_payload.as_ref() {
                 Some(payload) => payload,
                 None => {
                     let now = Instant::now();
@@ -775,6 +775,7 @@ pub(crate) fn perform_sync_session_transition(
             let session_started_at = payload.received_at();
             let outcome = flow_state
                 .begin_upstream_rekey(
+                    upstream_side_state,
                     old_session_id,
                     new_session_id,
                     expected_ack_destination_id,
@@ -784,11 +785,14 @@ pub(crate) fn perform_sync_session_transition(
                         .max(1),
                     session_started_at
                         + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
-                    payload,
+                    owned_buffered_payload,
                 )
                 .map_err(|error| {
                     super::flow_mutation_io_error("ICMP cadence rekey failed", error)
                 })?;
+            if !outcome.should_send_control() {
+                return Ok(deferred_payload_send_result(context.t_event));
+            }
             log_handshake_begin(
                 context.cfg,
                 context.worker_id,

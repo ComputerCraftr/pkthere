@@ -162,31 +162,39 @@ impl FlowRuntimeState {
     ) -> Result<ReplyIdHandshakeBegin, super::FlowMutationError<ReplyIdHandshakeInvariantError>>
     {
         self.begin_upstream_rekey(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             old_session_id,
             new_session_id,
             expected_ack_destination_id,
             started_s,
             absolute_deadline,
-            BufferedPayload::from_event_at(event, trace, received_at),
+            &mut Some(BufferedPayload::from_event_at(event, trace, received_at)),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_upstream_rekey(
         &self,
+        sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
         old_session_id: SessionId,
         new_session_id: SessionId,
         expected_ack_destination_id: u16,
         started_s: u64,
         absolute_deadline: Instant,
-        payload: BufferedPayload,
+        payload: &mut Option<BufferedPayload>,
     ) -> Result<ReplyIdHandshakeBegin, super::FlowMutationError<ReplyIdHandshakeInvariantError>>
     {
-        let prepared = PreparedControlSend::new(payload.received_at(), absolute_deadline);
+        let received_at = payload
+            .as_ref()
+            .ok_or(ReplyIdHandshakeInvariantError)?
+            .received_at();
+        let prepared = PreparedControlSend::new(received_at, absolute_deadline);
         let transition = self
             .try_reserve_client_flow()
             .map_err(super::FlowAuthorityError::from)
             .map_err(super::FlowMutationError::Authority)?;
         self.begin_upstream_rekey_under(
+            sequences,
             &transition,
             old_session_id,
             new_session_id,
@@ -201,13 +209,14 @@ impl FlowRuntimeState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_upstream_rekey_under(
         &self,
+        sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
         transition: &ClientFlowReservation<'_>,
         old_session_id: SessionId,
         new_session_id: SessionId,
         expected_ack_destination_id: u16,
         started_s: u64,
         absolute_deadline: Instant,
-        payload: BufferedPayload,
+        payload: &mut Option<BufferedPayload>,
         prepared: PreparedControlSend,
     ) -> Result<ReplyIdHandshakeBegin, super::FlowMutationError<ReplyIdHandshakeInvariantError>>
     {
@@ -230,10 +239,25 @@ impl FlowRuntimeState {
                 ReplyIdHandshakeInvariantError,
             ));
         }
-        let buffered_len = payload.payload_len();
-        let buffered_trace = payload.trace();
+        // The writer was released while preparing the fallback packet.
+        // A reserve ACK may have won that interval. Preserve both owners.
+        if !sessions.upstream_pool.upstream_ready_sessions.is_empty() {
+            return Ok(ReplyIdHandshakeBegin::Ignored);
+        }
         let new_session_key = SessionKey::with_fresh_generation(new_session_id)
             .map_err(|_| ReplyIdHandshakeInvariantError)?;
+        let payload = payload.take().ok_or(ReplyIdHandshakeInvariantError)?;
+        let buffered_len = payload.payload_len();
+        let buffered_trace = payload.trace();
+        let abandoned = sessions
+            .upstream_pool
+            .upstream_reserve_handshake
+            .as_ref()
+            .map(|pending| pending.session_key.session_id());
+        sessions.invalidate_control_leases();
+        sessions.upstream_pool.clear_reserve_handshakes();
+        sessions.upstream_pool.clear_generation_advance();
+        sessions.upstream_pool.next_session_ordinal = 1;
         sessions.authority.upstream_leg.transmit = None;
         sessions.control.upstream_pending_key = Some(new_session_key);
         sessions.control.upstream_pending_challenge = None;
@@ -253,6 +277,10 @@ impl FlowRuntimeState {
             buffered_trace,
         };
         drop(sessions);
+        sequences.retire_outbound_sessions(&[old_session_id]);
+        if let Some(id) = abandoned {
+            sequences.retire_outbound_sessions(&[id]);
+        }
         self.invalidate_flow_authority_under(transition)
             .map_err(super::FlowMutationError::Authority)?;
         Ok(result)

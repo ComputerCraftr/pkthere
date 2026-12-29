@@ -132,12 +132,13 @@ fn cadence_triggered_rekey_buffers_only_candidate_session_control_work() {
     let buffered = BufferedPayload::from_event(&cadence, None);
     assert!(matches!(
         state.begin_upstream_rekey(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             old_session,
             new_session,
             2002,
             2,
             Instant::now() + Duration::from_secs(10),
-            buffered,
+            &mut Some(buffered),
         ),
         Ok(ReplyIdHandshakeBegin::Started {
             instance,
@@ -156,4 +157,102 @@ fn cadence_triggered_rekey_buffers_only_candidate_session_control_work() {
         retained.as_event(),
         PayloadEvent::CadencePacket { icmp, .. } if icmp.session_id() == new_session
     ));
+}
+
+#[test]
+fn fallback_rekey_and_reserve_ack_have_one_generation_winner() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+    for ack_first in [true, false] {
+        let state = FlowRuntimeState::new();
+        super::activate_upstream_session(&state, 41);
+        let active = state.upstream_session_id().unwrap();
+        let replacement = SessionId::new(42).unwrap();
+        let sequences = SharedIcmpSequenceState::new();
+        let mut cache = sequences.cache();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(3);
+        state
+            .maintain_upstream_session_pool_until(&sequences, 2002, now, deadline)
+            .unwrap();
+        let lease = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+        let reserve = lease.session_id;
+        for id in [active, reserve] {
+            install_outbound_request_session(&sequences, &mut cache, id).unwrap();
+        }
+        state
+            .record_upstream_negotiation_sequence(&lease, 3)
+            .unwrap();
+        state.complete_upstream_reply_id_negotiation_send(lease, 3, true, now);
+        assert_eq!(
+            state.handoff_upstream_session(active, deadline).unwrap(),
+            None
+        );
+        let mut payload = Some(buffered_payload(b"retain through handoff"));
+        if ack_first {
+            assert!(matches!(
+                state.ack_upstream_reply_id_handshake(2002, reserve.get(), 3, None),
+                ReplyIdHandshakeAck::ReserveReady { .. }
+            ));
+        }
+        let outcome = state
+            .begin_upstream_rekey(
+                &sequences,
+                active,
+                replacement,
+                2002,
+                2,
+                deadline,
+                &mut payload,
+            )
+            .unwrap();
+        if ack_first {
+            assert_eq!(outcome, ReplyIdHandshakeBegin::Ignored);
+            assert!(payload.is_some());
+            assert!(
+                sequences
+                    .remaining_outbound_sequences([active, reserve])
+                    .is_some()
+            );
+            assert_eq!(
+                state.handoff_upstream_session(active, deadline).unwrap(),
+                Some(reserve)
+            );
+        } else {
+            assert!(outcome.should_send_control());
+            assert!(payload.is_none());
+            assert!(matches!(
+                state.ack_upstream_reply_id_handshake(2002, reserve.get(), 3, None),
+                ReplyIdHandshakeAck::Ignored(_)
+            ));
+            for id in [active, reserve] {
+                assert_eq!(sequences.remaining_outbound_sequences([id]), None);
+            }
+            assert_eq!(state.session_pool_snapshot().pool.ready, 0);
+            // Only the new primary negotiation remains, with the original packet.
+            assert_eq!(state.session_pool_snapshot().pool.negotiating, 1);
+            let ReplyIdHandshakeAck::Matched { token, .. } =
+                ack_for_test(&state, 2002, replacement.get())
+            else {
+                panic!("replacement ACK must own the retained packet");
+            };
+            let retained = state.commit_upstream_reply_id_handshake(token).unwrap();
+            assert!(
+                matches!(retained.as_event(), PayloadEvent::UserPayload {bytes, ..} if bytes == b"retain through handoff")
+            );
+            assert!(
+                !state
+                    .complete_upstream_reply_id_payload_send(retained)
+                    .unwrap()
+            );
+            assert_eq!(state.session_pool_snapshot().pool.negotiating, 0);
+            assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
+            let next = state
+                .lease_due_upstream_reply_id_negotiation(Instant::now())
+                .unwrap();
+            assert_eq!(next.session_key.ordinal(), 1);
+            state
+                .release_unsequenced_upstream_negotiation(next, Instant::now())
+                .unwrap();
+        }
+    }
 }
