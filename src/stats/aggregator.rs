@@ -9,9 +9,78 @@ use crate::net::icmp_sequence::SharedIcmpSequenceState;
 use crate::net::sock_mgr::SocketManager;
 use crate::runtime_support::{RuntimeFailure, ShutdownController};
 use crossbeam_channel::RecvTimeoutError;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, PartialEq, Eq)]
+enum RenderAction {
+    Wait,
+    Interval,
+    Final,
+}
+
+// A delayed collector renders at most once, then resumes the original
+// whole-second timeline. No catch-up loop or Instant + user duration.
+struct RenderSchedule {
+    start: Instant,
+    period_secs: NonZeroU64,
+    next: Duration,
+}
+
+impl RenderSchedule {
+    fn new(start: Instant, every_secs: u64) -> Self {
+        let period_secs = NonZeroU64::new(every_secs).unwrap_or(NonZeroU64::MIN);
+        Self {
+            start,
+            period_secs,
+            next: Duration::from_secs(period_secs.get()),
+        }
+    }
+
+    fn wait_timeout(&self, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.start);
+        self.next
+            .saturating_sub(elapsed)
+            .min(STATS_CONTROL_FALLBACK)
+    }
+
+    fn observe(&mut self, now: Instant, shutdown: &ShutdownController) -> RenderAction {
+        if shutdown.is_requested() {
+            return RenderAction::Final;
+        }
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed < self.next {
+            return RenderAction::Wait;
+        }
+        // Round to the first whole period strictly after this observation.
+        let seconds = elapsed.as_secs();
+        let remaining = self.period_secs.get() - seconds % self.period_secs;
+        self.next = Duration::from_secs(seconds).saturating_add(Duration::from_secs(remaining));
+        RenderAction::Interval
+    }
+}
+
+#[derive(Default)]
+struct IntervalLatency {
+    packets: u64,
+    latency_ns: u128,
+    ewma_ns: u64,
+}
+
+impl IntervalLatency {
+    fn update(&mut self, totals: &super::DirectionSnapshot) {
+        let packets = totals.pkts.saturating_sub(self.packets);
+        let latency = totals.lat_sum_ns.saturating_sub(self.latency_ns);
+        if packets != 0 {
+            self.ewma_ns =
+                Stats::ewma_compute(self.ewma_ns, Stats::average_ns(latency, packets), packets);
+        }
+        self.packets = totals.pkts;
+        self.latency_ns = totals.lat_sum_ns;
+    }
+}
 
 pub(super) struct StatsAggregator {
     shared: Arc<EnabledStats>,
@@ -20,10 +89,9 @@ pub(super) struct StatsAggregator {
         StatsControl,
     >,
     snapshot: Snapshot,
-    previous_interval: Snapshot,
     last_sequences: Box<[u64]>,
-    c2u_ewma_ns: u64,
-    u2c_ewma_ns: u64,
+    c2u: IntervalLatency,
+    u2c: IntervalLatency,
 }
 
 struct AggregatorRunGuard {
@@ -63,10 +131,9 @@ impl StatsAggregator {
             shared,
             control: bootstrap.receiver.transfer(),
             snapshot: Snapshot::default(),
-            previous_interval: Snapshot::default(),
             last_sequences,
-            c2u_ewma_ns: 0,
-            u2c_ewma_ns: 0,
+            c2u: IntervalLatency::default(),
+            u2c: IntervalLatency::default(),
         })
     }
 
@@ -82,14 +149,15 @@ impl StatsAggregator {
             shared: Arc::clone(&self.shared),
             completed: false,
         };
-        let print_period = Duration::from_secs(every_secs.max(1));
         let start =
             self.shared.start.get().copied().ok_or_else(|| {
                 RuntimeFailure::fatal(format_args!("stats start time is missing"))
             })?;
-        let mut next_print_at = start + print_period;
+        let mut schedule = RenderSchedule::new(start, every_secs);
         loop {
-            let control = self.control.recv_timeout(STATS_CONTROL_FALLBACK);
+            let control = self
+                .control
+                .recv_timeout(schedule.wait_timeout(Instant::now()));
             match control {
                 Ok(StatsControl::ProducerReady(index)) => self.drain_producer(index)?,
                 Ok(StatsControl::FlushRequested) | Err(RecvTimeoutError::Timeout) => {
@@ -103,27 +171,23 @@ impl StatsAggregator {
             }
 
             let now = Instant::now();
-            if now >= next_print_at {
-                self.update_interval_ewma();
-                self.print_snapshot(
-                    &sock_mgrs,
-                    &flow_states,
-                    &sequence_states,
-                    now.saturating_duration_since(start).as_secs(),
-                );
-                next_print_at = now + print_period;
-            }
-
-            if shutdown.is_requested() {
-                let deadline = now + super::STATS_FINAL_FLUSH_DEADLINE;
-                self.drain_until_final_marker(deadline)?;
-                self.update_interval_ewma();
-                self.print_snapshot(
-                    &sock_mgrs,
-                    &flow_states,
-                    &sequence_states,
-                    Instant::now().saturating_duration_since(start).as_secs(),
-                );
+            let action = schedule.observe(now, &shutdown);
+            let observed = match action {
+                RenderAction::Wait => continue,
+                RenderAction::Interval => now,
+                RenderAction::Final => {
+                    self.drain_until_final_marker(now + super::STATS_FINAL_FLUSH_DEADLINE)?;
+                    Instant::now()
+                }
+            };
+            self.update_interval_ewma();
+            self.print_snapshot(
+                &sock_mgrs,
+                &flow_states,
+                &sequence_states,
+                observed.saturating_duration_since(start).as_secs(),
+            );
+            if action == RenderAction::Final {
                 run_guard.complete();
                 return Ok(());
             }
@@ -230,41 +294,8 @@ impl StatsAggregator {
     }
 
     fn update_interval_ewma(&mut self) {
-        let c2u_packets = self
-            .snapshot
-            .c2u
-            .pkts
-            .saturating_sub(self.previous_interval.c2u.pkts);
-        let u2c_packets = self
-            .snapshot
-            .u2c
-            .pkts
-            .saturating_sub(self.previous_interval.u2c.pkts);
-        let c2u_latency = self
-            .snapshot
-            .c2u
-            .lat_sum_ns
-            .saturating_sub(self.previous_interval.c2u.lat_sum_ns);
-        let u2c_latency = self
-            .snapshot
-            .u2c
-            .lat_sum_ns
-            .saturating_sub(self.previous_interval.u2c.lat_sum_ns);
-        if c2u_packets != 0 {
-            self.c2u_ewma_ns = Stats::ewma_compute(
-                self.c2u_ewma_ns,
-                Stats::average_ns(c2u_latency, c2u_packets),
-                c2u_packets,
-            );
-        }
-        if u2c_packets != 0 {
-            self.u2c_ewma_ns = Stats::ewma_compute(
-                self.u2c_ewma_ns,
-                Stats::average_ns(u2c_latency, u2c_packets),
-                u2c_packets,
-            );
-        }
-        self.previous_interval = self.snapshot;
+        self.c2u.update(&self.snapshot.c2u);
+        self.u2c.update(&self.snapshot.u2c);
     }
 
     fn print_snapshot(
@@ -279,8 +310,8 @@ impl StatsAggregator {
             sock_mgrs,
             flow_states,
             sequence_states,
-            c2u_ewma_ns: self.c2u_ewma_ns,
-            u2c_ewma_ns: self.u2c_ewma_ns,
+            c2u_ewma_ns: self.c2u.ewma_ns,
+            u2c_ewma_ns: self.u2c.ewma_ns,
             uptime: uptime_seconds,
             final_flush_incomplete: self.shared.final_flush_incomplete.load(Ordering::Acquire),
         });

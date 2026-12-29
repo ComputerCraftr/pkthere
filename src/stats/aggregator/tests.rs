@@ -286,3 +286,78 @@ fn shutdown_hint_saturation_and_disconnect_preserve_the_primary_cause() {
         Some(crate::runtime_support::ThreadOutcome::Failed(failure))
     );
 }
+
+#[test]
+fn render_deadlines_skip_missed_periods_without_drifting() {
+    let (shutdown, _events) = super::ShutdownController::bootstrap(1, None).unwrap();
+    let start = Instant::now();
+    let mut schedule = super::RenderSchedule::new(start, 2);
+    for (millis, expected) in [
+        (1999, super::RenderAction::Wait),
+        (2375, super::RenderAction::Interval),
+        (4000, super::RenderAction::Interval),
+        (31999, super::RenderAction::Interval),
+        (31999, super::RenderAction::Wait),
+        (32000, super::RenderAction::Interval),
+    ] {
+        let now = start + std::time::Duration::from_millis(millis);
+        assert_eq!(schedule.observe(now, &shutdown), expected, "at {millis} ms");
+    }
+}
+
+#[test]
+fn render_deadline_yields_to_already_requested_shutdown() {
+    let (shutdown, _events) = super::ShutdownController::bootstrap(1, None).unwrap();
+    let start = Instant::now();
+    let mut schedule = super::RenderSchedule::new(start, 1);
+    shutdown.request_graceful(0);
+    assert_eq!(
+        schedule.observe(start + std::time::Duration::from_secs(1), &shutdown),
+        super::RenderAction::Final
+    );
+}
+
+#[test]
+fn render_wait_respects_the_next_boundary_and_control_fallback() {
+    use std::time::Duration;
+    let (shutdown, _events) = super::ShutdownController::bootstrap(1, None).unwrap();
+    let start = Instant::now();
+    let mut schedule = super::RenderSchedule::new(start, 0);
+    assert_eq!(schedule.wait_timeout(start), super::STATS_CONTROL_FALLBACK);
+    let due = start + Duration::from_secs(1);
+    assert_eq!(
+        schedule.wait_timeout(due - Duration::from_nanos(1)),
+        Duration::from_nanos(1)
+    );
+    assert_eq!(schedule.wait_timeout(due), Duration::ZERO);
+    assert_eq!(
+        schedule.observe(due, &shutdown),
+        super::RenderAction::Interval
+    );
+    assert_eq!(schedule.wait_timeout(due), super::STATS_CONTROL_FALLBACK);
+    let distant = super::RenderSchedule::new(start, u64::MAX);
+    assert_eq!(distant.wait_timeout(due), super::STATS_CONTROL_FALLBACK);
+}
+
+#[test]
+fn interval_latency_uses_only_new_totals_in_each_direction() {
+    let (_stats, shared, bootstrap) = enabled_stats(1);
+    let mut collector = StatsAggregator::new(shared, bootstrap, Instant::now()).unwrap();
+    collector.snapshot.c2u.pkts = 2;
+    collector.snapshot.c2u.lat_sum_ns = 80;
+    collector.snapshot.u2c.pkts = 1;
+    collector.snapshot.u2c.lat_sum_ns = 29;
+    collector.update_interval_ewma();
+    assert_eq!(collector.c2u.ewma_ns, 40);
+    assert_eq!(collector.u2c.ewma_ns, 29);
+
+    collector.snapshot.c2u.pkts += 1;
+    collector.snapshot.c2u.lat_sum_ns += 1_000_000;
+    collector.update_interval_ewma();
+    let expected = Stats::ewma_compute(40, 1_000_000, 1);
+    assert_ne!(expected, 40);
+    assert_eq!(collector.c2u.ewma_ns, expected);
+    collector.update_interval_ewma();
+    assert_eq!(collector.c2u.ewma_ns, expected);
+    assert_eq!(collector.u2c.ewma_ns, 29);
+}
