@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 import signal
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -19,7 +17,6 @@ def main() -> None:
             "partial",
             "fork",
             "ignore-parent",
-            "ignore-child",
             "newlines",
             "exit",
             "write-pid",
@@ -38,31 +35,16 @@ def main() -> None:
     elif args.scenario == "ignore-parent":
         if args.path is None:
             parser.error("--path is required")
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-B",
-                __file__,
-                "ignore-child",
-                "--path",
-                str(args.path),
-                "--sleep",
-                str(args.sleep),
-                "--poll",
-                str(args.poll),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    elif args.scenario == "ignore-child":
-        if args.path is None:
-            parser.error("--path is required")
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        args.path.write_text(str(os.getpid()), encoding="utf-8")
-        deadline = time.monotonic() + args.sleep
-        while args.path.exists() and time.monotonic() < deadline:
-            time.sleep(args.poll)
-        return
+        if os.fork() == 0:
+            with open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), 1)
+                os.dup2(sink.fileno(), 2)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            args.path.write_text(str(os.getpid()), encoding="utf-8")
+            deadline = time.monotonic() + args.sleep
+            while args.path.exists() and time.monotonic() < deadline:
+                time.sleep(args.poll)
+            return
     elif args.scenario == "newlines":
         os.write(1, b"a\r\nb\rc\n")
         return
