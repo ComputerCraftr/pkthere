@@ -251,7 +251,7 @@ fn fallback_rekey_and_reserve_ack_have_one_generation_winner() {
                 .unwrap();
             assert_eq!(next.session_key.ordinal(), 1);
             state
-                .release_unsequenced_upstream_negotiation(next, Instant::now())
+                .release_unsequenced_upstream_negotiation(&sequences, next, Instant::now())
                 .unwrap();
         }
     }

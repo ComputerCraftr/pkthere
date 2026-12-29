@@ -807,7 +807,7 @@ fn repeated_reserve_timeouts_reclaim_only_the_expired_transmit_window() {
         );
         assert!(sequences.remaining_outbound_sequences([id]).is_some());
         state
-            .release_unsequenced_upstream_negotiation(lease, now)
+            .release_unsequenced_upstream_negotiation(&sequences, lease, now)
             .unwrap();
         assert_eq!(
             state
@@ -828,4 +828,29 @@ fn repeated_reserve_timeouts_reclaim_only_the_expired_transmit_window() {
             .unwrap(),
         Some(ready_id)
     );
+}
+
+#[test]
+fn reset_during_reserve_installation_retires_only_the_late_window() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+    let state = FlowRuntimeState::with_session_pool_size(2);
+    activate_upstream_session(&state, 17);
+    let sequences = SharedIcmpSequenceState::new();
+    let mut cache = sequences.cache();
+    let now = Instant::now();
+    state
+        .maintain_upstream_session_pool_until(&sequences, 2002, now, now + Duration::from_secs(1))
+        .unwrap();
+    let lease = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let late = lease.session_id;
+    assert_eq!(state.reset(), None);
+    activate_upstream_session(&state, 18);
+    let active = state.upstream_session_id().unwrap();
+    install_outbound_request_session(&sequences, &mut cache, active).unwrap();
+    install_outbound_request_session(&sequences, &mut cache, late).unwrap();
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, lease, now)
+        .unwrap();
+    assert_eq!(sequences.remaining_outbound_sequences([late]), None);
+    assert!(sequences.remaining_outbound_sequences([active]).is_some());
 }

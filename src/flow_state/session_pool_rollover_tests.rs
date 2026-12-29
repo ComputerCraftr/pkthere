@@ -254,7 +254,7 @@ fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
     );
     assert_eq!(following.session_key.ordinal(), 1);
     state
-        .release_unsequenced_upstream_negotiation(following, Instant::now())
+        .release_unsequenced_upstream_negotiation(&sequences, following, Instant::now())
         .unwrap();
 }
 

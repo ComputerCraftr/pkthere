@@ -105,12 +105,13 @@ pub(super) fn reflected_kernel_echo_negotiation_matches(
 fn release_unsequenced_control_or_fatal(
     context: &mut PacketContext<'_, '_>,
     lease: crate::flow_state::ReplyIdControlSendLease,
-    stable_permit: crate::worker_support::StableForwardPermit<'_>,
+    sequences: &SharedIcmpSequenceState,
 ) {
-    let released = context
-        .flow_state
-        .release_unsequenced_upstream_negotiation(lease, Instant::now());
-    drop(stable_permit);
+    let released = context.flow_state.release_unsequenced_upstream_negotiation(
+        sequences,
+        lease,
+        Instant::now(),
+    );
     if released.is_err() {
         crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
             "unsequenced ICMP control lease could not be returned"
@@ -188,12 +189,13 @@ pub(crate) fn retry_due_upstream_negotiation(
     ) {
         // Keep the transaction leased through installation. Otherwise maintenance
         // can retire it in the gap and the late install resurrects a dead window.
+        drop(stable_permit);
         let installed = crate::net::icmp_sequence::install_outbound_request_session(
             sequence_state,
             sequence_cache,
             missing.session_id,
         );
-        release_unsequenced_control_or_fatal(context, lease, stable_permit);
+        release_unsequenced_control_or_fatal(context, lease, sequence_state);
         installed.map_err(io::Error::other)?;
         return Ok(true);
     }
@@ -204,14 +206,16 @@ pub(crate) fn retry_due_upstream_negotiation(
     ) {
         Ok(prepared_session) => prepared_session,
         Err(error) => {
-            release_unsequenced_control_or_fatal(context, lease, stable_permit);
+            drop(stable_permit);
+            release_unsequenced_control_or_fatal(context, lease, sequence_state);
             return Err(io::Error::other(error));
         }
     };
     let cached_send = match cache.acquire_prepared_send(handles) {
         Ok(send_lease) => send_lease,
         Err(error) => {
-            release_unsequenced_control_or_fatal(context, lease, stable_permit);
+            drop(stable_permit);
+            release_unsequenced_control_or_fatal(context, lease, sequence_state);
             return Err(error);
         }
     };

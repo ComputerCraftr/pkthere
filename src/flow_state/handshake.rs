@@ -828,12 +828,30 @@ pub(super) fn release_unsequenced_handshake_control(
     state: &SessionAuthority,
     lease: ReplyIdControlSendLease,
     retry_at: Instant,
-) -> Result<(), ReplyIdHandshakeInvariantError> {
+) -> Result<Option<SessionId>, ReplyIdHandshakeInvariantError> {
     let mut sessions = crate::runtime_support::lock_authority_or_shutdown(state, "flow session");
     if sessions.control.control_lease_epoch_exhausted
         || lease.control_lease_epoch != sessions.control.control_lease_epoch
     {
-        return Ok(());
+        // An installation can finish after invalidation has already retired
+        // the old windows. Never remove a session retained by an ACK winner.
+        let pool = &sessions.upstream_pool;
+        let retained = pool
+            .upstream_active_key
+            .into_iter()
+            .chain(sessions.control.upstream_pending_key)
+            .chain(
+                pool.upstream_ready_sessions
+                    .iter()
+                    .map(|entry| entry.session_key),
+            )
+            .chain(
+                pool.upstream_reserve_handshake
+                    .iter()
+                    .map(|entry| entry.session_key),
+            )
+            .any(|key| key.session_id() == lease.session_id);
+        return Ok((!retained).then_some(lease.session_id));
     }
     if lease.generation_advance {
         let advance = sessions
@@ -844,7 +862,10 @@ pub(super) fn release_unsequenced_handshake_control(
         if advance.current != lease.session_key {
             return Err(ReplyIdHandshakeInvariantError);
         }
-        return advance.control.release_unsequenced(lease.attempt, retry_at);
+        return advance
+            .control
+            .release_unsequenced(lease.attempt, retry_at)
+            .map(|()| None);
     }
     if lease.reserve {
         let candidate = sessions
@@ -859,28 +880,29 @@ pub(super) fn release_unsequenced_handshake_control(
                 .iter()
                 .any(|session| session.session_key == lease.session_key)
             {
-                Ok(())
+                Ok(None)
             } else {
                 Err(ReplyIdHandshakeInvariantError)
             };
         };
         return candidate
             .control
-            .release_unsequenced(lease.attempt, retry_at);
+            .release_unsequenced(lease.attempt, retry_at)
+            .map(|()| None);
     }
     match &mut sessions.control.upstream_reply_id_handshake {
         ReplyIdHandshake::Pending {
             instance, control, ..
-        } if *instance == lease.session_id.get() => {
-            control.release_unsequenced(lease.attempt, retry_at)
-        }
+        } if *instance == lease.session_id.get() => control
+            .release_unsequenced(lease.attempt, retry_at)
+            .map(|()| None),
         ReplyIdHandshake::Committing { instance, .. }
         | ReplyIdHandshake::Sending { instance, .. }
         | ReplyIdHandshake::AckedRetryable { instance, .. }
         | ReplyIdHandshake::Acked { instance }
             if *instance == lease.session_id.get() =>
         {
-            Ok(())
+            Ok(None)
         }
         _ => Err(ReplyIdHandshakeInvariantError),
     }

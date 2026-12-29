@@ -370,10 +370,16 @@ impl FlowRuntimeState {
 
     pub(crate) fn release_unsequenced_upstream_negotiation(
         &self,
+        sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
         lease: ReplyIdControlSendLease,
         retry_at: Instant,
     ) -> Result<(), ReplyIdHandshakeInvariantError> {
-        release_unsequenced_handshake_control(&self.sessions, lease, retry_at)
+        if let Some(orphan) =
+            release_unsequenced_handshake_control(&self.sessions, lease, retry_at)?
+        {
+            sequences.retire_outbound_sessions(&[orphan]);
+        }
+        Ok(())
     }
 
     #[inline]

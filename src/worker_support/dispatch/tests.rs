@@ -759,3 +759,53 @@ fn deferred_sync_result_does_not_claim_payload_ownership() {
     };
     assert!(retained.transferred_payload_ownership());
 }
+
+#[test]
+fn reserve_window_installation_releases_flow_read_before_allocating() {
+    let mut cfg = test_config(crate::cli::IcmpReplyIdRequest::Default);
+    cfg.upstream_proto = SupportedProtocol::ICMP;
+    let manager = crate::worker_support::test_support::unused_manager(SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        4444,
+    )));
+    let handles = manager.capture_startup_handles().unwrap();
+    let state = FlowRuntimeState::new();
+    crate::worker_support::test_support::activate_upstream_session_for_forwarding(&state, 17);
+    let stats = crate::stats::Stats::new(1, false).unwrap();
+    let mut recorder = stats.try_recorder(0).unwrap();
+    let sequences = crate::net::icmp_sequence::SharedIcmpSequenceState::new();
+    let mut sequence_cache = sequences.cache();
+    let mut cache =
+        crate::worker_support::CachedClientState::new(true, 0, &cfg, &handles, false).unwrap();
+    let now = Instant::now();
+    let mut context =
+        crate::worker_support::PacketContext::new(0, now, now, &cfg, &mut recorder, &state);
+    let before = crate::authority::allocation_violation_count_for_test();
+    assert!(
+        super::retry_due_upstream_negotiation(
+            &mut context,
+            &handles,
+            &mut cache,
+            &sequences,
+            &mut sequence_cache,
+            None
+        )
+        .unwrap()
+    );
+    let after = crate::authority::allocation_violation_count_for_test();
+    assert_eq!(
+        after, before,
+        "reserve installation allocated under live authority"
+    );
+    let retry = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    assert!(
+        sequences
+            .remaining_outbound_sequences([retry.session_id])
+            .is_some()
+    );
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, retry, Instant::now())
+        .unwrap();
+}

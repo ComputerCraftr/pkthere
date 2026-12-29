@@ -588,7 +588,11 @@ fn unsequenced_control_lease_returns_after_socket_admission_failure() {
     let first_attempt = first.attempt.number();
 
     state
-        .release_unsequenced_upstream_negotiation(first, now)
+        .release_unsequenced_upstream_negotiation(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
+            first,
+            now,
+        )
         .expect("return unsequenced lease");
 
     let second = state
