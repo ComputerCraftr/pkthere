@@ -5,6 +5,7 @@ use super::{
     SessionKey, TimedPendingIcmpClientLock, push_draining_session,
 };
 use crate::flow_state::ControlTransactionKey;
+use std::sync::atomic::Ordering;
 
 impl FlowRuntimeState {
     pub(crate) fn set_pending_icmp_client_lock_until(
@@ -196,7 +197,13 @@ impl FlowRuntimeState {
             .iter()
             .position(|candidate| candidate.session_key == session_key)
         else {
-            return if sessions.client_pool.client_active_key == Some(session_key) {
+            let already_admitted = sessions.client_pool.client_active_key == Some(session_key)
+                || sessions
+                    .client_pool
+                    .client_draining_sessions
+                    .iter()
+                    .any(|draining| draining.session_key == session_key);
+            return if already_admitted {
                 Ok(None)
             } else {
                 Err(PendingIcmpClientLockMismatch)
@@ -206,6 +213,7 @@ impl FlowRuntimeState {
         let permit = pool.client_ready_sessions[index]
             .begin_ack_send(observed_at, &mut pool.next_receive_installation_order)?;
         Ok(permit.map(|permit| super::ClientCandidateAckLease {
+            activity_generation: self.activity_generation.load(Ordering::Acquire),
             session_key,
             permit,
         }))
@@ -218,13 +226,34 @@ impl FlowRuntimeState {
     ) -> Result<(), PendingIcmpClientLockMismatch> {
         let mut sessions =
             crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
+        // Reset advances this generation under the same session lock before
+        // clearing the pool. A new flow can reuse both key and installation order.
+        if lease.activity_generation != self.activity_generation.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(index) = sessions
             .client_pool
             .client_ready_sessions
             .iter()
             .position(|candidate| candidate.session_key == lease.session_key)
         else {
-            return if sessions.client_pool.client_active_key == Some(lease.session_key) {
+            let superseded = sessions
+                .client_pool
+                .client_active_key
+                .is_some_and(|active| {
+                    active.generation() != lease.session_key.generation()
+                        || active.ordinal() >= lease.session_key.ordinal()
+                })
+                || sessions
+                    .client_pool
+                    .client_draining_sessions
+                    .iter()
+                    .any(|draining| draining.session_key == lease.session_key)
+                || sessions
+                    .client_pool
+                    .client_retired_ordinals
+                    .is_retired(lease.session_key.ordinal());
+            return if superseded {
                 Ok(())
             } else {
                 Err(PendingIcmpClientLockMismatch)

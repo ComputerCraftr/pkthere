@@ -729,6 +729,7 @@ impl Default for SentControlSequences {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ClientCandidateAckLease {
+    activity_generation: u64,
     session_key: SessionKey,
     permit: session_lifecycles::ReceiveCandidateAckPermit,
 }

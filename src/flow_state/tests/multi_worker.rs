@@ -178,6 +178,15 @@ fn active_receive_state_with_candidate(
 ) -> (FlowRuntimeState, SharedIcmpSequenceState, SessionKey) {
     let state = FlowRuntimeState::new();
     let sequence_state = SharedIcmpSequenceState::new();
+    let candidate_key = install_receive_candidate(&state, &sequence_state, candidate_session);
+    (state, sequence_state, candidate_key)
+}
+
+fn install_receive_candidate(
+    state: &FlowRuntimeState,
+    sequence_state: &SharedIcmpSequenceState,
+    candidate_session: SessionId,
+) -> SessionKey {
     let initial = pending_client_lock();
     let initial_session = initial.session_id().expect("initial session");
     state
@@ -196,11 +205,7 @@ fn active_receive_state_with_candidate(
         .reserve_client_flow()
         .publish_locked(initial.flow_key)
         .expect("publish initial flow");
-    activate_receive_session(
-        &sequence_state,
-        &mut sequence_state.cache(),
-        initial_session,
-    );
+    activate_receive_session(sequence_state, &mut sequence_state.cache(), initial_session);
     let candidate_key = SessionKey::for_tests_with(candidate_session, 1);
     state
         .set_pending_icmp_client_lock(
@@ -214,9 +219,9 @@ fn active_receive_state_with_candidate(
             1,
         )
         .expect("install reserve candidate");
-    register_receive_candidate(&sequence_state, candidate_session)
+    register_receive_candidate(sequence_state, candidate_session)
         .expect("register reserve replay state");
-    (state, sequence_state, candidate_key)
+    candidate_key
 }
 
 #[test]
@@ -526,4 +531,226 @@ fn rollover_retirement_is_scoped_to_the_active_generation() {
             Some(key.session_id())
         );
     }
+}
+
+#[test]
+fn delayed_duplicate_negotiate_for_draining_candidate_does_not_fail_ack_lease() {
+    let (state, sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(131).unwrap());
+    let mut cache = sequences.cache();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pending = pending_client_lock();
+
+    let first_lease = state
+        .begin_client_candidate_ack_send(first, Instant::now())
+        .unwrap()
+        .unwrap();
+    state
+        .complete_client_candidate_ack_send(first_lease, true)
+        .unwrap();
+    assert_eq!(
+        promote_ready_with_replay(&state, first.session_id(), deadline, &sequences, &mut cache),
+        Ok(true)
+    );
+
+    let second = SessionKey::for_tests_with(SessionId::new(133).unwrap(), 2);
+    state
+        .set_pending_icmp_client_lock(
+            super::pending_client_lock_with_session(pending, second),
+            3,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 3,
+            },
+            2,
+        )
+        .unwrap();
+    register_receive_candidate(&sequences, second.session_id()).unwrap();
+    let second_lease = state
+        .begin_client_candidate_ack_send(second, Instant::now())
+        .unwrap()
+        .unwrap();
+    state
+        .complete_client_candidate_ack_send(second_lease, true)
+        .unwrap();
+    assert_eq!(
+        promote_ready_with_replay(
+            &state,
+            second.session_id(),
+            deadline,
+            &sequences,
+            &mut cache
+        ),
+        Ok(true)
+    );
+
+    // Delayed retry of `first`'s Negotiate arrives after `first` moved to draining.
+    assert_eq!(
+        state.set_pending_icmp_client_lock(
+            super::pending_client_lock_with_session(pending, first),
+            4,
+            PacketTraceId {
+                worker_id: 1,
+                c2u: true,
+                packet_id: 4,
+            },
+            3,
+        ),
+        Ok(super::PendingIcmpClientLockSet::Reused)
+    );
+    assert!(
+        state
+            .begin_client_candidate_ack_send(first, Instant::now())
+            .expect("draining session accepted as reused must not fail ACK lease")
+            .is_none()
+    );
+}
+
+#[test]
+fn overlapping_candidate_ack_completion_survives_superseding_promotion_drain_and_reset() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pending = pending_client_lock();
+
+    // Case 1: higher-ordinal candidate promoted directly while earlier candidate's ACK is in flight.
+    let (state, sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(141).unwrap());
+    let mut cache = sequences.cache();
+    let in_flight_first = state
+        .begin_client_candidate_ack_send(first, Instant::now())
+        .unwrap()
+        .unwrap();
+    let second = SessionKey::for_tests_with(SessionId::new(143).unwrap(), 2);
+    state
+        .set_pending_icmp_client_lock(
+            super::pending_client_lock_with_session(pending, second),
+            3,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 3,
+            },
+            2,
+        )
+        .unwrap();
+    register_receive_candidate(&sequences, second.session_id()).unwrap();
+    let second_lease = state
+        .begin_client_candidate_ack_send(second, Instant::now())
+        .unwrap()
+        .unwrap();
+    state
+        .complete_client_candidate_ack_send(second_lease, true)
+        .unwrap();
+    assert_eq!(
+        promote_ready_with_replay(
+            &state,
+            second.session_id(),
+            deadline,
+            &sequences,
+            &mut cache
+        ),
+        Ok(true)
+    );
+    state
+        .complete_client_candidate_ack_send(in_flight_first, true)
+        .expect("superseded candidate ACK completion must not fail fatally");
+
+    // Case 2: candidate promoted and then moved to draining before its ACK returns.
+    let (state, sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(145).unwrap());
+    let mut cache = sequences.cache();
+    let in_flight_first = state
+        .begin_client_candidate_ack_send(first, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        promote_ready_with_replay(&state, first.session_id(), deadline, &sequences, &mut cache),
+        Ok(true)
+    );
+    let second = SessionKey::for_tests_with(SessionId::new(147).unwrap(), 2);
+    state
+        .set_pending_icmp_client_lock(
+            super::pending_client_lock_with_session(pending, second),
+            3,
+            PacketTraceId {
+                worker_id: 0,
+                c2u: true,
+                packet_id: 3,
+            },
+            2,
+        )
+        .unwrap();
+    register_receive_candidate(&sequences, second.session_id()).unwrap();
+    let second_lease = state
+        .begin_client_candidate_ack_send(second, Instant::now())
+        .unwrap()
+        .unwrap();
+    state
+        .complete_client_candidate_ack_send(second_lease, true)
+        .unwrap();
+    assert_eq!(
+        promote_ready_with_replay(
+            &state,
+            second.session_id(),
+            deadline,
+            &sequences,
+            &mut cache
+        ),
+        Ok(true)
+    );
+    state
+        .complete_client_candidate_ack_send(in_flight_first, false)
+        .expect("draining candidate ACK completion must not fail fatally");
+
+    // Case 3: flow resets while candidate ACK is in flight.
+    let (state, _sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(149).unwrap());
+    let in_flight_first = state
+        .begin_client_candidate_ack_send(first, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.reset(), None);
+    state
+        .complete_client_candidate_ack_send(in_flight_first, false)
+        .expect("flow reset during candidate ACK send must not fail fatally");
+}
+
+#[test]
+fn reset_and_reuse_cannot_apply_an_old_ack_to_the_new_candidate() {
+    let id = SessionId::new(151).unwrap();
+    let (state, _, first) = active_receive_state_with_candidate(id);
+    let old = state
+        .begin_client_candidate_ack_send(first, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.reset(), None);
+    let sequences = SharedIcmpSequenceState::new();
+    let replacement = install_receive_candidate(&state, &sequences, id);
+    assert_eq!(replacement, first);
+    let fresh = state
+        .begin_client_candidate_ack_send(replacement, Instant::now())
+        .unwrap()
+        .unwrap();
+    state.complete_client_candidate_ack_send(old, true).unwrap();
+    state
+        .complete_client_candidate_ack_send(fresh, false)
+        .unwrap();
+    assert!(
+        !state
+            .client_session_admission(Instant::now())
+            .is_candidate(id),
+        "pre-reset ACK must not mark a new candidate ready"
+    );
+    let retry = state
+        .begin_client_candidate_ack_send(replacement, Instant::now())
+        .unwrap()
+        .expect("replacement still needs its own ACK");
+    state
+        .complete_client_candidate_ack_send(retry, true)
+        .unwrap();
+    assert!(
+        state
+            .client_session_admission(Instant::now())
+            .is_candidate(id)
+    );
 }

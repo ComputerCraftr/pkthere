@@ -449,6 +449,15 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
             }
         };
         if !self.resume_stable_read() {
+            if let Some(ack_lease) = ack_lease
+                && self
+                    .context
+                    .flow_state
+                    .complete_client_candidate_ack_send(ack_lease, false)
+                    .is_err()
+            {
+                self.fail_candidate_ack("completion");
+            }
             return;
         }
         let packet_context = &mut PacketContext::new(
