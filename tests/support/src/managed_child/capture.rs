@@ -194,3 +194,6 @@ pub(super) fn spawn_capture<R: Read + Send + 'static>(
             }
         })
 }
+
+#[cfg(test)]
+mod tests;

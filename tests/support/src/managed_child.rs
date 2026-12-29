@@ -333,47 +333,15 @@ impl ManagedChild {
         event: &str,
         mut parser: impl FnMut(&str) -> Option<T>,
     ) -> Result<T, ChildHarnessError> {
-        let mut observed_exit: Option<(ProcessExit, Instant)> = None;
-        loop {
-            let snapshot = self.capture.snapshot();
-            while let Some(line) = cursor.next_line(&snapshot) {
+        self.wait_for_capture(deadline, event, Some(cursor.stream), |snapshot, _| {
+            while let Some(line) = cursor.next_line(snapshot) {
                 if let Some(value) = parser(&line) {
-                    return Ok(value);
+                    return Some(value);
                 }
             }
-
-            if !snapshot.capture_errors.is_empty() {
-                return Err(ChildHarnessError::CaptureIncomplete {
-                    context: format!("{} while waiting for {event}", self.identity.context),
-                    output: snapshot,
-                });
-            }
-            if observed_exit.is_none()
-                && let Some(exit) = self.try_status()?
-            {
-                observed_exit = Some((exit, Instant::now()));
-                continue;
-            }
-            if let Some((exit, observed_at)) = &observed_exit {
-                let drain_deadline = deadline.min(*observed_at + self.limits.capture_drain_wait);
-                if snapshot.stdout_closed || Instant::now() >= drain_deadline {
-                    return Err(ChildHarnessError::UnexpectedExit {
-                        context: format!("{} while waiting for {event}", self.identity.context),
-                        exit: exit.clone(),
-                        output: self.capture.snapshot(),
-                    });
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(ChildHarnessError::DeadlineExpired {
-                    context: format!("{}: {event}", self.identity.context),
-                    output: self.capture.snapshot(),
-                });
-            }
-            let generation = self.capture.generation();
-            self.capture
-                .wait_for_change(generation, deadline, self.limits.poll_interval);
-        }
+            None
+        })
+        .map(|(_, value)| value)
     }
 
     pub fn wait_for_json_record<T>(
@@ -395,33 +363,10 @@ impl ManagedChild {
         event: &str,
         mut predicate: impl FnMut(&CapturedOutput) -> bool,
     ) -> Result<CapturedOutput, ChildHarnessError> {
-        loop {
-            let (snapshot, generation) = self.capture.snapshot_with_generation();
-            if predicate(&snapshot) {
-                return Ok(snapshot);
-            }
-            if !snapshot.capture_errors.is_empty() {
-                return Err(ChildHarnessError::CaptureIncomplete {
-                    context: format!("{} while waiting for {event}", self.identity.context),
-                    output: snapshot,
-                });
-            }
-            if let Some(exit) = self.try_status()? {
-                return Err(ChildHarnessError::UnexpectedExit {
-                    context: format!("{} while waiting for {event}", self.identity.context),
-                    exit,
-                    output: self.capture.snapshot(),
-                });
-            }
-            if Instant::now() >= deadline {
-                return Err(ChildHarnessError::DeadlineExpired {
-                    context: format!("{}: {event}", self.identity.context),
-                    output: self.capture.snapshot(),
-                });
-            }
-            self.capture
-                .wait_for_change(generation, deadline, self.limits.poll_interval);
-        }
+        self.wait_for_capture(deadline, event, None, |snapshot, _| {
+            predicate(snapshot).then_some(())
+        })
+        .map(|(snapshot, ())| snapshot)
     }
 
     pub fn wait_for_output_change(
@@ -429,33 +374,66 @@ impl ManagedChild {
         generation: u64,
         deadline: Instant,
     ) -> Result<u64, ChildHarnessError> {
+        self.wait_for_capture(deadline, "output change", None, |_, current| {
+            (current != generation).then_some(current)
+        })
+        .map(|(_, current)| current)
+    }
+
+    fn wait_for_capture<T>(
+        &mut self,
+        deadline: Instant,
+        event: &str,
+        stream: Option<OutputStream>,
+        mut observe: impl FnMut(&CapturedOutput, u64) -> Option<T>,
+    ) -> Result<(CapturedOutput, T), ChildHarnessError> {
+        let mut observed_exit = None;
+        let mut wait_until = deadline;
         loop {
-            let snapshot = self.capture.snapshot();
-            if !snapshot.capture_errors.is_empty() {
+            // The reader may publish while the observer runs. Wait on the
+            // generation of the bytes actually inspected, never a later one.
+            let (output, generation) = self.capture.snapshot_with_generation();
+            if !output.capture_errors.is_empty() {
                 return Err(ChildHarnessError::CaptureIncomplete {
-                    context: format!("{} while waiting for output", self.identity.context),
-                    output: snapshot,
+                    context: format!("{} while waiting for {event}", self.identity.context),
+                    output,
                 });
             }
-            let current = self.capture.generation();
-            if current != generation {
-                return Ok(current);
+            if let Some(value) = observe(&output, generation) {
+                return Ok((output, value));
             }
-            if let Some(exit) = self.try_status()? {
+            if observed_exit.is_none()
+                && let Some(exit) = self.try_status()?
+            {
+                // Process exit and capture EOF are distinct. Resample once
+                // after exit, keeping the caller's original deadline.
+                observed_exit = Some(exit);
+                wait_until = deadline.min(Instant::now() + self.limits.capture_drain_wait);
+                continue;
+            }
+            let closed = match stream {
+                Some(OutputStream::Stdout) => output.stdout_closed,
+                Some(OutputStream::Stderr) => output.stderr_closed,
+                None => output.stdout_closed && output.stderr_closed,
+            };
+            let expired = Instant::now() >= wait_until;
+            if let Some(exit) = observed_exit.as_ref()
+                && (closed || expired)
+            {
                 return Err(ChildHarnessError::UnexpectedExit {
-                    context: format!("{} while waiting for output", self.identity.context),
-                    exit,
-                    output: self.capture.snapshot(),
+                    context: format!("{} while waiting for {event}", self.identity.context),
+                    exit: exit.clone(),
+                    output,
                 });
             }
-            if Instant::now() >= deadline {
+            if expired {
                 return Err(ChildHarnessError::DeadlineExpired {
-                    context: format!("{} output change", self.identity.context),
-                    output: self.capture.snapshot(),
+                    context: format!("{}: {event}", self.identity.context),
+                    output,
                 });
             }
             self.capture
-                .wait_for_change(current, deadline, self.limits.poll_interval);
+                .wait_for_change(generation, wait_until, self.limits.poll_interval);
         }
     }
 
@@ -543,7 +521,7 @@ impl ManagedChild {
     ) -> Result<CompletedChild, ChildHarnessError> {
         let capture_deadline = outer_deadline.min(Instant::now() + self.limits.capture_drain_wait);
         loop {
-            let output = self.capture.snapshot();
+            let (output, generation) = self.capture.snapshot_with_generation();
             if !output.capture_errors.is_empty() {
                 self.force_remaining_process_tree();
                 return Err(ChildHarnessError::CaptureIncomplete {
@@ -575,7 +553,6 @@ impl ManagedChild {
                     output,
                 });
             }
-            let generation = self.capture.generation();
             self.capture
                 .wait_for_change(generation, capture_deadline, self.limits.poll_interval);
         }
