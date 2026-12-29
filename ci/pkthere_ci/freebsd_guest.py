@@ -3,24 +3,18 @@
 from __future__ import annotations
 
 import importlib
-import json
 import os
 import sys
-import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from verified_tooling.ci_plan.guest_cache import create_bundle, restore_bundle
-from verified_tooling.ci_plan.guest_identity import (
-    GuestIdentity,
-    lock_digest,
-    observe_guest,
-)
-from verified_tooling.ci_plan.platform_matrix import Platform, archive_key
+from verified_tooling.ci_plan import guest_cache_session, guest_transport
+from verified_tooling.ci_plan.platform_matrix import ArchiveReceipt
 
 from .command_runner import CommandRunner
+from .freebsd_transport import LINKS, PIN, inputs, platform
 from .timing import DOCKER_CONTROL_TIMEOUT_SECONDS
 
 
@@ -38,90 +32,69 @@ def ensure_guest_account(runner: CommandRunner) -> None:
         accounts.getpwnam("pkthere-ci")
 
 
-@dataclass(frozen=True)
-class GuestBuild:
-    lock: Path
-    guest: GuestIdentity
-    build: Path
-    exchange: Path
+def transfer(
+    root: Path, mode: Literal["identify", "stage", "restore"]
+) -> str | ArchiveReceipt:
+    identity = guest_transport.verify_staged_source(root, PIN, LINKS)
+    digest = inputs(root, identity)
+    release = (root / ".git/pkthere-release").read_text(encoding="ascii")
+    scope = (root / ".git/pkthere-scope").read_text(encoding="ascii")
+    if mode == "stage" and scope != "main":
+        raise ValueError("only main publishes locked archives")
+    base = root.parent
+    return guest_cache_session.transfer(
+        platform(release),
+        root / "Cargo.lock",
+        base / "key",
+        base / "build",
+        base / "incoming",
+        base / "outgoing",
+        mode=mode,
+        target="x86_64-unknown-freebsd",
+        profile="platform-ci-vm",
+        scope=scope,
+        dependency_sha256=digest,
+    )
 
-    @property
-    def environment(self) -> dict[str, str]:
-        return {
-            "CARGO_HOME": str(self.build / "cargo"),
-            "CARGO_TARGET_DIR": str(self.build / "target"),
-            "PKTHERE_AUTHORITY_TARGET_DIR": str(self.build / "authority-target"),
-        }
 
-    def collect(self) -> None:
-        if not self.exchange.exists():
-            count, size = create_bundle(
-                self.lock, self.build, self.exchange, self.guest, trusted_compiled=False
-            )
-            print(f"Collected {count} locked archives ({size} bytes)")
+def cache_command(root: Path, action: str) -> None:
+    if action == "archive-key":
+        print(transfer(root, "identify"))
+    elif action == "stage-cache":
+        if not (root.parent / "passed").is_file():
+            raise ValueError("missing successful guest result")
+        transfer(root, "stage")
+    else:
+        raise ValueError("unknown guest action")
 
 
 @contextmanager
 def guest_build(
     root: Path, runner: CommandRunner, release: str, *, cache_hit: bool
-) -> Generator[GuestBuild, None, None]:
-    """Only raw, checksum-verified registry sources cross the VM boundary."""
+) -> Generator[dict[str, str], None, None]:
     ensure_guest_account(runner)
-    lock = root / "Cargo.lock"
-    guest = observe_guest(
-        lock,
-        "x86_64-unknown-freebsd",
-        "platform-ci-vm",
-        build_flags_sha256=lock_digest(root / ".cargo/config.toml"),
-    )
-    platform = Platform("freebsd", release, "3.13", "pkg", "platform-ci-vm")
-    key = archive_key(platform, guest, "validation", guest.lock_sha256)
-    print(f"Validated FreeBSD guest {key}")
-    exchange = root / ".freebsd-cache"
-    if exchange.is_symlink():
-        raise ValueError("indirect archive exchange")
-    if exchange.exists() != cache_hit:
+    if (root / ".git/pkthere-release").read_text(encoding="ascii") != release:
+        raise ValueError("guest release changed")
+    base = root.parent
+    build = base / "build"
+    incoming = base / "incoming"
+    if incoming.is_symlink() or incoming.exists() != cache_hit:
         raise ValueError("FreeBSD cache restore disagrees with host")
-    with tempfile.TemporaryDirectory(prefix="pkthere-vm-") as temporary:
-        scratch = Path(temporary).resolve()
-        build = scratch / "build"
-        if exchange.exists():
-            count, size = create_bundle(
-                lock, exchange, build, guest, trusted_compiled=False
-            )
-            print(f"Restored {count} locked archives ({size} bytes)")
-        else:
-            build.mkdir()
-            (build / "cargo").mkdir()
-        # The unprivileged test account needs traversal to executables only.
-        (build / "cargo").chmod(0o700)
-        build.chmod(0o711)
-        scratch.chmod(0o711)
-        yield GuestBuild(lock, guest, build, exchange)
-
-
-def verify_copyback(root: Path, release: str) -> None:
-    """On a cold run authenticate the exported files before actions/cache saves them."""
-    exchange = root / ".freebsd-cache"
-    manifest = exchange / "manifest.json"
-    if (
-        exchange.is_symlink()
-        or manifest.is_symlink()
-        or manifest.stat().st_size > 1024 * 1024
-    ):
-        raise ValueError("invalid FreeBSD archive manifest")
-    identity = json.loads(manifest.read_text(encoding="utf-8"))["identity"]
-    guest = GuestIdentity(
-        **{key: value for key, value in identity.items() if key != "schema"}
-    )
-    platform = Platform("freebsd", release, "3.13", "pkg", "platform-ci-vm")
-    archive_key(platform, guest, "validation", guest.lock_sha256)
-    with tempfile.TemporaryDirectory(prefix="pkthere-copyback-") as temp:
-        count, size = restore_bundle(
-            root / "Cargo.lock",
-            exchange,
-            Path(temp) / "verified",
-            guest,
-            trusted_compiled=False,
-        )
-        print(f"Verified {count} copied archives ({size} bytes)")
+    if cache_hit:
+        transfer(root, "restore")
+    else:
+        guest_transport.verify_staged_source(root, PIN, LINKS)
+        build.mkdir()
+        (build / "cargo").mkdir()
+    # The unprivileged test user needs traversal to executables only.
+    (build / "cargo").chmod(0o700)
+    build.chmod(0o711)
+    base.chmod(0o711)
+    try:
+        yield {
+            "CARGO_HOME": str(build / "cargo"),
+            "CARGO_TARGET_DIR": str(build / "target"),
+            "PKTHERE_AUTHORITY_TARGET_DIR": str(build / "authority-target"),
+        }
+    finally:
+        base.chmod(0o700)

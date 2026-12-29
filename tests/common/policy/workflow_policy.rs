@@ -14,7 +14,7 @@ const APPROVED_CI_ACTIONS: &[&str] = &[
     "docker/build-push-action@v7",
     "docker/setup-buildx-action@v4",
     "dtolnay/rust-toolchain@v1",
-    "vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b",
+    "./verified_tooling/.github/actions/freebsd",
 ];
 
 fn active(step: &Value) -> bool {
@@ -100,12 +100,7 @@ pub(super) fn unauthorized_process_count(workflow: &Value) -> usize {
             let unauthorized_prepare = step
                 .get("with")
                 .and_then(|configuration| configuration.get("prepare"))
-                .and_then(Value::as_str)
-                .is_some_and(|prepare| {
-                    step.get("uses").and_then(Value::as_str)
-                        != Some("vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b")
-                        || prepare != "pkg install -y bash git python313 rust"
-                });
+                .is_some();
             unauthorized_runs + usize::from(unauthorized_prepare)
         })
         .sum()
@@ -410,6 +405,10 @@ fn assert_freebsd_workflow(workflow: &Value) {
     assert!(freebsd.get("env").is_none());
     let restore = named_step(workflow, "freebsd", "Restore FreeBSD Cargo cache");
     assert_eq!(
+        restore.get("id").and_then(Value::as_str),
+        Some("freebsd-cargo-cache")
+    );
+    assert_eq!(
         restore.get("uses").and_then(Value::as_str),
         Some("actions/cache/restore@v6")
     );
@@ -431,70 +430,74 @@ fn assert_freebsd_workflow(workflow: &Value) {
             .expect("FreeBSD Cargo cache configuration");
         assert_eq!(
             cache.get(Value::from("path")).and_then(Value::as_str),
-            Some(".freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate")
+            Some(".freebsd-cache")
         );
         let key = cache
             .get(Value::from("key"))
             .and_then(Value::as_str)
             .expect("FreeBSD Cargo cache key");
-        assert_eq!(
-            key,
-            "freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}"
-        );
+        assert_eq!(key, "${{ steps.staged.outputs.key }}");
         assert!(!cache.contains_key(Value::from("restore-keys")));
     }
 
+    let guest = named_step(workflow, "freebsd", "Prepare FreeBSD guest");
+    assert_eq!(guest.get("id").and_then(Value::as_str), Some("guest"));
+    assert_eq!(
+        guest.get("uses").and_then(Value::as_str),
+        Some("./verified_tooling/.github/actions/freebsd")
+    );
+    let configuration = guest
+        .get("with")
+        .and_then(Value::as_mapping)
+        .expect("shared FreeBSD configuration");
+    assert_eq!(configuration.len(), 3);
+    assert_eq!(
+        configuration
+            .get(Value::from("release"))
+            .and_then(Value::as_str),
+        Some("${{ matrix.release }}")
+    );
+    assert_eq!(
+        configuration
+            .get(Value::from("arch"))
+            .and_then(Value::as_str),
+        Some("x86_64")
+    );
+    assert_eq!(
+        configuration
+            .get(Value::from("python"))
+            .and_then(Value::as_str),
+        Some("3.13")
+    );
+    let stage = named_step(workflow, "freebsd", "Stage FreeBSD checkout");
+    assert_eq!(stage.get("id").and_then(Value::as_str), Some("staged"));
+    assert_eq!(
+        stage.get("run").and_then(Value::as_str),
+        Some(
+            "python -m ci.pkthere_ci freebsd-stage --guest-release ${{ matrix.release }} --log freebsd-stage.log"
+        )
+    );
+    assert_eq!(
+        active_job_command_count(workflow, "freebsd", "-m ci.pkthere_ci freebsd-stage"),
+        1
+    );
     let lifecycle = named_step(
         workflow,
         "freebsd",
         "Run canonical FreeBSD platform lifecycle",
     );
-    assert_eq!(
-        lifecycle.get("uses").and_then(Value::as_str),
-        Some("vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b")
-    );
-    let configuration = lifecycle
-        .get("with")
-        .and_then(Value::as_mapping)
-        .expect("FreeBSD VM configuration");
-    assert_eq!(
-        configuration
-            .get(Value::from("sync"))
-            .and_then(Value::as_str),
-        Some("rsync")
-    );
-    assert_eq!(
-        configuration
-            .get(Value::from("copyback"))
-            .and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        configuration
-            .get(Value::from("disable-cache"))
-            .and_then(Value::as_bool),
-        Some(true)
-    );
-    assert!(!configuration.contains_key(Value::from("envs")));
-    let prepare = configuration
-        .get(Value::from("prepare"))
-        .and_then(Value::as_str)
-        .expect("FreeBSD package preparation");
-    assert_eq!(prepare, "pkg install -y bash git python313 rust");
-    let command = configuration
-        .get(Value::from("run"))
+    let command = lifecycle
+        .get("run")
         .and_then(Value::as_str)
         .expect("FreeBSD canonical runner command");
     assert_eq!(
-        active_job_command_count(workflow, "freebsd", "-m ci.pkthere_ci platform-ci-vm",),
+        active_job_command_count(workflow, "freebsd", "-m ci.pkthere_ci platform-ci-vm"),
         1
     );
-    assert!(
-        command
-            .trim()
-            .starts_with("python3.13 -B -m ci.pkthere_ci platform-ci-vm")
+    assert_eq!(
+        command,
+        "python -m ci.pkthere_ci platform-ci-vm --guest-release ${{ matrix.release }} --cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }} --log freebsd-${{ matrix.release }}.log --result freebsd-${{ matrix.release }}.result.json"
     );
-    assert!(command.contains("--result freebsd-${{ matrix.release }}.result.json"));
     for forbidden in [
         "export ",
         "python -c",
@@ -524,6 +527,13 @@ fn assert_freebsd_workflow(workflow: &Value) {
         uploads[0].get("if").and_then(Value::as_str),
         Some("always()")
     );
+    assert_eq!(
+        uploads[0]
+            .get("with")
+            .and_then(|config| config.get("if-no-files-found"))
+            .and_then(Value::as_str),
+        Some("error")
+    );
     let verification = named_step(
         workflow,
         "freebsd",
@@ -539,9 +549,26 @@ fn assert_freebsd_workflow(workflow: &Value) {
             .position(|step| step == item)
             .expect("workflow step")
     };
+    let collect = named_step(workflow, "freebsd", "Collect FreeBSD dependencies");
+    assert_eq!(collect.get("if"), save.get("if"));
+    assert_eq!(
+        collect.get("run").and_then(Value::as_str),
+        Some(
+            "python -m ci.pkthere_ci freebsd-collect --guest-release ${{ matrix.release }} --archive-key ${{ steps.staged.outputs.key }} --dependency-digest ${{ steps.staged.outputs.digest }} --log freebsd-collect.log"
+        )
+    );
+    assert_eq!(
+        active_job_command_count(workflow, "freebsd", "-m ci.pkthere_ci freebsd-collect"),
+        1
+    );
+    assert!(position(guest) < position(stage));
+    assert!(position(stage) < position(restore));
     assert!(position(restore) < position(lifecycle));
     assert!(position(lifecycle) < position(verification));
-    assert!(position(verification) < position(save));
+    assert!(position(lifecycle) < position(uploads[0]));
+    assert!(position(uploads[0]) < position(verification));
+    assert!(position(verification) < position(collect));
+    assert!(position(collect) < position(save));
     assert!(command.contains("--guest-release ${{ matrix.release }}"));
     let verification_command = verification
         .get("run")

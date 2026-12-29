@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from ci.pkthere_ci import freebsd_guest
+from ci.pkthere_ci import freebsd_guest, freebsd_transport
 from ci.pkthere_ci.runner import TestRunner
+from verified_tooling.ci_plan import guest_cache_session, guest_transport
 from verified_tooling.ci_plan.guest_identity import GuestIdentity, lock_digest
 
 ARCHIVE = Path(
@@ -20,7 +21,11 @@ ARCHIVE = Path(
 
 class GuestCacheTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.base / "source"
+        (self.root / ".git").mkdir(parents=True)
+        (self.root / ".git/pkthere-release").write_text("14.4")
+        (self.root / ".git/pkthere-scope").write_text("main")
         lock = self.root / "Cargo.lock"
         lock.write_text(
             'version = 4\n[[package]]\nname = "example"\nversion = "1.0.0"\n'
@@ -38,69 +43,87 @@ class GuestCacheTests(unittest.TestCase):
             "rustc",
             "cargo",
             "cc",
-            "python",
+            "3.13.1",
             "platform-ci-vm",
             "0" * 64,
             lock_digest(lock),
         )
         self.enterContext(patch.object(freebsd_guest, "ensure_guest_account"))
         self.enterContext(
-            patch.object(freebsd_guest, "observe_guest", return_value=identity)
+            patch.object(guest_cache_session, "observe_guest", return_value=identity)
         )
-        self.exchange = self.root / ".freebsd-cache"
+        self.enterContext(patch.object(guest_transport, "verify_staged_source"))
+        self.enterContext(patch.object(freebsd_guest, "inputs", return_value="0" * 64))
+        self.exchange = self.base / "outgoing"
+        self.key = str(freebsd_guest.transfer(self.root, "identify"))
 
-    def test_cold_then_warm_never_transfers_executables_or_cargo_config(self) -> None:
+    def collect(self) -> None:
         with freebsd_guest.guest_build(
             self.root, Mock(), "14.4", cache_hit=False
-        ) as cold:
-            archive = cold.build / ARCHIVE
+        ) as env:
+            archive = Path(env["CARGO_HOME"]).parent / ARCHIVE
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b"locked")
-            (cold.build / "target").mkdir()
-            (cold.build / "target/binary").touch()
-            cold.collect()
-        self.assertFalse(cold.build.parent.exists())
+            target = Path(env["CARGO_TARGET_DIR"])
+            target.mkdir()
+            (target / "binary").touch()
+        (self.base / "passed").touch()
+        freebsd_guest.cache_command(self.root, "stage-cache")
+
+    def verify(self, key: str) -> None:
+        guest_cache_session.verify_copyback(
+            freebsd_transport.platform("14.4"),
+            self.root / "Cargo.lock",
+            self.exchange,
+            scope="main",
+            dependency_sha256="0" * 64,
+            expected_key=key,
+            build_flags_sha256="0" * 64,
+        )
+
+    def test_cold_then_warm_never_transfers_executables_or_cargo_config(self) -> None:
+        self.collect()
         self.assertFalse((self.exchange / "target").exists())
-        freebsd_guest.verify_copyback(self.root, "14.4")
-        (self.exchange / "cargo/config.toml").touch()
+        self.verify(self.key)
+        config = self.exchange / "cargo/config.toml"
+        config.touch()
         with self.assertRaisesRegex(ValueError, "unlisted"):
-            freebsd_guest.verify_copyback(self.root, "14.4")
+            self.verify(self.key)
+        config.unlink()
+        (self.base / "build").rename(self.base / "previous")
+        self.exchange.rename(self.base / "incoming")
         with freebsd_guest.guest_build(
             self.root, Mock(), "14.4", cache_hit=True
         ) as warm:
-            self.assertEqual((warm.build / ARCHIVE).read_bytes(), b"locked")
-            self.assertFalse((warm.build / "cargo/config.toml").exists())
-            self.assertFalse(Path(warm.environment["CARGO_TARGET_DIR"]).exists())
-        self.assertFalse(warm.build.parent.exists())
+            cargo = Path(warm["CARGO_HOME"])
+            self.assertEqual((cargo.parent / ARCHIVE).read_bytes(), b"locked")
+            self.assertFalse((cargo / "config.toml").exists())
+            self.assertFalse(Path(warm["CARGO_TARGET_DIR"]).exists())
+        self.assertEqual(self.base.stat().st_mode & 0o777, 0o700)
 
     def test_mismatched_guest_or_tampered_archive_fails_before_build(self) -> None:
-        archive = self.exchange / ARCHIVE
-        archive.parent.mkdir(parents=True)
-        archive.write_bytes(b"corrupt")
-        for release, reason in (
-            ("15.1", "identity mismatch"),
-            ("14.4", "invalid locked archive"),
-        ):
-            with (
-                self.subTest(release=release),
-                self.assertRaisesRegex(ValueError, reason),
-            ):
-                with freebsd_guest.guest_build(
-                    self.root, Mock(), release, cache_hit=True
-                ):
-                    self.fail("invalid input reached build")
+        self.collect()
+        with self.assertRaisesRegex(ValueError, "staged key"):
+            self.verify(self.key + "stale")
+        (self.exchange / ARCHIVE).write_bytes(b"wrong!")
+        with self.assertRaisesRegex(ValueError, "cache file mismatch"):
+            self.verify(self.key)
+        with self.assertRaisesRegex(ValueError, "guest release changed"):
+            with freebsd_guest.guest_build(self.root, Mock(), "15.1", cache_hit=True):
+                self.fail("mismatched release reached suite")
 
     def test_failed_suite_keeps_diagnostics_and_cannot_publish(self) -> None:
         result = self.root / "result.json"
         runner = TestRunner(self.root / "test.log")
         with freebsd_guest.guest_build(
             self.root, runner.runner, "14.4", cache_hit=False
-        ) as guest:
+        ):
             with patch.object(
                 runner, "platform_ci", side_effect=RuntimeError("suite failed")
             ):
                 self.assertFalse(runner.platform_ci_vm(result))
-        self.assertFalse(guest.build.parent.exists())
+        with self.assertRaisesRegex(ValueError, "missing successful"):
+            freebsd_guest.cache_command(self.root, "stage-cache")
         self.assertFalse(self.exchange.exists())
         with self.assertRaises(RuntimeError):
             runner.verify_platform_ci_result(result)
@@ -114,3 +137,43 @@ class GuestCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disagrees"):
             with freebsd_guest.guest_build(self.root, Mock(), "14.4", cache_hit=True):
                 self.fail("missing cache reached suite")
+
+
+class HostBoundaryTests(unittest.TestCase):
+    def test_host_requires_matching_restore_and_collects_both_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock()
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "15.1")
+            with self.assertRaisesRegex(ValueError, "disagrees"):
+                host.execute(True)
+            runner.run.assert_not_called()
+            runner.run.side_effect = [RuntimeError("guest failed"), None]
+            with self.assertRaisesRegex(RuntimeError, "guest failed"):
+                host.execute(False)
+            run, copy = (call.args[0] for call in runner.run.call_args_list)
+            self.assertIn("platform-ci-vm", run)
+            self.assertIn("miss", run)
+            self.assertEqual(copy[0], "rsync")
+            for suffix in (".log", ".result.json"):
+                self.assertIn(
+                    f"freebsd:/tmp/pkthere-ci/source/.artifacts/freebsd-15.1{suffix}",
+                    copy,
+                )
+
+    def test_validation_cannot_publish_cache(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request"),
+        ):
+            runner = Mock()
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.4")
+            with self.assertRaisesRegex(ValueError, "cold main"):
+                host.collect("key", "digest")
+            runner.run.assert_not_called()
+
+    def test_missing_source_marker_blocks_key_generation(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(ValueError, "source authority"),
+        ):
+            freebsd_guest.cache_command(Path(tmp), "archive-key")

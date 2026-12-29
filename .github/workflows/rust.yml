@@ -419,28 +419,35 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Prepare FreeBSD guest
+        id: guest
+        uses: ./verified_tooling/.github/actions/freebsd
+        with:
+          release: ${{ matrix.release }}
+          arch: x86_64
+          python: "3.13"
+
+      - name: Stage FreeBSD checkout
+        id: staged
+        run: >-
+          python -m ci.pkthere_ci freebsd-stage
+          --guest-release ${{ matrix.release }}
+          --log freebsd-stage.log
+
       - name: Restore FreeBSD Cargo cache
         id: freebsd-cargo-cache
         uses: actions/cache/restore@v6
         with:
-          path: .freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate
-          key: freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}
+          path: .freebsd-cache
+          key: ${{ steps.staged.outputs.key }}
 
       - name: Run canonical FreeBSD platform lifecycle
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
-        with:
-          release: ${{ matrix.release }}
-          sync: rsync
-          copyback: true
-          disable-cache: true
-          # The base guest has pkg but no Python interpreter.
-          prepare: pkg install -y bash git python313 rust
-          run: >-
-            python3.13 -B -m ci.pkthere_ci platform-ci-vm
-            --guest-release ${{ matrix.release }}
-            --cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
-            --log freebsd-${{ matrix.release }}.log
-            --result freebsd-${{ matrix.release }}.result.json
+        run: >-
+          python -m ci.pkthere_ci platform-ci-vm
+          --guest-release ${{ matrix.release }}
+          --cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
+          --log freebsd-${{ matrix.release }}.log
+          --result freebsd-${{ matrix.release }}.result.json
 
       - name: Upload FreeBSD socket reality evidence
         if: always()
@@ -461,9 +468,18 @@ jobs:
           --log freebsd-${{ matrix.release }}-result-check.log
           --result freebsd-${{ matrix.release }}.result.json
 
+      - name: Collect FreeBSD dependencies
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
+        run: >-
+          python -m ci.pkthere_ci freebsd-collect
+          --guest-release ${{ matrix.release }}
+          --archive-key ${{ steps.staged.outputs.key }}
+          --dependency-digest ${{ steps.staged.outputs.digest }}
+          --log freebsd-collect.log
+
       - name: Save FreeBSD Cargo cache
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: .freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate
-          key: freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}
+          path: .freebsd-cache
+          key: ${{ steps.staged.outputs.key }}
