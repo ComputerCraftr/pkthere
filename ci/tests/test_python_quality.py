@@ -19,12 +19,31 @@ from ci.pkthere_ci.ci_commands import (
     quality_yaml_install,
 )
 from ci.pkthere_ci.ci_tool_versions import load_ci_tool_versions
+from ci.pkthere_ci.command_runner import CommandResult
 from verified_tooling.quality import python_quality as shared_quality
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class SharedPythonQualityTests(unittest.TestCase):
+    def test_layout_owner_requires_execution_from_the_policy_harness(self) -> None:
+        inventory = QualityInventory.from_paths(
+            ("one.rs", "one.py", "one.toml", "one.yml")
+        )
+        (layout,) = (
+            step
+            for step in quality_commands(ROOT, inventory, python=sys.executable)
+            if step.arguments[:2] == ("cargo", "test")
+        )
+        name = "source_layout_policy_engine_is_self_consistent"
+        self.assertIn(name, layout.arguments)
+        self.assertNotIn("--nocapture", layout.arguments)
+        header = "    Running tests\\policy.rs (target\\debug\\policy.exe)\n"
+        stdout = f"running 1 test\ntest {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.03s\n"
+        layout.verify_execution(CommandResult(layout.arguments, 0, stdout, header, 0.1))
+        with self.assertRaises(ValueError):
+            layout.verify_execution(CommandResult(layout.arguments, 0, "", header, 0.1))
+
     def test_one_inventory_preserves_deep_paths_and_rejects_empty_or_duplicate_inputs(
         self,
     ) -> None:

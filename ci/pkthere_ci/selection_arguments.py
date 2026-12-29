@@ -18,11 +18,12 @@ class CargoArgumentMixin:
     target_name: str | None
     package: str
 
-    def harness_arguments(self) -> tuple[str, ...]:
+    def harness_arguments(self, *, capture: bool = False) -> tuple[str, ...]:
         arguments = [self.test_name, "--exact"]
         if self.ignored:
             arguments.append("--ignored")
-        arguments.append("--nocapture")
+        if not capture:
+            arguments.append("--nocapture")
         return tuple(arguments)
 
     def cargo_arguments(self) -> tuple[str, ...]:

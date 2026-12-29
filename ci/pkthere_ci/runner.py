@@ -164,13 +164,10 @@ class TestRunner:
     def release_stress(self) -> None:
         executable_name = self.platform.executable_name("pkthere")
         test_app_bin = ROOT / "target" / AUTHORITY_PROFILE_NAME / executable_name
-        for command in release_stress_commands():
-            self._run(
-                command.label,
-                command.arguments,
-                timeout_seconds=command.timeout_seconds,
-                environment_overrides={"TEST_APP_BIN": str(test_app_bin)},
-            )
+        self._run_commands(
+            release_stress_commands(),
+            environment_overrides={"TEST_APP_BIN": str(test_app_bin)},
+        )
 
     def ci_tool_outputs(self) -> None:
         output_name = os.environ.get("GITHUB_OUTPUT")
@@ -193,13 +190,20 @@ class TestRunner:
     def alpine_runtime(self) -> None:
         self._run_commands(alpine_runtime_commands())
 
-    def _run_commands(self, commands: tuple[CommandSpec, ...]) -> None:
+    def _run_commands(
+        self,
+        commands: tuple[CommandSpec, ...],
+        *,
+        environment_overrides: Mapping[str, str] | None = None,
+    ) -> None:
         for command in commands:
-            self._run(
+            result = self._run(
                 command.label,
                 command.arguments,
                 timeout_seconds=command.timeout_seconds,
+                environment_overrides=environment_overrides,
             )
+            command.verify_execution(result)
 
     def native(
         self,
@@ -477,16 +481,9 @@ class TestRunner:
         ):
             raise ValueError("duplicate stress execution owner")
         for selection in stress_selections:
-            # Keep libtest capture enabled. Otherwise child diagnostics can
-            # interleave with the one required outcome on the receipt stream.
-            command_args = tuple(
-                arg
-                for arg in selection.executable_arguments(str(stress_executable))
-                if arg != "--nocapture"
-            )
             stress_result = self._run(
                 f"Optimized authority stress: {selection.evidence_id}",
-                command_args,
+                (str(stress_executable), *selection.harness_arguments(capture=True)),
                 environment=runtime_environment,
             )
             verify_binary(

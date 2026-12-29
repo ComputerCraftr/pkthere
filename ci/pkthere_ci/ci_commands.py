@@ -6,9 +6,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from verified_tooling.ci_plan.workspace import cargo_harness, verify_binary
 from verified_tooling.process import python_process
 
 from .ci_tool_versions import load_ci_tool_versions
+from .command_runner import CommandResult
+from .test_manifest import NATIVE_AUTHORITY_STRESS_TESTS
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
 
 WORKSPACE_TARGETS = ("--workspace", "--lib", "--bins", "--tests")
@@ -29,6 +32,35 @@ class CommandSpec:
     label: str
     arguments: tuple[str, ...]
     timeout_seconds: float = ARTIFACT_BUILD_TIMEOUT_SECONDS
+    exact_test: tuple[str, str] | None = None
+
+    def verify_execution(self, result: CommandResult) -> None:
+        if self.exact_test is None:
+            return
+        source, case = self.exact_test
+        output = cargo_harness(result.stdout, result.stderr, result.returncode)
+        header = output.partition("\n")[0].lstrip().replace("\\", "/")
+        if not header.startswith(f"Running {source} ("):
+            raise ValueError(f"unexpected Cargo harness for {case}")
+        verify_binary(result.stdout, result.returncode, frozenset({case}))
+
+    @classmethod
+    def integration_test(
+        cls,
+        label: str,
+        prefix: tuple[str, ...],
+        target: str,
+        case: str,
+        *,
+        ignored: bool = False,
+    ) -> CommandSpec:
+        # The two selected integration targets use Cargo's tests/<target>.rs convention.
+        flags = ("--ignored",) if ignored else ()
+        return cls(
+            label,
+            (*prefix, "--color=never", "--test", target, "--", case, "--exact", *flags),
+            exact_test=(f"tests/{target}.rs", case),
+        )
 
 
 @dataclass(frozen=True)
@@ -214,27 +246,22 @@ def authority_test_command() -> tuple[str, ...]:
 
 
 def release_stress_commands() -> tuple[CommandSpec, ...]:
-    prefix = (
-        "cargo",
-        "test",
-        "--locked",
-        *AUTHORITY_PROFILE,
-        *AUTHORITY_FEATURE,
-        "--test",
-        "stress",
-    )
+    (owner,) = NATIVE_AUTHORITY_STRESS_TESTS
+    if owner.target_flag != "--test" or not owner.target_name or not owner.ignored:
+        raise ValueError(
+            "release stress requires an explicit ignored integration owner"
+        )
     return (
-        CommandSpec("Build release authority stress target", (*prefix, "--no-run")),
         CommandSpec(
+            "Build release authority stress target",
+            ("cargo", *authority_stress_build_arguments()),
+        ),
+        CommandSpec.integration_test(
             "Execute release authority stress owner",
-            (
-                *prefix,
-                "stress_test_ipv4",
-                "--",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ),
+            ("cargo", "test", "--locked", *AUTHORITY_PROFILE, *AUTHORITY_FEATURE),
+            owner.target_name,
+            owner.test_name,
+            ignored=owner.ignored,
         ),
     )
 
@@ -359,19 +386,11 @@ def quality_commands(
                     *inventory.yaml,
                 ),
             ),
-            CommandSpec(
+            CommandSpec.integration_test(
                 "Enforce repository-wide source layout",
-                (
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "--test",
-                    "policy",
-                    "source_layout_policy_engine_is_self_consistent",
-                    "--",
-                    "--exact",
-                    "--nocapture",
-                ),
+                ("cargo", "test", "--locked"),
+                "policy",
+                "source_layout_policy_engine_is_self_consistent",
             ),
             CommandSpec(
                 "Check workflow YAML style",

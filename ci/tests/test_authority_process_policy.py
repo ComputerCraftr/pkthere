@@ -24,6 +24,8 @@ from ci.pkthere_ci.test_manifest import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+STRESS_OUTPUT = "running 1 test\ntest stress_test_ipv4 ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s\n"
+STRESS_HEADER = "    Running tests/stress.rs (target/release-debug/deps/stress-abc)\n"
 
 
 def authority_result_for(
@@ -377,13 +379,11 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
             )
         )
         mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("cargo", "test"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
+        mocked_runner.run.side_effect = [
+            CommandResult(commands[0].arguments, 0, "", "", 0.1),
+            CommandResult(commands[1].arguments, 0, STRESS_OUTPUT, STRESS_HEADER, 0.1),
+        ]
+        self.assertNotIn("--nocapture", commands[1].arguments)
         with tempfile.TemporaryDirectory() as temporary:
             runner = TestRunner(
                 Path(temporary) / "stress.log",
@@ -396,3 +396,34 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
                 invocation.kwargs["env"]["TEST_APP_BIN"],
                 str(ROOT / "target" / AUTHORITY_PROFILE_NAME / expected_name),
             )
+
+    def test_release_stress_rejects_unproven_zero_exit(self) -> None:
+        valid, header = STRESS_OUTPUT, STRESS_HEADER
+        for stdout, stderr in (
+            ("", header),
+            (valid, ""),
+            (valid, header * 2),
+            (valid, header.replace("stress.rs", "other.rs")),
+            (valid.replace("stress_test_ipv4", "decoy"), header),
+            (valid.replace("... ok", "... ignored"), header),
+            (valid.replace("1 passed", "0 passed"), header),
+            (
+                valid.replace(
+                    "test result:", "test stress_test_ipv4 ... ok\ntest result:"
+                ),
+                header,
+            ),
+        ):
+            with (
+                self.subTest(stdout=stdout, stderr=stderr),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                mock = Mock(spec=CommandRunner)
+                mock.run.return_value = CommandResult(
+                    ("cargo", "test"), 0, stdout, stderr, 0.1
+                )
+                runner = TestRunner(
+                    Path(folder) / "log", runner=cast(CommandRunner, mock)
+                )
+                with self.assertRaises(ValueError):
+                    runner.release_stress()
