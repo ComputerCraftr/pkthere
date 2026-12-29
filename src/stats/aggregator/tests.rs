@@ -151,3 +151,51 @@ fn supervisor_wakes_collector_even_if_worker_started_flush_before_shutdown() {
     assert_eq!(aggregator.shared.begin_final_flush(), generation);
     assert!(!stats.final_flush_incomplete());
 }
+
+#[test]
+fn expired_final_wait_retains_delta_published_after_the_last_drain() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let mut recorder = stats.recorder(0);
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    aggregator.drain_all().unwrap();
+    recorder.update_at(Instant::now(), |snapshot| snapshot.c2u.pkts = 3);
+    recorder.flush();
+    drop(recorder);
+    aggregator.drain_until_final_marker(Instant::now()).unwrap();
+    assert!(stats.final_flush_incomplete());
+    assert_eq!(
+        aggregator.snapshot.c2u.pkts, 3,
+        "lost published stats at shutdown"
+    );
+    aggregator.drain_all().unwrap();
+    assert_eq!(aggregator.snapshot.c2u.pkts, 3);
+    assert_eq!(
+        aggregator.shared.producers[0].acknowledged_generation_for_test(),
+        0
+    );
+}
+
+#[test]
+fn abandonment_between_drain_and_completion_retains_the_final_queue() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let mut recorder = stats.recorder(0);
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    let generation = recorder.begin_final_flush();
+    aggregator.drain_all().unwrap();
+    assert!(!aggregator.finish_if_acknowledged(generation).unwrap());
+    let capacity = super::super::publication::STATS_PUBLICATION_QUEUE_CAPACITY;
+    for _ in 0..capacity {
+        recorder.update_at(Instant::now(), |snapshot| snapshot.u2c.pkts = 1);
+        recorder.flush();
+    }
+    drop(recorder);
+    assert!(aggregator.finish_if_acknowledged(generation).unwrap());
+    assert_eq!(aggregator.snapshot.u2c.pkts, capacity as u64);
+    assert_eq!(
+        aggregator.shared.producers[0].acknowledged_generation_for_test(),
+        0
+    );
+    assert!(stats.final_flush_incomplete());
+}

@@ -1,6 +1,7 @@
 use super::finality_core::AcceptedStatsPublication;
 use super::publication::{
-    EnabledStats, STATS_CONTROL_FALLBACK, StatsAggregatorBootstrap, StatsControl, StatsProducer,
+    EnabledStats, STATS_CONTROL_FALLBACK, STATS_PUBLICATION_QUEUE_CAPACITY,
+    StatsAggregatorBootstrap, StatsControl, StatsProducer,
 };
 use super::{Snapshot, Stats};
 use crate::flow_state::FlowRuntimeState;
@@ -133,7 +134,7 @@ impl StatsAggregator {
         let generation = self.shared.begin_final_flush();
         while Instant::now() < deadline {
             self.drain_all()?;
-            if self.shared.all_live_producers_acknowledged(generation)? {
+            if self.finish_if_acknowledged(generation)? {
                 return Ok(());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -149,6 +150,25 @@ impl StatsAggregator {
         self.shared
             .final_flush_incomplete
             .store(true, Ordering::Release);
+        self.collect_final_publications()
+    }
+
+    fn finish_if_acknowledged(&mut self, generation: u64) -> Result<bool, RuntimeFailure> {
+        if !self.shared.all_live_producers_acknowledged(generation)? {
+            return Ok(false);
+        }
+        // A producer can publish and abandon between drain_all and the
+        // acquire above. Abandonment has no marker to force a drain.
+        self.collect_final_publications()?;
+        Ok(true)
+    }
+
+    // Never wait or rearm here. Even if a producer is still active at the
+    // deadline, take at most one queue capacity and retain the timeout.
+    fn collect_final_publications(&mut self) -> Result<(), RuntimeFailure> {
+        for (producer, last) in self.shared.producers.iter().zip(&mut self.last_sequences) {
+            Self::drain_available(producer, last, &mut self.snapshot)?;
+        }
         Ok(())
     }
 
@@ -160,19 +180,19 @@ impl StatsAggregator {
     }
 
     fn drain_producer(&mut self, index: usize) -> Result<(), RuntimeFailure> {
-        let producer = self
-            .shared
-            .producers
-            .get(index)
-            .ok_or_else(|| {
-                RuntimeFailure::fatal(format_args!(
-                    "stats control referenced unknown producer {index}"
-                ))
-            })
-            .map(Arc::clone)?;
+        let producer = self.shared.producers.get(index).ok_or_else(|| {
+            RuntimeFailure::fatal(format_args!(
+                "stats control referenced unknown producer {index}"
+            ))
+        })?;
+        let Some(last) = self.last_sequences.get_mut(index) else {
+            return Err(RuntimeFailure::fatal(format_args!(
+                "stats producer {index} has no sequence slot"
+            )));
+        };
         loop {
             let observed_generation = producer.ready_generation();
-            self.drain_available(index, &producer)?;
+            Self::drain_available(producer, last, &mut self.snapshot)?;
             if !producer.rearm_notification(observed_generation) {
                 return Ok(());
             }
@@ -180,18 +200,16 @@ impl StatsAggregator {
     }
 
     fn drain_available(
-        &mut self,
-        index: usize,
         producer: &StatsProducer,
+        last: &mut u64,
+        snapshot: &mut Snapshot,
     ) -> Result<(), RuntimeFailure> {
-        let Some(last) = self.last_sequences.get_mut(index) else {
-            return Err(RuntimeFailure::fatal(format_args!(
-                "stats producer {index} has no sequence slot"
-            )));
-        };
-        while let Some(publication) = producer.accept_next(last)? {
+        for _ in 0..STATS_PUBLICATION_QUEUE_CAPACITY {
+            let Some(publication) = producer.accept_next(last)? else {
+                break;
+            };
             if let AcceptedStatsPublication::Delta(delta) = publication {
-                Stats::merge_snapshot(&mut self.snapshot, delta);
+                Stats::merge_snapshot(snapshot, delta);
             }
         }
         Ok(())
