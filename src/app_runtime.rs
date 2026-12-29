@@ -27,6 +27,8 @@ pub(super) struct AppRuntime {
     stats_aggregator: Option<crate::stats::StatsAggregatorBootstrap>,
     shutdown: Arc<ShutdownController>,
     supervisor_events: Option<crate::runtime_support::SupervisorEventReceiver>,
+    #[cfg(unix)]
+    signals: Option<crate::runtime_support::ShutdownSignals>,
     flow_states: Vec<Arc<FlowRuntimeState>>,
     flow_claims: Option<Arc<FlowClaimTable>>,
     global_sync_pacer: Option<Arc<GlobalSyncPacer>>,
@@ -88,7 +90,7 @@ pub(super) fn initialize() -> io::Result<AppRuntime> {
     let (stats, stats_aggregator) = Stats::bootstrap(worker_thread_count, stats_enabled)?;
     let stats = Arc::new(stats);
     let supervised_slots = worker_thread_count
-        .checked_add(4)
+        .checked_add(4 + usize::from(cfg!(unix)))
         .ok_or_else(|| io::Error::other("supervised thread count exceeds usize"))?;
     let (shutdown, supervisor_events) =
         ShutdownController::bootstrap(supervised_slots, stats.shutdown_wake())?;
@@ -102,6 +104,9 @@ pub(super) fn initialize() -> io::Result<AppRuntime> {
                 (1_000_000_000u64 / u64::from(cfg.icmp_sync_pps)).max(1),
             )))
         });
+    #[cfg(unix)]
+    let signals = crate::runtime_support::ShutdownSignals::register()?;
+    #[cfg(not(unix))]
     install_shutdown_handler(&shutdown)?;
     Ok(AppRuntime {
         cfg,
@@ -110,6 +115,8 @@ pub(super) fn initialize() -> io::Result<AppRuntime> {
         stats_aggregator,
         shutdown,
         supervisor_events: Some(supervisor_events),
+        #[cfg(unix)]
+        signals: Some(signals),
         flow_states,
         flow_claims,
         global_sync_pacer,
@@ -397,6 +404,7 @@ fn create_flow_states(cfg: &RuntimeConfig, worker_count: usize) -> Vec<Arc<FlowR
     }
 }
 
+#[cfg(not(unix))]
 fn install_shutdown_handler(shutdown: &Arc<ShutdownController>) -> io::Result<()> {
     let shutdown = Arc::clone(shutdown);
     ctrlc::set_handler(move || shutdown.request_graceful(130))
@@ -423,6 +431,10 @@ pub(super) fn spawn_threads(
         .then(|| Arc::new(SharedIcmpSequenceState::new()));
     let mut sequence_states = Vec::with_capacity(runtime.sock_mgrs.len() * 2);
     let startup = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        supervisor.spawn_signal_listener(runtime.signals.take().ok_or_else(|| {
+            io::Error::other("shutdown signal registration was already consumed")
+        })?)?;
         for (idx, manager) in runtime.sock_mgrs.iter().enumerate() {
             let client_state = shared_client
                 .clone()

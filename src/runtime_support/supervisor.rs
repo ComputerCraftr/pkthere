@@ -41,6 +41,8 @@ impl ThreadSupervisor {
             threads: Vec::new(),
             // Slot zero belongs to the main/supervisor control path.
             next_slot: 1,
+            #[cfg(unix)]
+            signal_wait: None,
         }
     }
 
@@ -217,6 +219,9 @@ impl ThreadSupervisor {
         deadline: Instant,
         emergency: &impl EmergencyFailureSource,
     ) -> bool {
+        // Graceful and partial-start failure paths both publish before joining.
+        #[cfg(unix)]
+        drop(self.signal_wait.take());
         while Instant::now() < deadline {
             self.shutdown.observe_emergency(emergency);
             let mut all_completed = true;

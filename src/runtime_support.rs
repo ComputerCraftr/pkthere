@@ -321,6 +321,8 @@ pub(crate) enum ThreadRole {
     Watchdog,
     Reresolver,
     StatsPrinter,
+    #[cfg(unix)]
+    SignalListener,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -931,8 +933,16 @@ pub(crate) struct ThreadSupervisor {
     >,
     threads: Vec<SupervisedThread>,
     next_slot: usize,
+    #[cfg(unix)]
+    signal_wait: Option<signals::SignalWait>,
 }
 
+#[cfg(all(test, unix, not(loom), not(miri)))]
+mod signal_tests;
+#[cfg(unix)]
+mod signals;
+#[cfg(unix)]
+pub(crate) use signals::ShutdownSignals;
 mod supervisor;
 
 pub(crate) fn immediate_exit(status: i32) -> ! {
