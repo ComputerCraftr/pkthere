@@ -304,6 +304,7 @@ impl FlowRuntimeState {
     }
 
     #[inline]
+    #[cfg(test)]
     pub(crate) fn try_complete_upstream_reply_id_negotiation_send(
         &self,
         lease: ReplyIdControlSendLease,
@@ -311,6 +312,20 @@ impl FlowRuntimeState {
         sent: bool,
         completed_at: Instant,
     ) -> Result<ReplyIdControlSendCompletion, ReplyIdHandshakeInvariantError> {
+        complete_handshake_control_send(&self.sessions, lease, sequence, sent, completed_at).0
+    }
+
+    #[inline]
+    pub(crate) fn try_complete_upstream_reply_id_negotiation_send_with_deferred(
+        &self,
+        lease: ReplyIdControlSendLease,
+        sequence: u16,
+        sent: bool,
+        completed_at: Instant,
+    ) -> (
+        Result<ReplyIdControlSendCompletion, ReplyIdHandshakeInvariantError>,
+        Option<super::DeferredPeerControl>,
+    ) {
         complete_handshake_control_send(&self.sessions, lease, sequence, sent, completed_at)
     }
 
@@ -328,36 +343,10 @@ impl FlowRuntimeState {
     ) -> ReplyIdControlSendCompletion {
         let result =
             complete_handshake_control_send(&self.sessions, lease, sequence, sent, completed_at)
+                .0
                 .expect("test control-send accounting must remain internally coherent");
         self.invalidate_maintenance_after_control_send();
         result
-    }
-
-    pub(crate) fn complete_deferred_upstream_control_response(
-        &self,
-        session_id: SessionId,
-        sequence: u16,
-        sent: bool,
-    ) -> Option<super::DeferredPeerControl> {
-        let mut sessions =
-            crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
-        let index = sessions
-            .upstream_recovery
-            .upstream_deferred_peer_controls
-            .iter()
-            .position(|deferred| {
-                matches!(
-                    deferred,
-                    super::DeferredPeerControl::ResetRequired { control, .. }
-                        if control.rejected_session() == session_id
-                            && control.rejected_sequence() == sequence
-                )
-            })?;
-        let deferred = sessions
-            .upstream_recovery
-            .upstream_deferred_peer_controls
-            .remove(index)?;
-        sent.then_some(deferred)
     }
 
     pub(crate) fn record_upstream_negotiation_sequence(
@@ -373,16 +362,21 @@ impl FlowRuntimeState {
         sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
         lease: ReplyIdControlSendLease,
         retry_at: Instant,
-    ) -> Result<(), ReplyIdHandshakeInvariantError> {
-        if let Some(orphan) =
-            release_unsequenced_handshake_control(&self.sessions, lease, retry_at)?
-        {
-            sequences.retire_outbound_sessions(&[orphan]);
-        }
+    ) -> Result<bool, ReplyIdHandshakeInvariantError> {
+        let superseded =
+            match release_unsequenced_handshake_control(&self.sessions, lease, retry_at)? {
+                handshake::UnsequencedControlRelease::Returned => false,
+                handshake::UnsequencedControlRelease::Superseded { retire_orphan } => {
+                    if let Some(orphan) = retire_orphan {
+                        sequences.retire_outbound_sessions(&[orphan]);
+                    }
+                    true
+                }
+            };
         // Another worker may have repaired the deadline while this attempt
         // was leased. Publish its immediate retry after returning ownership.
         self.invalidate_maintenance_schedule();
-        Ok(())
+        Ok(superseded)
     }
 
     #[inline]

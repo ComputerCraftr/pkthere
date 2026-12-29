@@ -59,30 +59,14 @@ impl<Flow, Protocol>
     ) -> Self::Output {
         let completed_at = Instant::now();
         let sent = send_result.is_ok();
-        let session_id = self.lease.session_id;
-        let completion = self
+        let (completion, deferred) = self
             .flow_state
-            .try_complete_upstream_reply_id_negotiation_send(
+            .try_complete_upstream_reply_id_negotiation_send_with_deferred(
                 self.lease,
                 self.control_sequence,
                 sent,
                 completed_at,
             );
-        let deferred = completion.as_ref().ok().and_then(|completion| {
-            if matches!(
-                completion,
-                crate::flow_state::ReplyIdControlSendCompletion::Stale
-                    | crate::flow_state::ReplyIdControlSendCompletion::ResetWon
-            ) {
-                None
-            } else {
-                self.flow_state.complete_deferred_upstream_control_response(
-                    session_id,
-                    self.control_sequence,
-                    sent,
-                )
-            }
-        });
         (send_result, completed_at, completion, deferred)
     }
 }
@@ -106,16 +90,16 @@ fn release_unsequenced_control_or_fatal(
     context: &mut PacketContext<'_, '_>,
     lease: crate::flow_state::ReplyIdControlSendLease,
     sequences: &SharedIcmpSequenceState,
-) {
-    let released = context.flow_state.release_unsequenced_upstream_negotiation(
+) -> bool {
+    match context.flow_state.release_unsequenced_upstream_negotiation(
         sequences,
         lease,
         Instant::now(),
-    );
-    if released.is_err() {
-        crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+    ) {
+        Ok(superseded) => superseded,
+        Err(_) => crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
             "unsequenced ICMP control lease could not be returned"
-        ));
+        )),
     }
 }
 
@@ -182,8 +166,13 @@ pub(crate) fn retry_due_upstream_negotiation(
         // can retire it in the gap and the late install resurrects a dead window.
         drop(stable_permit);
         let installed = missing.install();
-        release_unsequenced_control_or_fatal(context, lease, sequence_state);
-        installed.map_err(io::Error::other)?;
+        let superseded = release_unsequenced_control_or_fatal(context, lease, sequence_state);
+        if let Err(error) = installed {
+            if superseded {
+                return Ok(true);
+            }
+            return Err(io::Error::other(error));
+        }
         return Ok(true);
     }
     let prepared_session = match crate::net::icmp_sequence::claim_prepared_outbound_session(
@@ -194,7 +183,9 @@ pub(crate) fn retry_due_upstream_negotiation(
         Ok(prepared_session) => prepared_session,
         Err(error) => {
             drop(stable_permit);
-            release_unsequenced_control_or_fatal(context, lease, sequence_state);
+            if release_unsequenced_control_or_fatal(context, lease, sequence_state) {
+                return Ok(true);
+            }
             return Err(io::Error::other(error));
         }
     };
@@ -202,7 +193,9 @@ pub(crate) fn retry_due_upstream_negotiation(
         Ok(send_lease) => send_lease,
         Err(error) => {
             drop(stable_permit);
-            release_unsequenced_control_or_fatal(context, lease, sequence_state);
+            if release_unsequenced_control_or_fatal(context, lease, sequence_state) {
+                return Ok(true);
+            }
             return Err(error);
         }
     };
@@ -215,7 +208,9 @@ pub(crate) fn retry_due_upstream_negotiation(
     } = cached_send;
     if let Err(error) = stable_permit.validate(context.flow_state, handles) {
         release_pre_sequence_send_authorities(send_lease, Some(stable_permit));
-        release_unsequenced_control_or_fatal(context, lease, sequence_state);
+        if release_unsequenced_control_or_fatal(context, lease, sequence_state) {
+            return Ok(true);
+        }
         return Err(error);
     }
     let stable_send = match crate::worker_support::StableSendCore::new(stable_permit)
@@ -224,7 +219,9 @@ pub(crate) fn retry_due_upstream_negotiation(
     {
         Ok(stable_send) => stable_send,
         Err(error) => {
-            release_unsequenced_control_or_fatal(context, lease, sequence_state);
+            if release_unsequenced_control_or_fatal(context, lease, sequence_state) {
+                return Ok(true);
+            }
             return Err(io::Error::other(error));
         }
     };
@@ -310,7 +307,11 @@ pub(crate) fn retry_due_upstream_negotiation(
             "ICMP negotiation send lease became stale during socket I/O",
         ));
     }
-    if completion == crate::flow_state::ReplyIdControlSendCompletion::ResetWon {
+    if matches!(
+        completion,
+        crate::flow_state::ReplyIdControlSendCompletion::ResetWon
+            | crate::flow_state::ReplyIdControlSendCompletion::HandshakeAdvanced
+    ) {
         return Ok(true);
     }
     if let Some(crate::flow_state::DeferredPeerControl::ResetRequired {
@@ -325,9 +326,7 @@ pub(crate) fn retry_due_upstream_negotiation(
             observed_at + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
         )?
     {
-        return Err(io::Error::other(
-            "deferred ICMP negotiation reset no longer matched sent control evidence",
-        ));
+        context.stats.handshake_stale_ack();
     }
     Ok(true)
 }

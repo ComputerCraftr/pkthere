@@ -804,7 +804,132 @@ fn reserve_window_installation_releases_flow_read_before_allocating() {
             .remaining_outbound_sequences([retry.session_id])
             .is_some()
     );
+    assert!(
+        !state
+            .release_unsequenced_upstream_negotiation(&sequences, retry, Instant::now())
+            .unwrap()
+    );
+}
+
+#[test]
+fn acknowledged_reserve_retry_drains_deferred_reset_without_failing() {
+    use crate::flow_state::{
+        MAX_RECEIVE_SESSION_CANDIDATES, ReplyIdControlSendCompletion, ReplyIdHandshakeAck,
+    };
+    use crate::net::framing_shim::{RejectedFrameEvidence, ResetRequired};
+    use crate::net::icmp_sequence::SharedIcmpSequenceState;
+
+    let state = FlowRuntimeState::with_session_pool_size(1);
+    crate::worker_support::test_support::activate_upstream_session_for_forwarding(&state, 17);
+    let mut active = state.upstream_session_id().unwrap();
+    let sequences = SharedIcmpSequenceState::new();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+
+    // Repeat past deferred-control capacity so any leaked slot fails deferral.
+    for round in 0..=MAX_RECEIVE_SESSION_CANDIDATES {
+        assert_eq!(
+            state
+                .maintain_upstream_session_pool_until(&sequences, 2002, now, deadline)
+                .unwrap(),
+            1
+        );
+        let first = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+        let (reserve_key, reserve_id) = (first.session_key, first.session_id);
+        state
+            .record_upstream_negotiation_sequence(&first, 0)
+            .unwrap();
+        assert_eq!(
+            state.complete_upstream_reply_id_negotiation_send(first, 0, true, now),
+            ReplyIdControlSendCompletion::RetryScheduled
+        );
+        let retry_at = now + Duration::from_secs(1);
+        let retry = state
+            .lease_due_upstream_reply_id_negotiation(retry_at)
+            .unwrap();
+        state
+            .record_upstream_negotiation_sequence(&retry, 1)
+            .unwrap();
+        let reset = ResetRequired::for_evidence(
+            RejectedFrameEvidence::Negotiate {
+                candidate: reserve_key,
+                sequence: 1,
+            },
+            None,
+            std::num::NonZeroU64::new(77 + round as u64).unwrap(),
+        );
+        assert!(
+            state
+                .accept_upstream_rollover_challenge(&sequences, reset, 2002, now, deadline)
+                .unwrap(),
+            "in-flight retry reset must be deferred on round {round}"
+        );
+        assert!(matches!(
+            state.ack_upstream_reply_id_handshake(2002, reserve_id.get(), 0, None),
+            ReplyIdHandshakeAck::ReserveReady { .. }
+        ));
+        let (completion, deferred) = state
+            .try_complete_upstream_reply_id_negotiation_send_with_deferred(
+                retry, 1, true, retry_at,
+            );
+        assert_eq!(
+            completion,
+            Ok(ReplyIdControlSendCompletion::HandshakeAdvanced)
+        );
+        assert!(deferred.is_none());
+        active = state
+            .handoff_upstream_session(active, deadline)
+            .unwrap()
+            .expect("published reserve promotes cleanly");
+    }
+}
+
+#[test]
+fn rollover_challenge_marks_unsequenced_reserve_retry_release_as_superseded() {
+    use crate::net::framing_shim::{RejectedFrameEvidence, ResetRequired};
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+
+    let state = FlowRuntimeState::with_session_pool_size(2);
+    crate::worker_support::test_support::activate_upstream_session_for_forwarding(&state, 17);
+    let sequences = SharedIcmpSequenceState::new();
+    let mut sequence_cache = sequences.cache();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+    assert_eq!(
+        state
+            .maintain_upstream_session_pool_until(&sequences, 2002, now, deadline)
+            .unwrap(),
+        1
+    );
+    let first = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let (reserve_key, reserve_id) = (first.session_key, first.session_id);
+    install_outbound_request_session(&sequences, &mut sequence_cache, reserve_id).unwrap();
     state
-        .release_unsequenced_upstream_negotiation(&sequences, retry, Instant::now())
+        .record_upstream_negotiation_sequence(&first, 0)
         .unwrap();
+    state.complete_upstream_reply_id_negotiation_send(first, 0, true, now);
+
+    let retry = state
+        .lease_due_upstream_reply_id_negotiation(now + Duration::from_secs(1))
+        .unwrap();
+    let reset = ResetRequired::for_evidence(
+        RejectedFrameEvidence::Negotiate {
+            candidate: reserve_key,
+            sequence: 0,
+        },
+        None,
+        std::num::NonZeroU64::new(88).unwrap(),
+    );
+    assert!(
+        state
+            .accept_upstream_rollover_challenge(&sequences, reset, 2002, now, deadline)
+            .unwrap()
+    );
+    assert_eq!(sequences.remaining_outbound_sequences([reserve_id]), None);
+    assert!(
+        state
+            .release_unsequenced_upstream_negotiation(&sequences, retry, Instant::now())
+            .expect("superseded unsequenced retry must release cleanly"),
+        "release must report superseded so retired-window RekeyRequired is non-fatal"
+    );
 }

@@ -711,21 +711,20 @@ fn reserve_published(sessions: &FlowSessionState, lease: &ReplyIdControlSendLeas
                 .any(|entry| entry.session_key == lease.session_key))
 }
 
-pub(super) fn complete_handshake_control_send(
-    state: &SessionAuthority,
+fn complete_handshake_control_send_locked(
+    sessions: &mut FlowSessionState,
     lease: ReplyIdControlSendLease,
     sequence: u16,
     sent: bool,
     completed_at: Instant,
 ) -> Result<ReplyIdControlSendCompletion, ReplyIdHandshakeInvariantError> {
     let attempt_number = lease.attempt.number();
-    let mut sessions = crate::runtime_support::lock_authority_or_shutdown(state, "flow session");
     if sessions.control.control_lease_epoch_exhausted
         || lease.control_lease_epoch != sessions.control.control_lease_epoch
     {
         return Ok(
             if !sessions.control.control_lease_epoch_exhausted
-                && reserve_published(&sessions, &lease)
+                && reserve_published(sessions, &lease)
             {
                 ReplyIdControlSendCompletion::HandshakeAdvanced
             } else {
@@ -803,11 +802,100 @@ pub(super) fn complete_handshake_control_send(
     })
 }
 
+fn negotiate_sequence_is_in_flight(
+    sessions: &FlowSessionState,
+    session_id: SessionId,
+    sequence: u16,
+) -> bool {
+    sessions
+        .upstream_pool
+        .upstream_reserve_handshake
+        .as_ref()
+        .is_some_and(|candidate| {
+            candidate.session_key.session_id() == session_id
+                && candidate.control.sequence_in_flight(sequence)
+        })
+        || (sessions
+            .control
+            .upstream_pending_key
+            .is_some_and(|key| key.session_id() == session_id)
+            && matches!(
+                &sessions.control.upstream_reply_id_handshake,
+                ReplyIdHandshake::Pending { control, .. }
+                    if control.sequence_in_flight(sequence)
+            ))
+}
+
+fn pop_deferred_negotiate_reset(
+    sessions: &mut FlowSessionState,
+    session_id: SessionId,
+    sequence: u16,
+) -> Option<super::DeferredPeerControl> {
+    let index = sessions
+        .upstream_recovery
+        .upstream_deferred_peer_controls
+        .iter()
+        .position(|deferred| {
+            matches!(
+                deferred,
+                super::DeferredPeerControl::ResetRequired { control, .. }
+                    if control.rejected_kind()
+                        == crate::net::framing_shim::RejectedFrameKind::Negotiate
+                        && control.rejected_session() == session_id
+                        && control.rejected_sequence() == sequence
+            )
+        })?;
+    sessions
+        .upstream_recovery
+        .upstream_deferred_peer_controls
+        .remove(index)
+}
+
+pub(super) fn complete_handshake_control_send(
+    state: &SessionAuthority,
+    lease: ReplyIdControlSendLease,
+    sequence: u16,
+    sent: bool,
+    completed_at: Instant,
+) -> (
+    Result<ReplyIdControlSendCompletion, ReplyIdHandshakeInvariantError>,
+    Option<super::DeferredPeerControl>,
+) {
+    let session_id = lease.session_id;
+    let mut sessions = crate::runtime_support::lock_authority_or_shutdown(state, "flow session");
+    let completion =
+        complete_handshake_control_send_locked(&mut sessions, lease, sequence, sent, completed_at);
+    let deferred = match completion {
+        Ok(ReplyIdControlSendCompletion::RetryScheduled) => {
+            pop_deferred_negotiate_reset(&mut sessions, session_id, sequence).filter(|_| sent)
+        }
+        Ok(
+            ReplyIdControlSendCompletion::HandshakeAdvanced
+            | ReplyIdControlSendCompletion::ResetWon
+            | ReplyIdControlSendCompletion::Stale,
+        ) => {
+            // A stale lease from a prior flow must never discard a deferred
+            // reset belonging to a live in-flight attempt reusing this identity.
+            if !negotiate_sequence_is_in_flight(&sessions, session_id, sequence) {
+                let _ = pop_deferred_negotiate_reset(&mut sessions, session_id, sequence);
+            }
+            None
+        }
+        Err(_) => None,
+    };
+    (completion, deferred)
+}
+
+pub(super) enum UnsequencedControlRelease {
+    Returned,
+    Superseded { retire_orphan: Option<SessionId> },
+}
+
 pub(super) fn release_unsequenced_handshake_control(
     state: &SessionAuthority,
     lease: ReplyIdControlSendLease,
     retry_at: Instant,
-) -> Result<Option<SessionId>, ReplyIdHandshakeInvariantError> {
+) -> Result<UnsequencedControlRelease, ReplyIdHandshakeInvariantError> {
     let mut sessions = crate::runtime_support::lock_authority_or_shutdown(state, "flow session");
     if sessions.control.control_lease_epoch_exhausted
         || lease.control_lease_epoch != sessions.control.control_lease_epoch
@@ -830,7 +918,9 @@ pub(super) fn release_unsequenced_handshake_control(
                     .map(|entry| entry.session_key),
             )
             .any(|key| key.session_id() == lease.session_id);
-        return Ok((!retained).then_some(lease.session_id));
+        return Ok(UnsequencedControlRelease::Superseded {
+            retire_orphan: (!retained).then_some(lease.session_id),
+        });
     }
     if lease.generation_advance {
         let advance = sessions
@@ -844,7 +934,7 @@ pub(super) fn release_unsequenced_handshake_control(
         return advance
             .control
             .release_unsequenced(lease.attempt, retry_at)
-            .map(|()| None);
+            .map(|()| UnsequencedControlRelease::Returned);
     }
     if lease.reserve {
         let candidate = sessions
@@ -856,21 +946,23 @@ pub(super) fn release_unsequenced_handshake_control(
         return candidate
             .control
             .release_unsequenced(lease.attempt, retry_at)
-            .map(|()| None);
+            .map(|()| UnsequencedControlRelease::Returned);
     }
     match &mut sessions.control.upstream_reply_id_handshake {
         ReplyIdHandshake::Pending {
             instance, control, ..
         } if *instance == lease.session_id.get() => control
             .release_unsequenced(lease.attempt, retry_at)
-            .map(|()| None),
+            .map(|()| UnsequencedControlRelease::Returned),
         ReplyIdHandshake::Committing { instance, .. }
         | ReplyIdHandshake::Sending { instance, .. }
         | ReplyIdHandshake::AckedRetryable { instance, .. }
         | ReplyIdHandshake::Acked { instance }
             if *instance == lease.session_id.get() =>
         {
-            Ok(None)
+            Ok(UnsequencedControlRelease::Superseded {
+                retire_orphan: None,
+            })
         }
         _ => Err(ReplyIdHandshakeInvariantError),
     }
