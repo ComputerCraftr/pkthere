@@ -917,3 +917,59 @@ fn reset_during_reserve_installation_retires_only_the_late_window() {
     assert_eq!(sequences.remaining_outbound_sequences([late]), None);
     assert!(sequences.remaining_outbound_sequences([active]).is_some());
 }
+
+#[test]
+fn delayed_reserve_retry_return_survives_handoff_and_control_reuse() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+
+    let state = FlowRuntimeState::with_session_pool_size(1);
+    activate_upstream_session(&state, 17);
+    let active = state.upstream_session_id().unwrap();
+    let sequences = SharedIcmpSequenceState::new();
+    let mut cache = sequences.cache();
+    state.maintain_upstream_session_pool(2002).unwrap();
+    let now = Instant::now();
+    let first = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let promoted = first.session_id;
+    install_outbound_request_session(&sequences, &mut cache, promoted).unwrap();
+    state
+        .record_upstream_negotiation_sequence(&first, 11)
+        .unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(first, 11, true, now),
+        ReplyIdControlSendCompletion::RetryScheduled
+    );
+    let retry = state
+        .lease_due_upstream_reply_id_negotiation(now + Duration::from_secs(1))
+        .unwrap();
+
+    // A failed socket admission releases the flow reader before returning the
+    // unsequenced retry. Let the first ACK, handoff and next lease win that gap.
+    assert!(matches!(
+        state.ack_upstream_reply_id_handshake(2002, promoted.get(), 11, None),
+        ReplyIdHandshakeAck::ReserveReady { .. }
+    ));
+    assert_eq!(
+        state
+            .handoff_upstream_session(active, now + Duration::from_secs(3))
+            .unwrap(),
+        Some(promoted)
+    );
+    state.maintain_upstream_session_pool(2002).unwrap();
+    let next = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    assert_ne!(next.session_id, promoted);
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, retry, Instant::now())
+        .expect("promoted reserve still owns its transmit window");
+    assert!(sequences.remaining_outbound_sequences([promoted]).is_some());
+    assert_eq!(state.upstream_session_id(), Some(promoted));
+    state
+        .record_upstream_negotiation_sequence(&next, 12)
+        .unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(next, 12, true, Instant::now()),
+        ReplyIdControlSendCompletion::RetryScheduled
+    );
+}
