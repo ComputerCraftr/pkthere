@@ -2,6 +2,7 @@ use super::{
     BoundedFailureMessage, RuntimeFailure, ShutdownController, ThreadOutcome, ThreadRole,
     ThreadSupervisor, WaitAuthorityWake, lock_authority,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -342,4 +343,104 @@ fn poisoned_authority_returns_typed_error_without_recovered_mutation() {
         .is_err()
     );
     assert!(lock_authority(&authority, "test authority").is_err());
+}
+
+#[test]
+fn expired_supervisor_deadline_overrides_graceful_status() {
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).unwrap();
+    let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    let release = Arc::new(Barrier::new(2));
+    let worker = Arc::clone(&release);
+    supervisor
+        .spawn(ThreadRole::Watchdog, "deadline".into(), move || {
+            worker.wait();
+            Ok(())
+        })
+        .unwrap();
+    shutdown.request_graceful(0);
+    let transaction = shutdown.begin_supervision().unwrap();
+    let result = transaction.complete(|| supervisor.finish(Instant::now()));
+    release.wait();
+    assert_eq!(result, (false, 1));
+    assert!(matches!(
+        shutdown.primary_fatal_outcome(),
+        Some(ThreadOutcome::Failed(_))
+    ));
+}
+
+struct ObserveTerminalOnDrop(Arc<ShutdownController>, Arc<AtomicBool>);
+
+impl Drop for ObserveTerminalOnDrop {
+    fn drop(&mut self) {
+        self.1
+            .store(self.0.terminal_outcome(1).is_some(), Ordering::Release);
+    }
+}
+
+#[test]
+fn panic_payload_retirement_observes_published_worker_terminal() {
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).unwrap();
+    let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    let retired = Arc::new(AtomicBool::new(false));
+    let payload = ObserveTerminalOnDrop(Arc::clone(&shutdown), Arc::clone(&retired));
+    supervisor
+        .spawn(
+            ThreadRole::Watchdog,
+            "payload-retirement".into(),
+            move || std::panic::panic_any(payload),
+        )
+        .unwrap();
+    assert!(supervisor.finish(Instant::now() + Duration::from_secs(1)));
+    assert!(retired.load(Ordering::Acquire));
+    assert!(matches!(
+        shutdown.terminal_outcome(1),
+        Some(ThreadOutcome::Panicked(_))
+    ));
+    assert_eq!(shutdown.exit_status(), Some(1));
+}
+
+#[test]
+fn cleanup_panic_payload_retires_after_terminal_and_overrides_graceful_status() {
+    let shutdown = ShutdownController::new(2).unwrap();
+    shutdown.request_graceful(0);
+    let retired = Arc::new(AtomicBool::new(false));
+    let payload = ObserveTerminalOnDrop(Arc::clone(&shutdown), Arc::clone(&retired));
+    let worker =
+        shutdown.begin_worker_termination(1, ThreadRole::Watchdog, ThreadOutcome::Completed);
+    worker.complete(&mut (), |_| std::panic::panic_any(payload));
+    assert!(retired.load(Ordering::Acquire));
+    assert!(matches!(
+        shutdown.primary_fatal_outcome(),
+        Some(ThreadOutcome::Panicked(_))
+    ));
+    assert_eq!(shutdown.exit_status(), Some(1));
+}
+
+#[test]
+fn supervisor_does_not_run_a_post_terminal_panic_destructor() {
+    struct JoinPanicProbe;
+
+    impl Drop for JoinPanicProbe {
+        fn drop(&mut self) {
+            panic!("post-terminal destructor executed on supervisor");
+        }
+    }
+
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).unwrap();
+    let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    shutdown.request_graceful(0);
+    let worker = Arc::clone(&shutdown);
+    let role = ThreadRole::Watchdog;
+    supervisor.threads.push(super::SupervisedThread {
+        slot: 1,
+        role,
+        handle: Some(thread::spawn(move || {
+            worker
+                .begin_worker_termination(1, role, ThreadOutcome::Completed)
+                .complete(&mut (), |_| {});
+            std::panic::panic_any(JoinPanicProbe);
+        })),
+    });
+    assert!(supervisor.finish(Instant::now() + Duration::from_secs(1)));
+    assert_eq!(shutdown.exit_status(), Some(1));
 }

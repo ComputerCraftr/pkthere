@@ -132,6 +132,9 @@ impl ThreadSupervisor {
         let handle = thread::Builder::new().name(name).spawn(move || {
             let begin_error = audit_identity
                 .and_then(|identity| thread_shutdown.audit_workers.begin(slot, identity).err());
+            // A user-defined panic payload may block or panic in Drop. Keep it
+            // on the supervised thread until the slot and all wakes are visible.
+            let mut run_panic = None;
             let mut outcome = if let Some(error) = begin_error {
                 ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
                     "{role:?} worker audit startup failed: {error}"
@@ -140,7 +143,11 @@ impl ThreadSupervisor {
                 match catch_unwind(AssertUnwindSafe(|| run(&mut resource))) {
                     Ok(Ok(())) => ThreadOutcome::Completed,
                     Ok(Err(error)) => ThreadOutcome::Failed(error),
-                    Err(payload) => ThreadOutcome::Panicked(panic_report(payload.as_ref())),
+                    Err(payload) => {
+                        let report = panic_report(payload.as_ref());
+                        run_panic = Some(payload);
+                        ThreadOutcome::Panicked(report)
+                    }
                 }
             };
             if audit_identity.is_some()
@@ -158,6 +165,7 @@ impl ThreadSupervisor {
             };
             let terminal = thread_shutdown.begin_worker_termination(slot, role, outcome);
             terminal.complete(&mut resource, cleanup);
+            drop(run_panic);
         });
         match handle {
             Ok(handle) => {
@@ -202,7 +210,12 @@ impl ThreadSupervisor {
                         let _operation = crate::authority::audited_operation(
                             crate::authority::OperationId::ThreadJoin,
                         );
-                        if handle.join().is_err() {
+                        if let Err(payload) = handle.join() {
+                            // The worker unwound after publishing its terminal. A
+                            // second arbitrary destructor must never run on the
+                            // supervisor. Retain at most one payload per failed
+                            // join until the fatal process exit.
+                            std::mem::forget(payload);
                             self.shutdown
                                 .request_fatal(RuntimeFailure::fatal(format_args!(
                                     "{:?} panicked after publishing completion",
@@ -266,13 +279,19 @@ impl ThreadSupervisor {
                 }
             }
         }
-        for thread in &self.threads {
-            if thread.handle.is_some() {
-                eprintln!(
+        // The graceful status was provisional. Publish failure before the
+        // supervision transaction reloads it. Never write to a blocked sink here.
+        if let Some(thread) = self.threads.iter().find(|thread| thread.handle.is_some()) {
+            self.shutdown
+                .request_current_fatal(RuntimeFailure::fatal(format_args!(
                     "supervised {:?} thread did not stop before shutdown deadline",
                     thread.role
-                );
-            }
+                )));
+        } else {
+            self.shutdown
+                .request_current_fatal(RuntimeFailure::fatal(format_args!(
+                    "shutdown deadline expired before supervision completed"
+                )));
         }
         false
     }

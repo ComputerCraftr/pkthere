@@ -433,10 +433,12 @@ impl WorkerCleanupLease<'_> {
     fn complete<Resource>(self, resource: &mut Resource, cleanup: impl FnOnce(&mut Resource)) {
         let shutdown = self.shutdown;
         let slot = self.slot;
-        let (_, terminal_published) = self.transaction.complete(|| {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| cleanup(resource))) {
+        let (cleanup_panic, terminal_published) = self.transaction.complete(|| {
+            let panic = catch_unwind(AssertUnwindSafe(|| cleanup(resource))).err();
+            if let Some(payload) = &panic {
                 shutdown.request_panic(panic_report(payload.as_ref()));
             }
+            panic
         });
         if terminal_published {
             shutdown.notify_thread_terminal(slot);
@@ -446,6 +448,7 @@ impl WorkerCleanupLease<'_> {
             ));
         }
         shutdown.wait_authority.notify_all();
+        drop(cleanup_panic);
     }
 }
 

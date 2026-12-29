@@ -451,7 +451,8 @@ pub(super) fn spawn_threads(
                 &upstream_state,
             )?;
         }
-        spawn_background_threads(&mut supervisor, runtime, t_start)
+        spawn_background_threads(&mut supervisor, runtime, t_start)?;
+        print_startup(&runtime.cfg, &runtime.sock_mgrs[0])
     })();
     if let Err(error) = startup {
         runtime
@@ -460,11 +461,10 @@ pub(super) fn spawn_threads(
                 "thread startup failed after partial initialization: {error}"
             )));
         if !supervisor.finish(Instant::now() + RUNTIME_SHUTDOWN_DEADLINE) {
-            eprintln!("partial startup shutdown exceeded the runtime deadline");
+            immediate_exit(1);
         }
         return Err(error);
     }
-    print_startup(&runtime.cfg, &runtime.sock_mgrs[0])?;
     Ok(RuntimeThreads {
         sequence_states,
         supervisor,
@@ -688,9 +688,8 @@ pub(super) fn wait(mut runtime: AppRuntime, mut threads: RuntimeThreads, t_start
                     .finish(Instant::now() + RUNTIME_SHUTDOWN_DEADLINE)
             });
             if !completed {
-                if let Some(outcome) = runtime.shutdown.primary_fatal_outcome() {
-                    log_error!("Fatal shutdown during supervisor completion: {outcome:?}");
-                }
+                // The supervision deadline can already be exhausted. A final
+                // diagnostic write here could hold process exit indefinitely.
                 immediate_exit(final_exit_code);
             }
             process::exit(final_exit_code);
