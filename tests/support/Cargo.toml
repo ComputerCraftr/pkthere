@@ -7,14 +7,14 @@ rust-version.workspace = true
 [dependencies]
 pkthere-wire = { path = "../../crates/wire" }
 pkthere-socket-policy = { path = "../../crates/socket_policy" }
-ctrlc = { version = "3.5.2", features = ["termination"] }
-serde_json = "1.0.151"
+ctrlc = { version = "3.5.4", features = ["termination"] }
+serde_json = "1.0.157"
 sha2 = "0.11.0"
-socket2 = { version = "0.6.5", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
-nix = { version = "0.31.3", features = ["user"] }
+libc = "0.2.192"
+nix = { version = "0.32.0", features = ["user"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

@@ -6,4 +6,4 @@ rust-version.workspace = true
 
 [dependencies]
 pkthere-wire = { path = "../wire" }
-socket2 = { version = "0.6.5", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
