@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +58,9 @@ from ci.pkthere_ci.miri_manifest import MIRI_BOUNDARY_TESTS
 from ci.pkthere_ci.platform_selection import (
     NativePlatform,
     native_platform,
+    copy_privileged_artifact,
+    privilege_commands,
+    validate_privileged_paths,
 )
 from ci.pkthere_ci.provenance import (
     candidate_file_paths,
@@ -284,9 +286,12 @@ class TestRunner:
             raise RuntimeError("privileged test path must differ from the base path")
 
         failures: list[Exception] = []
+        prepared: list[Path] = []
         try:
             self._prepare_privileged_copy(app_bin, privileged_app_bin)
+            prepared.append(privileged_app_bin)
             self._prepare_privileged_copy(reality_executable, privileged_test_bin)
+            prepared.append(privileged_test_bin)
             self._record_artifact_identity(
                 "privileged-application",
                 self._artifact_identity(privileged_app_bin),
@@ -303,7 +308,7 @@ class TestRunner:
         except CI_PHASE_FAILURES as error:
             failures.append(error)
         finally:
-            for privileged in (privileged_test_bin, privileged_app_bin):
+            for privileged in reversed(prepared):
                 try:
                     self._destroy_privileged_copy(privileged)
                 except CI_PHASE_FAILURES as error:
@@ -739,16 +744,19 @@ class TestRunner:
         privileged_test = base_test.with_name(
             f"{base_test.stem}-priv{base_test.suffix}"
         )
+        prepared: list[Path] = []
         try:
             self._prepare_privileged_copy(base_app, privileged_app)
+            prepared.append(privileged_app)
             self._prepare_privileged_copy(base_test, privileged_test)
+            prepared.append(privileged_test)
             self.raw_reality(
                 test_app_bin=privileged_app,
                 test_executable=privileged_test,
             )
         finally:
-            self._destroy_privileged_copy(privileged_test)
-            self._destroy_privileged_copy(privileged_app)
+            for privileged in reversed(prepared):
+                self._destroy_privileged_copy(privileged)
 
     def unprivileged_reality(
         self,
@@ -845,15 +853,17 @@ class TestRunner:
             )
 
     def _prepare_privileged_copy(self, source: Path, destination: Path) -> None:
-        if source == destination:
-            raise RuntimeError("privileged artifact must use a distinct path")
+        validate_privileged_paths(source, destination)
         if destination.exists():
+            raise RuntimeError("privileged artifact destination already exists")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        copy_privileged_artifact(source, destination)
+        try:
+            if self.platform.requires_raw_capability_grant:
+                self._grant_raw_capability(source, destination)
+        except BaseException:
             self._destroy_privileged_copy(destination)
-        if self.platform.requires_raw_capability_grant:
-            self._grant_raw_capability(source, destination)
-        else:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+            raise
 
     def _destroy_privileged_copy(self, path: Path) -> None:
         if not path.exists():
@@ -876,41 +886,7 @@ class TestRunner:
         return ("sudo", *arguments)
 
     def _grant_raw_capability(self, source: Path, destination: Path) -> None:
-        if source.resolve() == destination.resolve():
-            raise RuntimeError("RAW privilege grant cannot mutate a base artifact")
-        if not source.is_file() or not os.access(source, os.X_OK):
-            raise RuntimeError(f"RAW capability source is not executable: {source}")
-        if destination.exists() or destination.is_symlink():
-            raise RuntimeError("RAW privilege destination already exists")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(source, destination)
-        commands: tuple[tuple[str, tuple[str, ...]], ...]
-        if self.platform is NativePlatform.LINUX:
-            commands = (
-                (
-                    "Grant RAW capability",
-                    self._privileged_command(
-                        "setcap", "cap_net_raw+ep", str(destination)
-                    ),
-                ),
-                ("Inspect RAW capability", ("getcap", str(destination))),
-            )
-        elif self.platform in {NativePlatform.MACOS, NativePlatform.FREEBSD}:
-            owner = "root:wheel" if self.platform is NativePlatform.FREEBSD else "root"
-            commands = (
-                (
-                    "Set privileged artifact owner",
-                    self._privileged_command("chown", owner, str(destination)),
-                ),
-                (
-                    "Set privileged artifact mode",
-                    self._privileged_command("chmod", "u+s", str(destination)),
-                ),
-            )
-        else:
-            raise RuntimeError(
-                f"RAW capability installation is unsupported on {self.platform}"
-            )
+        commands = privilege_commands(self.platform, destination)
         for label, command in commands:
             self._run(label, command, timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS)
 
