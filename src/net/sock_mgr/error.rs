@@ -3,6 +3,10 @@ use std::io;
 
 use super::StateVersion;
 use super::transaction_lock::ReservationError;
+use crate::net::managed_socket::ManagedSocketError;
+use crate::runtime_support::FailureClass;
+
+pub(super) const MAX_ERROR_SOURCES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecoveryOutcome {
@@ -69,8 +73,7 @@ impl ManagerError {
         Self::Io { operation, source }
     }
 
-    pub(crate) fn class(&self) -> crate::runtime_support::FailureClass {
-        use crate::runtime_support::FailureClass;
+    pub(crate) fn class(&self) -> FailureClass {
         match self {
             Self::VersionExhausted { .. }
             | Self::VersionPublicationFailed { .. }
@@ -82,18 +85,30 @@ impl ManagerError {
             Self::Io { source, .. } => {
                 let mut current: Option<&(dyn std::error::Error + 'static)> =
                     source.get_ref().map(|error| error as _);
-                while let Some(error) = current {
+                // Error::source may cycle. Never downgrade a chain that
+                // cannot be classified within the diagnostic budget.
+                for _ in 0..MAX_ERROR_SOURCES {
+                    let Some(error) = current else {
+                        return FailureClass::OperationFailed;
+                    };
                     if error
-                        .downcast_ref::<crate::net::managed_socket::ManagedSocketError>()
-                        .is_some_and(
-                            crate::net::managed_socket::ManagedSocketError::is_fatal_topology_invariant,
-                        )
+                        .downcast_ref::<ManagedSocketError>()
+                        .is_some_and(ManagedSocketError::is_fatal_topology_invariant)
                     {
                         return FailureClass::FatalInvariant;
                     }
-                    current = error.source();
+                    // io::Error::source delegates to its payload's source,
+                    // skipping the typed payload itself. Inspect it first.
+                    current = match error.downcast_ref::<io::Error>() {
+                        Some(inner) => inner.get_ref().map(|cause| cause as _),
+                        None => error.source(),
+                    };
                 }
-                FailureClass::OperationFailed
+                if current.is_some() {
+                    FailureClass::FatalInvariant
+                } else {
+                    FailureClass::OperationFailed
+                }
             }
         }
     }

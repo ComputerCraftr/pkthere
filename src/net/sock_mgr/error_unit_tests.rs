@@ -3,7 +3,9 @@ use crate::net::managed_socket::{AssociationOperation, ManagedSocketError};
 use crate::net::sock_mgr::StateVersion;
 use crate::net::sock_mgr::transaction_lock::ReservationError;
 use crate::runtime_support::FailureClass;
+use std::fmt;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn topology_quiescence_failure_remains_typed_through_manager_context() {
@@ -104,4 +106,52 @@ fn every_manager_error_variant_has_an_explicit_failure_class() {
     ] {
         assert_eq!(error.class(), FailureClass::FatalInvariant);
     }
+}
+
+#[test]
+fn nested_io_context_cannot_hide_a_fatal_descriptor_failure() {
+    let inner = io::Error::other(ManagedSocketError::ActiveIoExhausted);
+    let error = ManagerError::io("descriptor", io::Error::other(inner));
+    assert_eq!(error.class(), FailureClass::FatalInvariant);
+}
+
+#[derive(Debug)]
+struct RepeatingSource(AtomicUsize);
+
+impl fmt::Display for RepeatingSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("repeating source")
+    }
+}
+
+impl std::error::Error for RepeatingSource {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // Make an unbounded walk fail immediately instead of wedging the suite.
+        assert!(
+            self.0.fetch_add(1, Ordering::Relaxed) < 64,
+            "manager failed to bound a cyclic error chain"
+        );
+        Some(self)
+    }
+}
+
+#[test]
+fn cyclic_error_source_cannot_hang_or_authorize_recovery() {
+    let error = ManagerError::io(
+        "classify",
+        io::Error::other(RepeatingSource(Default::default())),
+    );
+    assert_eq!(error.class(), FailureClass::FatalInvariant);
+}
+
+#[test]
+fn ordinary_nested_io_failure_stays_nonfatal_at_the_traversal_limit() {
+    let mut source = io::Error::from(io::ErrorKind::Interrupted);
+    for _ in 0..super::error::MAX_ERROR_SOURCES {
+        source = io::Error::other(source);
+    }
+    assert_eq!(
+        ManagerError::io("read", source).class(),
+        FailureClass::OperationFailed
+    );
 }
