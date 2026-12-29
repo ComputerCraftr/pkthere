@@ -134,13 +134,12 @@ impl StatsAggregator {
         while Instant::now() < deadline {
             self.drain_all()?;
             if self.shared.all_live_producers_acknowledged(generation)? {
-                let abandoned = self.shared.abandoned_producers.load(Ordering::Acquire);
-                self.shared
-                    .final_flush_incomplete
-                    .store(abandoned != 0, Ordering::Release);
                 return Ok(());
             }
-            let control = self.control.recv_timeout(STATS_CONTROL_FALLBACK);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let control = self
+                .control
+                .recv_timeout(STATS_CONTROL_FALLBACK.min(remaining));
             match control {
                 Ok(StatsControl::ProducerReady(index)) => self.drain_producer(index)?,
                 Ok(StatsControl::FlushRequested) | Err(RecvTimeoutError::Timeout) => {}

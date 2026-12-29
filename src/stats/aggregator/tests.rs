@@ -37,3 +37,78 @@ fn flush_marker_acknowledges_only_after_preceding_delta_is_drained() {
     assert_eq!(aggregator.snapshot.c2u.pkts, 1);
     assert_eq!(producer.acknowledged_generation_for_test(), 7);
 }
+
+#[test]
+fn collector_cannot_clear_an_earlier_supervisor_timeout() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let recorder = stats.recorder(0);
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    stats.request_final_flush(Instant::now());
+    assert!(stats.final_flush_incomplete());
+
+    let generation = recorder.begin_final_flush();
+    let deadline = Instant::now() + super::super::STATS_FINAL_FLUSH_DEADLINE;
+    assert_eq!(
+        recorder.seal_until(generation, deadline),
+        super::super::ProducerSealResult::Sealed
+    );
+    aggregator.drain_until_final_marker(deadline).unwrap();
+    assert!(
+        stats.final_flush_incomplete(),
+        "late collection erased timeout"
+    );
+}
+
+#[test]
+fn supervisor_cannot_clear_an_earlier_collector_timeout() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let recorder = stats.recorder(0);
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    aggregator.drain_until_final_marker(Instant::now()).unwrap();
+    assert!(stats.final_flush_incomplete());
+
+    let generation = recorder.begin_final_flush();
+    let deadline = Instant::now() + super::super::STATS_FINAL_FLUSH_DEADLINE;
+    assert_eq!(
+        recorder.seal_until(generation, deadline),
+        super::super::ProducerSealResult::Sealed
+    );
+    aggregator.drain_all().unwrap();
+    stats.request_final_flush(deadline);
+    assert!(
+        stats.final_flush_incomplete(),
+        "late supervision erased timeout"
+    );
+}
+
+#[test]
+fn draining_a_stalled_queue_preserves_counts_and_missing_marker_evidence() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let mut recorder = stats.recorder(0);
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    for _ in 0..super::super::publication::STATS_PUBLICATION_QUEUE_CAPACITY {
+        recorder.update_at(Instant::now(), |snapshot| snapshot.c2u.pkts = 1);
+        recorder.flush();
+    }
+    let generation = recorder.begin_final_flush();
+    assert_eq!(
+        recorder.seal_until(generation, Instant::now()),
+        super::super::ProducerSealResult::DeadlineExceeded
+    );
+    assert!(stats.final_flush_incomplete());
+    aggregator
+        .drain_until_final_marker(Instant::now() + super::super::STATS_FINAL_FLUSH_DEADLINE)
+        .unwrap();
+    assert_eq!(
+        aggregator.snapshot.c2u.pkts,
+        super::super::publication::STATS_PUBLICATION_QUEUE_CAPACITY as u64
+    );
+    assert_eq!(
+        aggregator.shared.producers[0].acknowledged_generation_for_test(),
+        0
+    );
+    assert!(stats.final_flush_incomplete());
+}

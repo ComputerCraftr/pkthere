@@ -147,6 +147,8 @@ pub(super) struct EnabledStats {
     pub(super) producers: Box<[Arc<StatsProducer>]>,
     pub(super) flush_generation:
         crate::authority::AuthorityAtomic<crate::authority::tags::StatsPublication, AtomicU64>,
+    // One final flush per runtime. Any timeout or abandonment is permanent,
+    // even when another observer subsequently sees every marker.
     pub(super) final_flush_incomplete:
         crate::authority::AuthorityAtomic<crate::authority::tags::StatsPublication, AtomicBool>,
     pub(super) abandoned_producers:

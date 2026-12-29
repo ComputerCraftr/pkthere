@@ -279,6 +279,12 @@ impl Drop for StatsRecorder {
             enabled.producer.lifecycle(),
             Ok(ProducerLifecycle::Running | ProducerLifecycle::Sealing)
         ) {
+            // Observers may stop waiting as soon as they acquire Abandoned.
+            // Publish incompleteness before that terminal release.
+            enabled
+                .shared
+                .final_flush_incomplete
+                .store(true, AtomOrdering::Release);
             if enabled.producer.abandon()
                 && enabled
                     .shared
@@ -292,10 +298,6 @@ impl Drop for StatsRecorder {
                     "stats abandoned-producer counter exhausted"
                 ));
             }
-            enabled
-                .shared
-                .final_flush_incomplete
-                .store(true, AtomOrdering::Release);
         }
     }
 }

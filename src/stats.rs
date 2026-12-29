@@ -386,10 +386,6 @@ impl Stats {
                 .all_live_producers_acknowledged(generation)
                 .unwrap_or(false)
             {
-                let abandoned = shared.abandoned_producers.load(AtomOrdering::Acquire);
-                shared
-                    .final_flush_incomplete
-                    .store(abandoned != 0, AtomOrdering::Release);
                 #[cfg(test)]
                 return test_snapshot;
                 #[cfg(not(test))]
