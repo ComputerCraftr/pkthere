@@ -133,6 +133,122 @@ fn test_handles() -> SocketHandles {
     )
 }
 
+fn hold_descriptor_gate(
+    socket: crate::net::managed_socket::ManagedSocket,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let gate = socket
+            .reserve_topology(crate::net::managed_socket::AssociationOperation::Connect)
+            .expect("close descriptor gate");
+        ready_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        gate.rollback().expect("reopen descriptor gate");
+    });
+    ready_rx.recv().unwrap();
+    (release_tx, worker)
+}
+
+#[test]
+fn startup_descriptor_gate_defers_and_same_version_reconciles_both_caches() {
+    use crate::flow_state::{FlowReaderLane, FlowRuntimeState};
+    use crate::worker_support::cache::WorkerStateOutcome;
+    use crate::worker_support::test_support::unused_manager;
+
+    let manager = unused_manager(SocketAddr::from((Ipv4Addr::LOCALHOST, 40001)));
+    let mut handles = manager.capture_startup_handles().expect("startup handles");
+    let cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::UDP);
+    let (release, gate) = hold_descriptor_gate(handles.client_sock.clone());
+    let mut primary = CachedClientState::new(false, 0, &cfg, &handles, false)
+        .expect("transient gate defers primary initialization");
+    assert!(primary.initial_reconciliation_pending);
+    let mut auxiliary =
+        CachedClientState::new_with_descriptor_lane(true, 0, 0, &cfg, &handles, false)
+            .expect("initialize auxiliary cache");
+    assert!(!auxiliary.initial_reconciliation_pending);
+    let flow = FlowRuntimeState::new();
+    let read = flow.try_topology_read(FlowReaderLane::new(0)).unwrap();
+    let blocked = primary.ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary));
+    assert!(matches!(blocked, Err(error) if !error.class().is_fatal()));
+    assert!(primary.initial_reconciliation_pending);
+    release.send(()).unwrap();
+    gate.join().unwrap();
+    let read = flow.try_topology_read(FlowReaderLane::new(0)).unwrap();
+    let result = primary
+        .ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary))
+        .expect("same-version reconciliation after gate release");
+    assert!(matches!(result, WorkerStateOutcome::Current(_)));
+    drop(result);
+    assert!(!primary.initial_reconciliation_pending);
+    assert!(!auxiliary.initial_reconciliation_pending);
+    drop(
+        primary
+            .acquire_prepared_send(&handles)
+            .expect("primary descriptor"),
+    );
+    drop(
+        auxiliary
+            .acquire_prepared_send(&handles)
+            .expect("auxiliary descriptor"),
+    );
+}
+
+#[test]
+fn startup_auxiliary_descriptor_gate_defers_without_losing_primary() {
+    use crate::flow_state::{FlowReaderLane, FlowRuntimeState};
+    use crate::worker_support::cache::WorkerStateOutcome;
+    use crate::worker_support::test_support::unused_manager;
+
+    let manager = unused_manager(SocketAddr::from((Ipv4Addr::LOCALHOST, 40002)));
+    let mut handles = manager.capture_startup_handles().expect("startup handles");
+    let cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::UDP);
+    let mut primary = CachedClientState::new(false, 0, &cfg, &handles, false).unwrap();
+    let (release, gate) = hold_descriptor_gate(handles.upstream_sock.clone());
+    let mut auxiliary =
+        CachedClientState::new_with_descriptor_lane(true, 0, 0, &cfg, &handles, false)
+            .expect("transient gate defers auxiliary initialization");
+    assert!(auxiliary.initial_reconciliation_pending);
+    let flow = FlowRuntimeState::new();
+    let read = flow.try_topology_read(FlowReaderLane::new(0)).unwrap();
+    let blocked = primary.ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary));
+    assert!(matches!(blocked, Err(error) if !error.class().is_fatal()));
+    assert!(!primary.initial_reconciliation_pending);
+    assert!(auxiliary.initial_reconciliation_pending);
+    release.send(()).unwrap();
+    gate.join().unwrap();
+    let read = flow.try_topology_read(FlowReaderLane::new(0)).unwrap();
+    let result = primary
+        .ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary))
+        .expect("same-version auxiliary reconciliation after gate release");
+    assert!(matches!(result, WorkerStateOutcome::Current(_)));
+    drop(result);
+    assert!(!auxiliary.initial_reconciliation_pending);
+    drop(
+        primary
+            .acquire_prepared_send(&handles)
+            .expect("primary descriptor"),
+    );
+    drop(
+        auxiliary
+            .acquire_prepared_send(&handles)
+            .expect("auxiliary descriptor"),
+    );
+}
+
+#[test]
+fn startup_invalid_descriptor_lane_remains_an_error() {
+    let manager = crate::worker_support::test_support::unused_manager(SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        40003,
+    )));
+    let handles = manager.capture_startup_handles().unwrap();
+    let cfg = test_config(SupportedProtocol::UDP, SupportedProtocol::UDP);
+    let result =
+        CachedClientState::new_with_descriptor_lane(true, 0, usize::MAX, &cfg, &handles, false);
+    assert!(matches!(result, Err(error) if error.kind() != std::io::ErrorKind::WouldBlock));
+}
+
 #[test]
 fn client_flow_key_compares_udp_and_icmp_explicitly() {
     let udp_a = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(SocketAddr::V4(

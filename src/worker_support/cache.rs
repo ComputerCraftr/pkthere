@@ -53,6 +53,7 @@ pub(crate) struct CachedClientState {
     pub(crate) route: CachedSendRoute,
     pub(crate) session_control_reply_route: Option<CachedSendRoute>,
     descriptor_cache: crate::net::managed_socket::WorkerDescriptorCache,
+    initial_reconciliation_pending: bool,
     log_handles: bool,
 }
 
@@ -101,7 +102,26 @@ impl CachedClientState {
         } else {
             &handles.client_sock
         };
-        self.descriptor_cache.reconcile(socket)
+        self.descriptor_cache.reconcile(socket)?;
+        self.initial_reconciliation_pending = false;
+        Ok(())
+    }
+
+    fn reconcile_pending_initial(
+        &mut self,
+        handles: &SocketHandles,
+    ) -> Result<(), crate::net::sock_mgr::ManagerError> {
+        if !self.initial_reconciliation_pending {
+            return Ok(());
+        }
+        self.reconcile_direction_cache(handles).map_err(|source| {
+            if !crate::net::managed_socket::descriptor_cache_reconcile_is_retryable(&source) {
+                crate::runtime_support::publish_process_fatal(format_args!(
+                    "initial worker descriptor reconciliation failed: {source}"
+                ));
+            }
+            crate::net::sock_mgr::ManagerError::io("reconcile initial worker descriptor", source)
+        })
     }
 
     /// Acquires the send lease for this cache's fixed direction. The cache
@@ -279,9 +299,14 @@ impl CachedClientState {
             descriptor_cache: crate::net::managed_socket::WorkerDescriptorCache::for_worker(
                 descriptor_lane,
             ),
+            initial_reconciliation_pending: true,
             log_handles,
         };
-        state.reconcile_direction_cache(handles)?;
+        if let Err(error) = state.reconcile_direction_cache(handles)
+            && !crate::net::managed_socket::descriptor_cache_reconcile_is_retryable(&error)
+        {
+            return Err(error);
+        }
         Ok(state)
     }
 
@@ -331,10 +356,14 @@ impl CachedClientState {
         sock_mgr: &SocketManager,
         handles: &mut SocketHandles,
         flow_read: crate::flow_state::FlowTopologyReadLease<'flow>,
-        auxiliary_cache: Option<&mut Self>,
+        mut auxiliary_cache: Option<&mut Self>,
     ) -> Result<WorkerStateOutcome<'flow>, crate::net::sock_mgr::ManagerError> {
         let capture = match sock_mgr.begin_worker_state_transaction(handles.version) {
             crate::net::sock_mgr::WorkerStateTransactionStart::Current => {
+                self.reconcile_pending_initial(handles)?;
+                if let Some(auxiliary) = auxiliary_cache.as_mut() {
+                    auxiliary.reconcile_pending_initial(handles)?;
+                }
                 return Ok(WorkerStateOutcome::Current(flow_read));
             }
             crate::net::sock_mgr::WorkerStateTransactionStart::Required(capture) => capture,
