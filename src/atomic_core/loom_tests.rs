@@ -373,18 +373,20 @@ fn production_core_model_detects_weakened_release_publication() {
             writer_data.store(1, Ordering::Relaxed);
             assert_eq!(publish_expected_u64(&*writer_version, 0), Ok(1));
         });
+        // Observe before either join adds synchronization. Report the
+        // counterexample only once both generator stacks have retired.
         let reader = thread::spawn(move || {
             if reader_version.load_acquire() == 1 {
-                assert_eq!(
-                    reader_data.load(Ordering::Relaxed),
-                    1,
-                    "weakened publication exposed stale data"
-                );
+                Some(reader_data.load(Ordering::Relaxed))
+            } else {
+                None
             }
         });
 
         writer.join().unwrap();
-        reader.join().unwrap();
+        if let Some(observed) = reader.join().unwrap() {
+            assert_eq!(observed, 1, "weakened publication exposed stale data");
+        }
     });
 }
 
