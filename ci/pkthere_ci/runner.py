@@ -861,29 +861,58 @@ class TestRunner:
         if self.platform.requires_raw_capability_grant:
             self._run(
                 "Destroy privileged artifact",
-                (
-                    "bash",
-                    str(ROOT / ".github/scripts/revoke_raw_capability.sh"),
-                    str(path),
-                ),
+                self._privileged_command("rm", "-f", "--", str(path)),
                 timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
             )
+            if path.exists():
+                raise RuntimeError(f"privileged artifact remains after removal: {path}")
         else:
             path.unlink()
 
+    @staticmethod
+    def _privileged_command(*arguments: str) -> tuple[str, ...]:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            return arguments
+        return ("sudo", *arguments)
+
     def _grant_raw_capability(self, source: Path, destination: Path) -> None:
-        if source == destination:
+        if source.resolve() == destination.resolve():
             raise RuntimeError("RAW privilege grant cannot mutate a base artifact")
-        self._run(
-            "Grant RAW capability",
-            (
-                "bash",
-                str(ROOT / ".github/scripts/grant_raw_capability.sh"),
-                str(source),
-                str(destination),
-            ),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        )
+        if not source.is_file() or not os.access(source, os.X_OK):
+            raise RuntimeError(f"RAW capability source is not executable: {source}")
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError("RAW privilege destination already exists")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, destination)
+        commands: tuple[tuple[str, tuple[str, ...]], ...]
+        if self.platform is NativePlatform.LINUX:
+            commands = (
+                (
+                    "Grant RAW capability",
+                    self._privileged_command(
+                        "setcap", "cap_net_raw+ep", str(destination)
+                    ),
+                ),
+                ("Inspect RAW capability", ("getcap", str(destination))),
+            )
+        elif self.platform in {NativePlatform.MACOS, NativePlatform.FREEBSD}:
+            owner = "root:wheel" if self.platform is NativePlatform.FREEBSD else "root"
+            commands = (
+                (
+                    "Set privileged artifact owner",
+                    self._privileged_command("chown", owner, str(destination)),
+                ),
+                (
+                    "Set privileged artifact mode",
+                    self._privileged_command("chmod", "u+s", str(destination)),
+                ),
+            )
+        else:
+            raise RuntimeError(
+                f"RAW capability installation is unsupported on {self.platform}"
+            )
+        for label, command in commands:
+            self._run(label, command, timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS)
 
     def _candidate_files(
         self, label: str, patterns: tuple[str, ...]
