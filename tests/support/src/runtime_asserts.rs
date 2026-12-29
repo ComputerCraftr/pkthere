@@ -122,6 +122,20 @@ pub fn expect_session_stats_matching(
         .expect("matched stats outcome must include last_seen")
 }
 
+// A connected loopback UDP socket can report a queued port-unreachable
+// from the listener replacement gap on its next send or receive. Winsock
+// reports ConnectionReset where other backends report ConnectionRefused.
+// Only the bounded probe loops retry it. Success still requires a real echo.
+fn retryable_udp_probe(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+    )
+}
+
 pub fn send_until_session_locked(
     client: &UdpSocket,
     payload: &[u8],
@@ -131,10 +145,7 @@ pub fn send_until_session_locked(
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
         if let Err(error) = client.send(payload)
-            && !matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
-            )
+            && !retryable_udp_probe(&error)
         {
             panic!("send probe payload while waiting for lock: {error}");
         }
@@ -372,12 +383,10 @@ pub fn recv_legitimate_echo_with_retry(
                 got = Some(n);
                 break;
             }
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut
-                    || e.kind() == io::ErrorKind::ConnectionRefused =>
-            {
-                if let Err(error) = client.send(payload) {
+            Err(e) if retryable_udp_probe(&e) => {
+                if let Err(error) = client.send(payload)
+                    && !retryable_udp_probe(&error)
+                {
                     restore_timeout()?;
                     return Err(io::Error::new(
                         error.kind(),
@@ -398,6 +407,14 @@ pub fn recv_legitimate_echo_with_retry(
         }
     }
     restore_timeout()?;
+    if let Some(n) = got
+        && buf.get(..n) != Some(payload)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{case_desc}: unexpected {label} payload ({n} bytes)"),
+        ));
+    }
     got.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::TimedOut,
