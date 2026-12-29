@@ -450,7 +450,13 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .get("with")
         .and_then(Value::as_mapping)
         .expect("shared FreeBSD configuration");
-    assert_eq!(configuration.len(), 3);
+    assert_eq!(configuration.len(), 4);
+    assert_eq!(
+        configuration
+            .get(Value::from("cache-writer-repository"))
+            .and_then(Value::as_str),
+        Some("ComputerCraftr/pkthere")
+    );
     assert_eq!(
         configuration
             .get(Value::from("release"))

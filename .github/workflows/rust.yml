@@ -426,6 +426,7 @@ jobs:
           release: ${{ matrix.release }}
           arch: x86_64
           python: "3.13"
+          cache-writer-repository: ComputerCraftr/pkthere
 
       - name: Stage FreeBSD checkout
         id: staged
