@@ -13,7 +13,9 @@ from verified_tooling.process.reporting import append_action_file
 
 from .command_runner import CommandRunner
 
-GUEST = "/tmp/pkthere-ci"
+# Dedicated one-job FreeBSD VM. The shared stage creates this private root
+# exclusively after VM caching. It must not exist in the prepared image.
+GUEST = "/var/pkthere-ci"
 SOURCE = GUEST + "/source"
 TRANSPORT = guest_transport.Transport(
     "freebsd", GUEST, SOURCE, SOURCE + "/ci/freebsd.py", python="3.13"
@@ -116,7 +118,7 @@ class FreeBSDHost:
         try:
             self.runner.run(command, timeout_seconds=3600)
         finally:
-            self.run(
+            self.runner.run(
                 [
                     "rsync",
                     TRANSPORT.rsync_arg(),
@@ -126,7 +128,8 @@ class FreeBSDHost:
                         for suffix in (".log", ".result.json")
                     ),
                     str(self.root) + "/",
-                ]
+                ],
+                timeout_seconds=300,
             )
 
     def collect(self, key: str, digest: str) -> None:

@@ -156,7 +156,7 @@ class HostBoundaryTests(unittest.TestCase):
             self.assertEqual(copy[0], "rsync")
             for suffix in (".log", ".result.json"):
                 self.assertIn(
-                    f"freebsd:/tmp/pkthere-ci/source/.artifacts/freebsd-15.1{suffix}",
+                    f"freebsd:/var/pkthere-ci/source/.artifacts/freebsd-15.1{suffix}",
                     copy,
                 )
 
