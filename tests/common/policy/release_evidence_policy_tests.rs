@@ -119,3 +119,83 @@ fn excessive_helper_depth_cannot_satisfy_release_evidence() {
             .any(|violation| violation.contains("helper depth exceeds"))
     );
 }
+
+#[test]
+fn a_matching_body_without_a_runnable_test_cannot_own_evidence() {
+    let path = "renamed.rs";
+    for source in [
+        "fn proof() { operation(); }",
+        "#[test] #[ignore] fn proof() { operation(); }",
+        "#[test] #[ignore = \"unavailable\"] fn proof() { operation(); }",
+        "impl Decoy { fn proof() { operation(); } }",
+        "fn outer() { #[test] fn proof() { operation(); } }",
+        "#[cfg(test)] fn proof() { operation(); }",
+    ] {
+        let parsed =
+            BTreeMap::from([(path, syn::parse_file(source).expect("parse owner fixture"))]);
+        let contract = TestContract::new(path, "proof", &["operation"]);
+        assert!(
+            !validate_contracts(&parsed, &[contract]).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn one_runnable_test_cannot_own_duplicate_contracts() {
+    let path = "renamed.rs";
+    let syntax = syn::parse_file("mod nested { #[test] fn proof() { operation(); } }")
+        .expect("parse nested test");
+    let parsed = BTreeMap::from([(path, syntax)]);
+    let contract = TestContract::new(path, "proof", &["operation"]);
+    assert!(validate_contracts(&parsed, &[contract]).is_empty());
+    assert!(!validate_contracts(&parsed, &[contract, contract]).is_empty());
+}
+
+#[test]
+fn a_bare_call_cannot_borrow_evidence_from_an_unrelated_module_or_method() {
+    let path = "renamed.rs";
+    for decoy in [
+        "mod unrelated { fn helper() { operation(); } }",
+        "impl Unrelated { fn helper() { operation(); } }",
+        "fn unrelated() { fn helper() { operation(); } }",
+    ] {
+        let source = format!("{decoy} #[test] fn proof() {{ helper(); }}");
+        let parsed =
+            BTreeMap::from([(path, syn::parse_file(&source).expect("parse decoy fixture"))]);
+        let contract = TestContract::new(path, "proof", &["operation"]);
+        assert!(
+            !validate_contracts(&parsed, &[contract]).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn helper_evidence_requires_a_direct_call_and_the_bound_receiver() {
+    let path = "owners.rs";
+    let contract =
+        TestContract::new(path, "proof", &["operation"]).through(&["helper", "Owner::run"]);
+    for (call, valid) in [
+        ("let alias = &owner; alias.run();", true),
+        (
+            "let alias = &owner; let alias = Other {}; alias.run();",
+            false,
+        ),
+        ("let alias = Other {}; alias.run();", false),
+        ("let alias = &owner; if false { alias.run(); }", false),
+        ("let alias = &owner; operation();", false),
+    ] {
+        let source = format!(
+            "impl Owner {{ fn run(&self) {{ operation(); }} }}
+             fn helper() {{ let owner = Owner {{}}; {call} }}
+             #[test] fn proof() {{ helper(); }}"
+        );
+        let parsed = BTreeMap::from([(path, syn::parse_file(&source).expect("parse receiver"))]);
+        assert_eq!(
+            validate_contracts(&parsed, &[contract]).is_empty(),
+            valid,
+            "{call}"
+        );
+    }
+}

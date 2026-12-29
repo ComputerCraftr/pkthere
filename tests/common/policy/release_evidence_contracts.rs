@@ -102,7 +102,7 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
     ),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "prove_udp_complete_pipeline_overlap",
+        "udp_directions_overlap_through_complete_production_receive_to_send_pipeline",
         &[
             "arm",
             "wait_until_arrived",
@@ -111,12 +111,14 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "send_to",
             "receive_exact",
         ],
-    ),
+    )
+    .through(&["prove_udp_complete_pipeline_overlap"]),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "receive_exact",
+        "udp_directions_overlap_through_complete_production_receive_to_send_pipeline",
         &["recv_from"],
-    ),
+    )
+    .through(&["prove_udp_complete_pipeline_overlap", "receive_exact"]),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
         "icmp_directions_overlap_through_complete_production_receive_to_send_pipeline",
@@ -127,7 +129,7 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
     ),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "prove_icmp_complete_pipeline_overlap",
+        "icmp_directions_overlap_through_complete_production_receive_to_send_pipeline",
         &[
             "arm",
             "wait_until_arrived",
@@ -136,10 +138,11 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "send_to",
             "receive_icmp_payload",
         ],
-    ),
+    )
+    .through(&["prove_icmp_complete_pipeline_overlap"]),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "prove_bidirectional_send_overlap",
+        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
         &[
             "arm",
             "wait_until_arrived",
@@ -147,7 +150,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "run_c2u",
             "run_u2c",
         ],
-    ),
+    )
+    .through(&["prove_bidirectional_send_overlap"]),
     TestContract::new(
         "src/worker_support/stale_association_loom.rs",
         "production_stable_send_core_releases_protocol_socket_then_flow",
@@ -176,14 +180,22 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
     ),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "run_c2u",
+        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
         &["send_user_payload_event"],
-    ),
+    )
+    .through(&[
+        "prove_bidirectional_send_overlap",
+        "OverlapContext::run_c2u",
+    ]),
     TestContract::new(
         "src/worker_support/upstream_overlap_tests.rs",
-        "run_u2c",
+        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
         &["process_admitted_upstream_event"],
-    ),
+    )
+    .through(&[
+        "prove_bidirectional_send_overlap",
+        "OverlapContext::run_u2c",
+    ]),
     TestContract::new(
         "src/net/icmp_sequence/send_completion_loom.rs",
         "production_core_success_disposes_every_accepted_control_once",
@@ -239,7 +251,7 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
     ),
     TestContract::new(
         "src/net/icmp_sequence/send_completion_loom.rs",
-        "model_completion",
+        "production_core_success_disposes_every_accepted_control_once",
         &[
             "reserve_send",
             "observe_peer_control",
@@ -247,7 +259,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "complete_send_failure",
             "request_retirement",
         ],
-    ),
+    )
+    .through(&["model_completion"]),
     TestContract::new(
         "src/flow_state/observation_core_loom.rs",
         "production_observation_lifecycle_never_exposes_partial_or_stale_ownership",
