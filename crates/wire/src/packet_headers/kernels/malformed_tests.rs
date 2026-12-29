@@ -254,3 +254,33 @@ fn empty_echo_body_remains_unframed_kernel_echo_in_every_applicable_kernel() {
         }
     }
 }
+
+#[test]
+fn framed_session_ids_never_alias_zero_or_lose_high_bits() {
+    for version in [IpVersion::V4, IpVersion::V6] {
+        for &(mode, extension) in layouts(version) {
+            for prefix in [
+                &[SHIM_IS_DATA | SHIM_SOURCE_ID_EQUALS_HEADER][..],
+                &[SHIM_IS_DATA, 0x12, 0x35],
+            ] {
+                for id in [0_u64, 1, (1 << 32) + 1, (1 << 53) + 1, u64::MAX] {
+                    let mut body = prefix.to_vec();
+                    body.extend_from_slice(&id.to_be_bytes());
+                    body.push(0xab);
+                    let packet = wrap_ip(version, mode, extension, &echo(version, &body));
+                    let parsed = specialized(version, mode, &packet);
+                    if id == 0 {
+                        assert_reason("zero framed ID", parsed, IcmpMalformedReason::ZeroSessionId);
+                    } else {
+                        assert_eq!(parsed.icmp_malformed_reason, None);
+                        assert_eq!(parsed.icmp.expect("framed echo").session_id, id);
+                        assert_eq!(
+                            &packet[parsed.payload_bounds.0..parsed.payload_bounds.1],
+                            &[0xab]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
