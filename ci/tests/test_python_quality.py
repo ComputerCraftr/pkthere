@@ -25,6 +25,32 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SharedPythonQualityTests(unittest.TestCase):
+    def test_one_inventory_preserves_deep_paths_and_rejects_empty_or_duplicate_inputs(
+        self,
+    ) -> None:
+        paths = (
+            "renamed/.rs",
+            "tools/other.py",
+            "manifest.toml",
+            "build.yml",
+            "guest.zsh",
+        )
+        with_stub = ("a/b/c/d/new stub.pyi", *paths, "extra.yaml", "nested.x.py.bak")
+        inventory = QualityInventory.from_paths(with_stub)
+        self.assertEqual(inventory.python, (with_stub[0], paths[1]))
+        self.assertEqual(inventory.yaml, (paths[3], "extra.yaml"))
+        self.assertEqual(inventory.rust, (paths[0],))
+        self.assertEqual(inventory.shell, (paths[4],))
+        self.assertEqual(inventory.toml, (paths[2],))
+        for path in paths:
+            with self.subTest(path=path), self.assertRaisesRegex(RuntimeError, "empty"):
+                QualityInventory.from_paths(tuple(p for p in paths if p != path))
+            with (
+                self.subTest(path=path),
+                self.assertRaisesRegex(RuntimeError, "duplicate"),
+            ):
+                QualityInventory.from_paths((*paths, path))
+
     def test_quality_delegates_candidate_inventory_with_shared_presets(self) -> None:
         files = ["ci/sample.py", "docker/sample.py"]
         with (

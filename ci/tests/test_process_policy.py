@@ -239,7 +239,10 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 runner=cast(CommandRunner, mocked_runner),
             )
             with (
-                patch.object(runner, "_candidate_files", return_value=("sample",)),
+                patch(
+                    "ci.pkthere_ci.runner.candidate_file_paths",
+                    return_value=("a.rs", "a.py", "a.toml", "a.yaml", "a.sh"),
+                ) as discover,
                 patch(
                     "ci.pkthere_ci.runner.quality_bootstrap.setup",
                     return_value=(Path(sys.executable), Path("pip.whl")),
@@ -259,6 +262,8 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 ),
             ):
                 runner.quality()
+            discover.assert_called_once()
+            self.assertEqual(discover.call_args.args, (ROOT, ("*",)))
             self.assertEqual(
                 setup.call_args.args[1],
                 ROOT / "verified_tooling/requirements-quality.txt",

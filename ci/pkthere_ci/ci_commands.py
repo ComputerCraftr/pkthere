@@ -39,6 +39,26 @@ class QualityInventory:
     yaml: tuple[str, ...]
     shell: tuple[str, ...]
 
+    @classmethod
+    def from_paths(cls, paths: tuple[str, ...]) -> QualityInventory:
+        """Partition one Git result while preserving the order of each tool's inputs."""
+
+        def required(label: str, *extensions: str) -> tuple[str, ...]:
+            files = tuple(path for path in paths if path.endswith(extensions))
+            if not files:
+                raise RuntimeError(f"candidate {label} inventory is empty")
+            if len(set(files)) != len(files):
+                raise RuntimeError(f"duplicate candidate {label} input")
+            return files
+
+        return cls(
+            rust=required("Rust", ".rs"),
+            python=required("Python", ".py", ".pyi"),
+            toml=required("TOML", ".toml"),
+            yaml=required("YAML", ".yml", ".yaml"),
+            shell=required("shell", ".sh", ".bash", ".dash", ".ksh", ".zsh"),
+        )
+
 
 def workspace_test_command(*, list_only: bool = False) -> tuple[str, ...]:
     test_arguments = ("--list",) if list_only else ("--nocapture",)

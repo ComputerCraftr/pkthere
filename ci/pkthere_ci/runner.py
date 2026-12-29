@@ -132,15 +132,13 @@ class TestRunner:
         }
 
     def quality(self) -> None:
-        inventory = QualityInventory(
-            rust=self._candidate_files("Rust", ("*.rs",)),
-            python=self._candidate_files("Python", ("*.py", "*.pyi")),
-            toml=self._candidate_files("TOML", ("*.toml",)),
-            yaml=self._candidate_files("YAML", ("*.yml", "*.yaml")),
-            shell=self._candidate_files(
-                "shell", ("*.sh", "*.bash", "*.dash", "*.ksh", "*.zsh")
-            ),
+        paths = candidate_file_paths(
+            ROOT,
+            ("*",),
+            runner=self.runner,
+            environment={**os.environ, **self.platform_environment},
         )
+        inventory = QualityInventory.from_paths(paths)
         with tempfile.TemporaryDirectory(prefix="pkthere-quality-") as scratch:
             python, _ = quality_bootstrap.setup(
                 Path(scratch), ROOT / "verified_tooling/requirements-quality.txt"
@@ -881,19 +879,6 @@ class TestRunner:
                 raise RuntimeError(f"privileged artifact remains after removal: {path}")
         else:
             path.unlink()
-
-    def _candidate_files(
-        self, label: str, patterns: tuple[str, ...]
-    ) -> tuple[str, ...]:
-        files = candidate_file_paths(
-            ROOT,
-            patterns,
-            runner=self.runner,
-            environment={**os.environ, **self.platform_environment},
-        )
-        if not files:
-            raise RuntimeError(f"candidate {label} inventory is empty")
-        return files
 
     def _discover_workspace_tests(self) -> frozenset[str]:
         listed = self._run(
