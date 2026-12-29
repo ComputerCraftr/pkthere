@@ -556,7 +556,8 @@ fn shared_flow_failure_publishes_only_required_recovery() {
     let first_before = first.test_handle_snapshot();
     let second_before = second.test_handle_snapshot();
     let flow_state = FlowRuntimeState::new();
-    let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54003));
+    let attempted = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind attempted peer");
+    let client = attempted.local_addr().expect("attempted peer address");
     let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
     let prepared = SocketManager::prepare_client_flow_group(
         &[&first, &second],
