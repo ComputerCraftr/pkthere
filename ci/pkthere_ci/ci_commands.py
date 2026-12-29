@@ -197,10 +197,7 @@ def authority_stress_build_arguments() -> tuple[str, ...]:
     )
 
 
-def authority_test_command(*, skipped_tests: tuple[str, ...] = ()) -> tuple[str, ...]:
-    skip_arguments = tuple(
-        argument for test_name in skipped_tests for argument in ("--skip", test_name)
-    )
+def authority_test_command() -> tuple[str, ...]:
     return (
         "cargo",
         "test",
@@ -210,8 +207,8 @@ def authority_test_command(*, skipped_tests: tuple[str, ...] = ()) -> tuple[str,
         "--bin",
         "pkthere",
         "--",
-        "--nocapture",
-        *skip_arguments,
+        "--format",
+        "pretty",
     )
 
 

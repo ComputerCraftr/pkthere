@@ -83,6 +83,16 @@ class EvidenceBindingMixin:
         from .test_discovery import require_exactly_one_listed_rust_test
 
         require_exactly_one_listed_rust_test(listing_output, self.test_name)
+        return self._binding(executable)
+
+    def bind_inventory(
+        self, inventory: set[str], executable: str
+    ) -> DiscoveredTestEvidence:
+        if self.test_name not in inventory:
+            raise ValueError(f"required executable test absent: {self.test_name}")
+        return self._binding(executable)
+
+    def _binding(self, executable: str) -> DiscoveredTestEvidence:
         return DiscoveredTestEvidence(
             evidence_id=self.evidence_id,
             invariant_id=self.invariant_id,

@@ -2,6 +2,23 @@
 
 from verified_tooling.ci_plan.libtest import libtest_inventory
 
+from .command_runner import CommandResult
+
+
+def cargo_harness(result: CommandResult) -> str:
+    # Miri emits diagnostics on stderr even after the libtest summary.
+    # Keep the actual Cargo boundary, never manufacture one from the plan.
+    if result.returncode:
+        raise RuntimeError(f"Cargo command failed with exit {result.returncode}")
+    headers = [
+        line
+        for line in result.stderr.splitlines()
+        if line.lstrip().startswith("Running ")
+    ]
+    if len(headers) != 1:
+        raise ValueError("expected one Cargo harness per target")
+    return headers[0] + "\n" + result.stdout
+
 
 def listed_rust_tests(output: str) -> frozenset[str]:
     """Cargo concatenates listings on stdout and prints harness names on stderr."""

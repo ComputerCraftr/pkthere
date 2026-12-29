@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def authority_result_for(
-    app_executable: str, test_executable: str, stress_executable: str
+    app_executable: str, test_executable: str, stress_executable: str, fault: str = ""
 ) -> Callable[..., CommandResult]:
     def listing(names: set[str]) -> str:
         return (
@@ -36,6 +36,7 @@ def authority_result_for(
 
     def authority_result(command: tuple[str, ...], **_: object) -> CommandResult:
         command = tuple(command)
+        stderr = ""
         if "--message-format=json-render-diagnostics" in command:
             if "--test" in command and command[command.index("--test") + 1] == "stress":
                 target_name = "stress"
@@ -49,7 +50,8 @@ def authority_result_for(
                 f'{{"reason":"compiler-artifact","target":{{"name":"{target_name}"}},'
                 f'"executable":"{executable}"}}\n'
             )
-        elif command == (test_executable, "--list"):
+        elif command[:2] == ("cargo", "test") and "--bin" in command:
+            stderr = f"    Running unittests src/main.rs ({test_executable})\n"
             names = {
                 selection.test_name
                 for selection in (
@@ -57,7 +59,29 @@ def authority_result_for(
                     *NEGATIVE_AUTHORITY_SMOKE_TESTS,
                 )
             }
-            stdout = listing(names)
+            if fault == "wrong-target":
+                stderr = "    Running unittests src/main.rs (other)\n"
+            negative = NEGATIVE_AUTHORITY_SMOKE_TESTS[0].test_name
+            if "--list" in command:
+                if "--ignored" in command:
+                    names = {negative} if fault == "ignored" else set[str]()
+                stdout = listing(names)
+            else:
+                if fault == "missing":
+                    names.remove(negative)
+                if fault == "zero":
+                    names.clear()
+                count = len(names)
+                stdout = f"running {count} tests\n" + "".join(
+                    f"test {name} ... ok\n" for name in sorted(names)
+                )
+                if fault == "duplicate":
+                    stdout += f"test {negative} ... ok\n"
+                stdout += f"test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+                if fault == "wrong-binary":
+                    stderr = "    Running unittests src/main.rs (other)\n"
+                if fault == "summary-only":
+                    stdout = "test result: ok\n"
         elif command == (stress_executable, "--list", "--ignored"):
             stdout = listing(
                 {
@@ -75,7 +99,7 @@ def authority_result_for(
             argv=command,
             returncode=0,
             stdout=stdout,
-            stderr="",
+            stderr=stderr,
             duration_seconds=0.1,
         )
 
@@ -105,7 +129,16 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
             for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS
         }
         observed_commands = {tuple(call.args[0]) for call in calls}
-        self.assertTrue(negative_commands.issubset(observed_commands))
+        self.assertTrue(negative_commands.isdisjoint(observed_commands))
+        executions = [
+            call
+            for call in calls
+            if call.args[0][:2] == ("cargo", "test")
+            and "--bin" in call.args[0]
+            and "--no-run" not in call.args[0]
+            and "--list" not in call.args[0]
+        ]
+        self.assertEqual(len(executions), 1)
         stress_selections = tuple(
             selection
             for selection in ALPINE_CONCURRENCY_TESTS
@@ -118,8 +151,6 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
             }.issubset(observed_commands)
         )
         for call in calls:
-            if tuple(call.args[0]) in negative_commands:
-                self.assertEqual(call.kwargs["env"]["RUSTFLAGS"], "--cfg loom")
             if tuple(call.args[0]) in {
                 selection.executable_arguments(stress_executable)
                 for selection in stress_selections
@@ -173,15 +204,8 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
         self.assertNotIn("--tests", command)
         self.assertEqual(environment["TEST_APP_BIN"], app_executable)
         self.assertEqual(environment["RUSTFLAGS"], "--cfg loom")
-        skipped_tests = tuple(
-            command[index + 1]
-            for index, argument in enumerate(command)
-            if argument == "--skip"
-        )
-        self.assertEqual(
-            skipped_tests,
-            tuple(selection.test_name for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS),
-        )
+        self.assertNotIn("--skip", command)
+        self.assertNotIn("--nocapture", command)
         self.assertEqual(
             Path(environment["CARGO_TARGET_DIR"]),
             ROOT
@@ -190,6 +214,31 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
             / workspace_source_identity(ROOT)[:16]
             / "model",
         )
+
+    def test_successful_exit_cannot_substitute_for_executed_authority_owners(
+        self,
+    ) -> None:
+        for fault in (
+            "summary-only",
+            "zero",
+            "ignored",
+            "missing",
+            "duplicate",
+            "wrong-binary",
+            "wrong-target",
+        ):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                mocked = Mock(spec=CommandRunner)
+                mocked.run.side_effect = authority_result_for(
+                    "app", "model", "stress", fault
+                )
+                runner = TestRunner(
+                    Path(tmp) / "runner.log",
+                    runner=cast(CommandRunner, mocked),
+                    platform=NativePlatform.LINUX,
+                )
+                with self.assertRaises(ValueError):
+                    runner.authority_audit()
 
     def test_authority_audit_accepts_an_external_target_directory(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from verified_tooling.ci_plan.workspace import validate_workspace
 
 from .command_runner import CommandResult
+from .test_discovery import cargo_harness
 
 
 @dataclass(frozen=True)
@@ -22,21 +23,6 @@ class MiriBoundarySelection:
         if self.target_name is None:
             return (self.target_flag,)
         return (self.target_flag, self.target_name)
-
-
-def _harness(result: CommandResult) -> str:
-    # Miri emits diagnostics on stderr even after the libtest summary.
-    # Keep the actual Cargo boundary, never manufacture one from the plan.
-    if result.returncode:
-        raise RuntimeError(f"Miri command failed with exit {result.returncode}")
-    headers = [
-        line
-        for line in result.stderr.splitlines()
-        if line.lstrip().startswith("Running ")
-    ]
-    if len(headers) != 1:
-        raise ValueError("expected one Cargo harness per Miri target")
-    return headers[0] + "\n" + result.stdout
 
 
 def run_boundaries(
@@ -69,15 +55,15 @@ def run_boundaries(
             *cases,
         )
         label = f"Miri {target}"
-        listing = _harness(run(f"{label} listing", (*command, "--list")))
-        ignored = _harness(
+        listing = cargo_harness(run(f"{label} listing", (*command, "--list")))
+        ignored = cargo_harness(
             run(f"{label} ignored listing", (*command, "--ignored", "--list"))
         )
         result = run(f"{label} execution", command)
         passed = validate_workspace(
             listing,
             ignored,
-            _harness(result),
+            cargo_harness(result),
             result.returncode,
             required_filters=tuple(cases),
             exact=True,

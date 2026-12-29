@@ -58,8 +58,8 @@ from ci.pkthere_ci.macos_profile import (
 from ci.pkthere_ci.miri_manifest import MIRI_BOUNDARY_TESTS, run_boundaries
 from ci.pkthere_ci.platform_selection import (
     NativePlatform,
-    native_platform,
     copy_privileged_artifact,
+    native_platform,
     privilege_commands,
     privileged_command,
     validate_privileged_paths,
@@ -71,6 +71,7 @@ from ci.pkthere_ci.provenance import (
 )
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_discovery import (
+    cargo_harness,
     listed_rust_tests,
     require_listed_rust_test,
     require_nonempty_rust_tests,
@@ -89,6 +90,8 @@ from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
+from verified_tooling.ci_plan.libtest import libtest_inventory
+from verified_tooling.ci_plan.workspace import validate_workspace
 from verified_tooling.process import python_process, quality_bootstrap, reporting
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -488,35 +491,49 @@ class TestRunner:
             environment=model_environment,
         )
         executable = test_executables["pkthere"]
+        # Run the complete binary once. Substring --skip can drop unrelated
+        # tests, and a separate smoke execution loses the Cargo boundary.
+        command = authority_test_command()
         listing = self._run(
-            "Discover production authority-audit evidence",
-            (str(executable), "--list"),
+            "Discover authority tests",
+            (*command, "--list"),
             environment=model_environment,
         )
+        ignored = self._run(
+            "Discover ignored authority tests",
+            (*command, "--ignored", "--list"),
+            environment=model_environment,
+        )
+        owners = (*CORE_AUTHORITY_TESTS, *NEGATIVE_AUTHORITY_SMOKE_TESTS)
+        names = {owner.test_name for owner in owners}
+        if (
+            not CORE_AUTHORITY_TESTS
+            or not NEGATIVE_AUTHORITY_SMOKE_TESTS
+            or len(names) != len(owners)
+        ):
+            raise ValueError("missing or duplicate authority owners")
+        runnable = libtest_inventory(listing.stdout) - libtest_inventory(ignored.stdout)
         bindings = tuple(
-            selection.bind_discovered_test(listing.stdout, str(executable))
-            for selection in CORE_AUTHORITY_TESTS
+            owner.bind_inventory(runnable, str(executable)) for owner in owners
         )
-        self._record_bindings("production authority evidence", bindings)
-        negative_bindings = tuple(
-            selection.bind_discovered_test(listing.stdout, str(executable))
-            for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS
+        inventory = cargo_harness(listing)
+        header = inventory.splitlines()[0]
+        if not header.endswith(")"):
+            raise ValueError("missing authority executable")
+        path = header.removesuffix(")").partition(" (")[2]
+        if not path or (ROOT / path).resolve() != (ROOT / executable).resolve():
+            raise ValueError("authority listing does not match the built executable")
+        excluded = cargo_harness(ignored)
+        result = self._run(
+            "Production authority-audit tests", command, environment=model_environment
         )
-        self._record_bindings("negative authority controls", negative_bindings)
-        for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS:
-            self._run(
-                f"Negative-control smoke: {selection.evidence_id}",
-                selection.executable_arguments(str(executable)),
-                environment=model_environment,
-            )
-        self._run(
-            "Production authority-audit tests",
-            authority_test_command(
-                skipped_tests=tuple(
-                    selection.test_name for selection in NEGATIVE_AUTHORITY_SMOKE_TESTS
-                )
-            ),
-            environment=model_environment,
+        passed = validate_workspace(
+            inventory, excluded, cargo_harness(result), result.returncode
+        )
+        self._record_bindings("verified authority and negative controls", bindings)
+        print(
+            f"Verified {passed} authority tests including {len(names)} required owners",
+            flush=True,
         )
 
     def miri_boundaries(self) -> None:
