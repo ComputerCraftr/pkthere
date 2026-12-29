@@ -444,3 +444,114 @@ fn supervisor_does_not_run_a_post_terminal_panic_destructor() {
     assert!(supervisor.finish(Instant::now() + Duration::from_secs(1)));
     assert_eq!(shutdown.exit_status(), Some(1));
 }
+
+struct EmergencyLatch(std::sync::atomic::AtomicU64);
+
+impl crate::shutdown_publication::EmergencyFailureSource for EmergencyLatch {
+    fn load_acquire(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[test]
+fn supervisor_reloads_emergency_after_worker_terminal_on_graceful_exit() {
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).unwrap();
+    let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    let emergency = Arc::new(EmergencyLatch(std::sync::atomic::AtomicU64::new(0)));
+    shutdown.request_graceful(0);
+    let transaction = shutdown.begin_supervision().unwrap();
+    let worker = Arc::clone(&shutdown);
+    let signal = Arc::clone(&emergency);
+    let role = ThreadRole::Watchdog;
+    supervisor.threads.push(super::SupervisedThread {
+        slot: 1,
+        role,
+        handle: Some(thread::spawn(move || {
+            worker
+                .begin_worker_termination(1, role, ThreadOutcome::Completed)
+                .complete(&mut (), |_| {});
+            signal.0.store(2, Ordering::Release);
+        })),
+    });
+    let outcome = transaction.complete(|| {
+        supervisor.finish_with_emergency(Instant::now() + Duration::from_secs(2), &*emergency)
+    });
+    assert_eq!(shutdown.terminal_outcome(1), Some(ThreadOutcome::Completed));
+    assert_eq!(outcome, (true, 1));
+    assert!(matches!(
+        shutdown.primary_fatal_outcome(),
+        Some(ThreadOutcome::Failed(failure))
+            if failure.message.as_str().contains("operation release mismatch")
+    ));
+    assert_eq!(shutdown.secondary_failure_count(), 0);
+}
+
+#[test]
+fn emergency_observation_wakes_running_supervision_once_and_preserves_first_failure() {
+    let emergency = EmergencyLatch(std::sync::atomic::AtomicU64::new(2));
+    let shutdown = ShutdownController::new(1).unwrap();
+    assert!(shutdown.begin_supervision().is_none());
+    shutdown.observe_emergency(&emergency);
+    let transaction = shutdown.begin_supervision().expect("fatal supervision");
+    shutdown.observe_emergency(&emergency);
+    assert_eq!(transaction.complete(|| ()).1, 1);
+    assert_eq!(shutdown.secondary_failure_count(), 0);
+
+    let failed = ShutdownController::new(1).unwrap();
+    let primary = RuntimeFailure::fatal(format_args!("first failure"));
+    failed.request_fatal(primary);
+    failed.observe_emergency(&emergency);
+    assert_eq!(
+        failed.primary_fatal_outcome(),
+        Some(ThreadOutcome::Failed(primary))
+    );
+}
+
+#[test]
+fn concurrent_emergency_observers_publish_one_control_cause() {
+    let shutdown = ShutdownController::new(1).unwrap();
+    let start = Arc::new(Barrier::new(2));
+    let emergency = Arc::new(EmergencyLatch(std::sync::atomic::AtomicU64::new(2)));
+    let observe = || {
+        let emergency = Arc::clone(&emergency);
+        let shutdown = Arc::clone(&shutdown);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            shutdown.observe_emergency(&*emergency);
+        })
+    };
+    let first = observe();
+    let second = observe();
+    first.join().unwrap();
+    second.join().unwrap();
+    assert_eq!(shutdown.exit_status(), Some(1));
+    assert_eq!(shutdown.secondary_failure_count(), 0);
+    shutdown.request_fatal(RuntimeFailure::fatal(format_args!("distinct failure")));
+    assert_eq!(shutdown.secondary_failure_count(), 1);
+}
+
+#[test]
+fn supervisor_checks_emergency_again_at_finalization() {
+    struct LateEmergency(AtomicBool);
+
+    impl crate::shutdown_publication::EmergencyFailureSource for LateEmergency {
+        fn load_acquire(&self) -> u64 {
+            if self.0.swap(true, Ordering::AcqRel) {
+                2
+            } else {
+                0
+            }
+        }
+    }
+
+    let (shutdown, events) = ShutdownController::bootstrap(1, None).unwrap();
+    let supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
+    shutdown.request_graceful(130);
+    let transaction = shutdown.begin_supervision().unwrap();
+    let source = LateEmergency(AtomicBool::new(false));
+    let result = transaction.complete(|| {
+        supervisor.finish_with_emergency(Instant::now() + Duration::from_secs(1), &source)
+    });
+    assert_eq!(result, (true, 1));
+}

@@ -776,6 +776,7 @@ impl ShutdownController {
     }
 
     pub(crate) fn begin_supervision(&self) -> Option<ShutdownSupervision<'_>> {
+        self.observe_emergency(&crate::authority::emergency_failure_source());
         self.publication
             .begin_supervision()
             .map(|transaction| ShutdownSupervision { transaction })

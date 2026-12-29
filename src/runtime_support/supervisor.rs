@@ -2,6 +2,7 @@ use super::{
     RUNTIME_WAIT_FALLBACK, RuntimeFailure, ShutdownController, SupervisedThread, SupervisorEvent,
     ThreadOutcome, ThreadRole, ThreadSupervisor, panic_report,
 };
+use crate::shutdown_publication::EmergencyFailureSource;
 use crossbeam_channel::RecvTimeoutError;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,6 +10,25 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+impl ShutdownController {
+    pub(super) fn observe_emergency(&self, source: &impl EmergencyFailureSource) {
+        let code = source.load_acquire();
+        if code != 0 && self.publication.fatal_owner_value().is_none() {
+            // This is an observation of one latched failure, not a new
+            // request per observer. Only the control-slot installer may
+            // record it as secondary if a worker won the primary race.
+            let outcome = ThreadOutcome::Failed(RuntimeFailure::fatal(format_args!(
+                "{}",
+                crate::authority::emergency_failure_report(code)
+            )));
+            let publication = self.publish_fatal(outcome);
+            if publication.cause_installed && !publication.primary_won {
+                self.record_secondary_failure(0, outcome);
+            }
+        }
+    }
+}
 
 impl ThreadSupervisor {
     pub(crate) fn new(
@@ -188,16 +208,17 @@ impl ThreadSupervisor {
         }
     }
 
-    pub(crate) fn finish(mut self, deadline: Instant) -> bool {
+    pub(crate) fn finish(self, deadline: Instant) -> bool {
+        self.finish_with_emergency(deadline, &crate::authority::emergency_failure_source())
+    }
+
+    pub(super) fn finish_with_emergency(
+        mut self,
+        deadline: Instant,
+        emergency: &impl EmergencyFailureSource,
+    ) -> bool {
         while Instant::now() < deadline {
-            let emergency_code = crate::authority::emergency_failure_code();
-            if emergency_code != 0 && !self.shutdown.is_requested() {
-                self.shutdown
-                    .request_current_fatal(RuntimeFailure::fatal(format_args!(
-                        "{}",
-                        crate::authority::emergency_failure_report(emergency_code)
-                    )));
-            }
+            self.shutdown.observe_emergency(emergency);
             let mut all_completed = true;
             for thread in &mut self.threads {
                 if thread.handle.is_none() {
@@ -260,6 +281,10 @@ impl ThreadSupervisor {
                         return false;
                     }
                 }
+                // A worker can latch a release failure after publishing its
+                // terminal, including during thread teardown. The join above
+                // orders that store before this final observation.
+                self.shutdown.observe_emergency(emergency);
                 return true;
             }
             let remaining = deadline
