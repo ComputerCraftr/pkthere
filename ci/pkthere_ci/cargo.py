@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
-from .command_runner import CommandRunner
+from .command_runner import CommandRunner, run_with_build_evidence
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
 
 _RUSTUP_TOOLCHAIN_STATUS = re.compile(
@@ -38,22 +38,14 @@ def cargo_executables(
         *arguments,
         "--message-format=json-render-diagnostics",
     ]
-    completed = runner.run(
+    completed = run_with_build_evidence(
+        runner,
         command,
         timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
         cwd=root,
-        env=environment,
-        check=False,
-        capture_output=True,
+        environment=environment,
+        evidence_prefix=evidence_prefix,
     )
-    if evidence_prefix is not None:
-        evidence_prefix.parent.mkdir(parents=True, exist_ok=True)
-        evidence_prefix.with_suffix(".out").write_text(
-            completed.stdout, encoding="utf-8"
-        )
-        evidence_prefix.with_suffix(".err").write_text(
-            completed.stderr, encoding="utf-8"
-        )
     sys.stderr.write(completed.stderr)
     if "Falling back to `cargo` on the host." in (completed.stdout + completed.stderr):
         raise RuntimeError(

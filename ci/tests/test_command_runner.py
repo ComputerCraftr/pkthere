@@ -26,6 +26,7 @@ from ci.pkthere_ci.command_runner import (
     exception_details,
     exception_exit_code,
     report_failure,
+    run_with_build_evidence,
 )
 
 TEST_COMMAND_TIMEOUT_SECONDS = 0.1
@@ -212,12 +213,21 @@ class CommandRunnerTests(unittest.TestCase):
 
     def test_timeout_preserves_partial_output_and_returns_boundedly(self) -> None:
         runner = CommandRunner()
-        with self.assertRaises(CommandTimeoutError) as raised:
-            runner.run(
-                fixture_command("partial"),
-                timeout_seconds=TEST_COMMAND_TIMEOUT_SECONDS,
-                capture_output=True,
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix = Path(temporary) / "probe"
+            with self.assertRaises(CommandTimeoutError) as raised:
+                run_with_build_evidence(
+                    runner,
+                    fixture_command("partial"),
+                    cwd=Path(temporary),
+                    environment=None,
+                    evidence_prefix=prefix,
+                    timeout_seconds=TEST_COMMAND_TIMEOUT_SECONDS,
+                )
+            self.assertEqual(
+                prefix.with_suffix(".out").read_text(), raised.exception.result.stdout
             )
+            self.assertFalse(prefix.with_suffix(".err").exists())
         self.assertIn("before-timeout", raised.exception.result.stdout)
         self.assertLess(
             raised.exception.result.duration_seconds, TEST_COMMAND_BOUND_SECONDS

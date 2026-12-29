@@ -11,7 +11,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from ci.pkthere_ci.command_runner import CommandRunner
+from ci.pkthere_ci.command_runner import (
+    CommandResult,
+    CommandRunner,
+    CommandTimeoutError,
+)
 from ci.pkthere_ci.source_cache import (
     commit_source_aware_target_cache,
     prepare_source_aware_target_cache,
@@ -441,6 +445,30 @@ class PortableArtifactInventoryTests(unittest.TestCase):
 
 
 class StaticElfVerifierTests(unittest.TestCase):
+    def test_verifier_timeout_replaces_stale_output_and_keeps_partial_stderr(
+        self,
+    ) -> None:
+        runner = Mock(spec=CommandRunner)
+        timeout = CommandTimeoutError(
+            CommandResult(("file",), -1, "", "diagnostic", 1.0), 1.0
+        )
+        runner.run.side_effect = timeout
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "check-file.out").write_text("stale success", encoding="utf-8")
+            with self.assertRaises(CommandTimeoutError) as raised:
+                verify_static_elf(
+                    root / "app",
+                    "AArch64",
+                    root / "check",
+                    runner=runner,
+                    environment={},
+                )
+            self.assertIs(raised.exception, timeout)
+            self.assertFalse((root / "check-file.out").exists())
+            self.assertEqual((root / "check-file.err").read_text(), "diagnostic")
+            runner.run.assert_called_once()
+
     def test_accepts_ordinary_static_executable(self) -> None:
         self.assertIsNone(self._run_verifier())
 

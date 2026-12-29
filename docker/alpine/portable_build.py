@@ -24,7 +24,11 @@ from ci.pkthere_ci.build_environment import (
     sanitize_environment,
 )
 from ci.pkthere_ci.cargo import cargo_executables
-from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
+from ci.pkthere_ci.command_runner import (
+    CommandResult,
+    CommandRunner,
+    run_with_build_evidence,
+)
 from ci.pkthere_ci.provenance import record_source_provenance, sha256_file
 from ci.pkthere_ci.source_cache import (
     commit_source_aware_target_cache,
@@ -791,17 +795,14 @@ def _recorded_command(
     environment: Mapping[str, str],
     timeout_seconds: float,
 ) -> CommandResult:
-    completed = runner.run(
+    completed = run_with_build_evidence(
+        runner,
         command,
         timeout_seconds=timeout_seconds,
         cwd=ROOT,
-        env=environment,
-        check=False,
-        capture_output=True,
+        environment=environment,
+        evidence_prefix=evidence_prefix,
     )
-    evidence_prefix.parent.mkdir(parents=True, exist_ok=True)
-    evidence_prefix.with_suffix(".out").write_text(completed.stdout, encoding="utf-8")
-    evidence_prefix.with_suffix(".err").write_text(completed.stderr, encoding="utf-8")
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
     if completed.returncode != 0:

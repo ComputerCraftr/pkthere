@@ -150,6 +150,47 @@ class CommandRunner:
         return result
 
 
+def run_with_build_evidence(
+    runner: CommandRunner,
+    command: Sequence[str],
+    *,
+    cwd: Path,
+    environment: Mapping[str, str] | None,
+    timeout_seconds: float,
+    evidence_prefix: Path | None,
+) -> CommandResult:
+    """Record build diagnostics before the caller interprets status or Cargo JSON."""
+
+    def record(result: CommandResult) -> None:
+        if evidence_prefix is None:
+            return
+        for suffix, text in ((".out", result.stdout), (".err", result.stderr)):
+            path = evidence_prefix.with_suffix(suffix)
+            if text:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+
+    try:
+        completed = runner.run(
+            command,
+            timeout_seconds=timeout_seconds,
+            cwd=cwd,
+            env=environment,
+            check=False,
+            capture_output=True,
+        )
+    except CommandTimeoutError as error:
+        try:
+            record(error.result)
+        except OSError as failure:
+            error.add_note(f"Could not record build evidence: {failure}")
+        raise
+    record(completed)
+    return completed
+
+
 def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
     if completed.returncode == 0:
         if label.startswith("Discover "):

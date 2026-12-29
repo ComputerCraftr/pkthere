@@ -14,10 +14,57 @@ from ci.pkthere_ci.cargo import (
     cargo_messages,
     resolve_test_executable,
 )
-from ci.pkthere_ci.command_runner import CommandResult, CommandRunner
+from ci.pkthere_ci.command_runner import (
+    CommandResult,
+    CommandRunner,
+    CommandTimeoutError,
+    exception_exit_code,
+)
 
 
 class CargoArtifactDiscoveryTests(unittest.TestCase):
+    def test_timeout_preserves_partial_cargo_json_without_parsing_it(self) -> None:
+        runner = Mock(spec=CommandRunner)
+        result = CommandResult(("cargo", "build"), -1, '{"reason":', "interrupted", 3.0)
+        timeout = CommandTimeoutError(result, 3.0)
+        runner.run.side_effect = timeout
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prefix = root / "evidence" / "cargo"
+            with self.assertRaises(CommandTimeoutError) as raised:
+                cargo_executables(
+                    ["build", "--locked"],
+                    {"app"},
+                    root=root,
+                    runner=runner,
+                    evidence_prefix=prefix,
+                )
+            self.assertIs(raised.exception, timeout)
+            self.assertEqual(exception_exit_code(raised.exception), 124)
+            self.assertEqual(prefix.with_suffix(".out").read_text(), result.stdout)
+            self.assertEqual(prefix.with_suffix(".err").read_text(), result.stderr)
+
+    def test_recording_failure_cannot_replace_the_timeout(self) -> None:
+        runner = Mock(spec=CommandRunner)
+        timeout = CommandTimeoutError(
+            CommandResult(("cargo",), -1, "", "failure", 3.0), 3.0
+        )
+        runner.run.side_effect = timeout
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            blocked = root / "file"
+            blocked.touch()
+            with self.assertRaises(CommandTimeoutError) as raised:
+                cargo_executables(
+                    ["build", "--locked"],
+                    {"app"},
+                    root=root,
+                    runner=runner,
+                    evidence_prefix=blocked / "cargo",
+                )
+            self.assertIs(raised.exception, timeout)
+            self.assertIn("evidence", " ".join(getattr(timeout, "__notes__", ())))
+
     def test_test_executable_resolution_preserves_platform_environment(self) -> None:
         runner = Mock(spec=CommandRunner)
         with tempfile.TemporaryDirectory() as temporary_directory:
