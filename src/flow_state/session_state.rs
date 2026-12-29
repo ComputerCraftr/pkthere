@@ -223,7 +223,8 @@ pub(super) struct RecoveryPayload {
 
 pub(super) struct SameGenerationFallback {
     pub(super) original_reset: ResetRequired,
-    pub(super) rejected_sessions: Vec<SessionId>,
+    // Each retry consumes one ready session, bounded by the negotiated target.
+    pub(super) rejected_sessions: [Option<SessionId>; crate::cli::MAX_ICMP_SESSION_POOL_SIZE],
     pub(super) attempts_remaining: usize,
     pub(super) expires_at: Instant,
 }

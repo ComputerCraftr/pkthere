@@ -101,26 +101,9 @@ impl FlowRuntimeState {
                     "challenge negotiation requires nonzero reply ID",
                 ));
             };
-            // One rejected primary, the bounded ready queue and one candidate.
-            let mut retired =
-                [rejected_key.session_id(); crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 2];
-            let mut count = 1;
-            for key in sessions
+            let retired = sessions
                 .upstream_pool
-                .upstream_ready_sessions
-                .iter()
-                .map(|entry| entry.session_key)
-                .chain(
-                    sessions
-                        .upstream_pool
-                        .upstream_reserve_handshake
-                        .iter()
-                        .map(|entry| entry.session_key),
-                )
-            {
-                retired[count] = key.session_id();
-                count += 1;
-            }
+                .retiring_pool(rejected_key.session_id());
             if !sessions.upstream_pool.upstream_ready_sessions.is_empty() {
                 sessions.upstream_pool.upstream_ready_sessions.clear();
                 sessions.publish_upstream_pool_change();
@@ -144,7 +127,7 @@ impl FlowRuntimeState {
                 .reset_responses_accepted
                 .saturating_add(1);
             drop(sessions);
-            sequences.retire_outbound_sessions(&retired[..count]);
+            retired.retire(sequences);
             return Ok(true);
         }
         let Some(candidate) = sessions

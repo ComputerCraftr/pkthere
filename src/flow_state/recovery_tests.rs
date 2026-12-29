@@ -60,7 +60,7 @@ fn recover_upstream_session(
     started_s: u64,
 ) -> Result<UpstreamSessionRecovery, ReplyIdHandshakeInvariantError> {
     let transition = state.reserve_client_flow();
-    let result = match state.recover_upstream_session_under(
+    match state.recover_upstream_session_under(
         &transition,
         UpstreamRecoveryRequest {
             sequences,
@@ -74,14 +74,7 @@ fn recover_upstream_session(
         Ok(recovery) => Ok(recovery),
         Err(FlowMutationError::Operation(error)) => Err(error),
         Err(FlowMutationError::Authority(_)) => Err(ReplyIdHandshakeInvariantError),
-    };
-    if let Ok(UpstreamSessionRecovery::Recovered {
-        retired_sessions, ..
-    }) = &result
-    {
-        sequences.retire_outbound_sessions(retired_sessions);
     }
-    result
 }
 
 fn promote_ready_with_replay(
@@ -684,23 +677,80 @@ fn reset_required_recovers_retained_first_payload_without_echoing_it() {
         reserve_data_send(&sequences, &mut sequence_cache, session, 7).complete(true),
         None
     );
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .next_session_ordinal = u32::MAX;
+    state
+        .maintain_upstream_session_pool_until(&sequences, 2002, now, now + Duration::from_secs(2))
+        .unwrap();
+    let advance_lease = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let crate::net::framing_shim::IcmpTunnelControl::GenerationAdvance(advance) =
+        advance_lease.control
+    else {
+        panic!("expected generation advance");
+    };
+    state
+        .record_upstream_negotiation_sequence(&advance_lease, 8)
+        .unwrap();
+    state.complete_upstream_reply_id_negotiation_send(advance_lease, 8, true, now);
     let reset = ResetRequired::new(
         session,
         7,
         Some(PoolGeneration::new(1).expect("receiver generation")),
         NonZeroU64::new(55).expect("challenge"),
     );
-    let (recovery, recovery_copies) = crate::allocation_test_support::count_payload_copies(|| {
-        recover_upstream_session(
-            &state,
-            &sequences,
-            reset,
-            2002,
-            now,
-            now + Duration::from_secs(2),
-            2,
-        )
-    });
+    let deadline = now + Duration::from_secs(2);
+    // Hold the last control slot while the old generation advance owns the other.
+    let held = state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .take_control_send(now, deadline)
+        .unwrap();
+    assert!(recover_upstream_session(&state, &sequences, reset, 2002, now, deadline, 2).is_err());
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        let retained = sessions
+            .upstream_recovery
+            .upstream_recovery_payload
+            .as_ref()
+            .unwrap();
+        assert_eq!(retained.deadline, now + Duration::from_secs(1));
+        assert!(retained.send.has_available_payload());
+        assert_eq!(retained.send.retry_deadline(), None);
+        assert!(sessions.upstream_pool.upstream_generation_advance.is_some());
+        sessions.upstream_pool.recycle_control_send(held);
+    }
+    assert!(sequences.remaining_outbound_sequences([session]).is_some());
+    let ((recovery, allocations), recovery_copies) =
+        crate::allocation_test_support::count_payload_copies(|| {
+            crate::allocation_test_support::count_allocations(|| {
+                recover_upstream_session(
+                    &state,
+                    &sequences,
+                    reset,
+                    2002,
+                    now,
+                    now + Duration::from_secs(2),
+                    2,
+                )
+            })
+        });
+    assert_eq!(
+        allocations, 0,
+        "replacement and retirement must not allocate"
+    );
+    assert!(
+        !state
+            .accept_upstream_generation_advance_ack(advance, 8, now, now + Duration::from_secs(2))
+            .unwrap(),
+        "a retired generation ACK must never seed a replacement pool"
+    );
+    assert_eq!(sequences.remaining_outbound_sequences([session]), None);
     assert_eq!(recovery_copies, 0);
     assert!(matches!(
         recovery,
@@ -811,11 +861,11 @@ fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
             &first_recovery,
             UpstreamSessionRecovery::Recovered {
                 handshake: ReplyIdHandshakeBegin::Ignored,
-                retired_sessions,
-            } if retired_sessions == &vec![rejected]
+            }
         ),
         "retirement supersedes new allocations while the existing Arc-backed lease remains valid"
     );
+    assert_eq!(sequences.remaining_outbound_sequences([rejected]), None);
     assert_eq!(state.upstream_session_id(), Some(ready[0]));
     assert_eq!(state.session_pool_snapshot().pool.ready, 1);
     assert_eq!(state.session_pool_snapshot().metrics.normal_handoffs, 1);
@@ -850,7 +900,7 @@ fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
             .map(SessionKey::generation),
         NonZeroU64::new(56).expect("second challenge"),
     );
-    assert!(matches!(
+    let (outcome, allocations) = crate::allocation_test_support::count_allocations(|| {
         recover_upstream_session(
             &state,
             &sequences,
@@ -860,11 +910,14 @@ fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
             now + Duration::from_secs(2),
             2,
         )
-        .expect("second same-generation recovery"),
+    });
+    assert_eq!(allocations, 0, "fallback and retirement must not allocate");
+    assert_eq!(sequences.remaining_outbound_sequences([ready[0]]), None);
+    assert!(matches!(
+        outcome.expect("second same-generation recovery"),
         UpstreamSessionRecovery::Recovered {
             handshake: ReplyIdHandshakeBegin::Ignored,
-            retired_sessions,
-        } if retired_sessions == vec![ready[0]]
+        }
     ));
     assert_eq!(state.upstream_session_id(), Some(ready[1]));
     assert_eq!(state.session_pool_snapshot().pool.ready, 0);

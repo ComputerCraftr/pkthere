@@ -513,13 +513,7 @@ fn consume_session_pool_control(
         match recovered {
             Ok(crate::flow_state::UpstreamSessionRecovery::Deferred) => (true, false),
             Ok(crate::flow_state::UpstreamSessionRecovery::Ignored) => (false, false),
-            Ok(crate::flow_state::UpstreamSessionRecovery::Recovered {
-                handshake,
-                retired_sessions,
-            }) => {
-                context
-                    .upstream_side_state
-                    .retire_outbound_sessions(&retired_sessions);
+            Ok(crate::flow_state::UpstreamSessionRecovery::Recovered { handshake }) => {
                 (true, handshake.should_send_control())
             }
             Err(error) => {

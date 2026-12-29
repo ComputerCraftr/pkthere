@@ -576,20 +576,23 @@ impl FlowRuntimeState {
                 ReplyIdHandshakeInvariantError,
             ));
         }
-        let Some(mut recovery) = sessions.upstream_recovery.upstream_recovery_payload.take() else {
+        let Some(recovery) = sessions
+            .upstream_recovery
+            .upstream_recovery_payload
+            .as_mut()
+        else {
             return Err(super::FlowMutationError::Operation(
                 ReplyIdHandshakeInvariantError,
             ));
         };
-        let Some(payload) = recovery.send.take_available_payload() else {
+        if !recovery.send.has_available_payload() {
             if !recovery.send.defer_reset(reset) {
                 return Err(super::FlowMutationError::Operation(
                     ReplyIdHandshakeInvariantError,
                 ));
             }
-            sessions.upstream_recovery.upstream_recovery_payload = Some(recovery);
             return Ok(super::UpstreamSessionRecovery::Deferred);
-        };
+        }
         let rejected_key = sessions
             .upstream_pool
             .upstream_active_key
@@ -606,51 +609,32 @@ impl FlowRuntimeState {
             sessions.upstream_recovery.upstream_same_generation_fallback =
                 Some(super::SameGenerationFallback {
                     original_reset: reset,
-                    rejected_sessions: vec![rejected_key.session_id()],
+                    rejected_sessions: [None; crate::cli::MAX_ICMP_SESSION_POOL_SIZE],
                     attempts_remaining: sessions.upstream_pool.session_pool_target,
                     expires_at: absolute_deadline,
                 });
         }
-        if let Some(fallback) = sessions
-            .upstream_recovery
-            .upstream_same_generation_fallback
-            .as_mut()
-            && receiver_generation_matches
-            && now < fallback.expires_at
-            && fallback.attempts_remaining != 0
-            && !fallback
-                .rejected_sessions
-                .contains(&rejected_key.session_id())
-        {
-            fallback.rejected_sessions.push(rejected_key.session_id());
-        }
-        let rejected_sessions = sessions
+        let next_index = sessions
             .upstream_recovery
             .upstream_same_generation_fallback
             .as_ref()
-            .map(|fallback| fallback.rejected_sessions.clone())
-            .unwrap_or_default();
-        let next_index = receiver_generation_matches
-            .then(|| {
-                sessions
-                    .upstream_recovery
-                    .upstream_same_generation_fallback
-                    .as_ref()
-                    .is_some_and(|fallback| {
-                        now < fallback.expires_at && fallback.attempts_remaining != 0
-                    })
+            .filter(|fallback| {
+                receiver_generation_matches
+                    && now < fallback.expires_at
+                    && fallback.attempts_remaining != 0
             })
-            .filter(|eligible| *eligible)
-            .and_then(|_| {
+            .and_then(|fallback| {
                 sessions
                     .upstream_pool
                     .upstream_ready_sessions
                     .iter()
                     .enumerate()
                     .filter(|(_, ready)| {
-                        ready.session_key.generation() == rejected_key.generation()
-                            && ready.session_key.ordinal() > rejected_key.ordinal()
-                            && !rejected_sessions.contains(&ready.session_key.session_id())
+                        let key = ready.session_key;
+                        key.generation() == rejected_key.generation()
+                            && key.ordinal() > rejected_key.ordinal()
+                            && key.session_id() != rejected_key.session_id()
+                            && !fallback.rejected_sessions.contains(&Some(key.session_id()))
                     })
                     .min_by_key(|(_, ready)| ready.session_key.ordinal())
                     .map(|(index, _)| index)
@@ -667,33 +651,28 @@ impl FlowRuntimeState {
                 .upstream_same_generation_fallback
                 .as_mut()
             {
-                fallback.attempts_remaining = fallback.attempts_remaining.saturating_sub(1);
+                fallback.attempts_remaining -= 1;
+                fallback.rejected_sessions[fallback.attempts_remaining] =
+                    Some(rejected_key.session_id());
             }
+            let recovery = sessions
+                .upstream_recovery
+                .upstream_recovery_payload
+                .as_mut()
+                .ok_or(ReplyIdHandshakeInvariantError)?;
             recovery.session = next.session_key.session_id();
-            recovery.send.restart_retry(payload, now);
-            sessions.upstream_recovery.upstream_recovery_payload = Some(recovery);
-            sessions.authority.upstream_leg.transmit = Some(next.session_key.session_id());
-            sessions.authority.upstream_leg.receive = Some(next.session_key.response_session_id());
-            sessions.upstream_pool.upstream_active_key = Some(next.session_key);
-            sessions
-                .upstream_pool
-                .replenishment_due
-                .get_or_insert_with(Instant::now);
-            sessions.upstream_recovery.upstream_activation_confirmed = false;
-            sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Acked {
-                instance: next.session_key.session_id().get(),
-            };
-            sessions.metrics.normal_handoffs = sessions.metrics.normal_handoffs.saturating_add(1);
+            recovery.send.restart_retry(now);
+            sessions.publish_ready_handoff(next.session_key);
             sessions.reset_recovery.reset_responses_accepted = sessions
                 .reset_recovery
                 .reset_responses_accepted
                 .saturating_add(1);
             drop(sessions);
+            upstream_sequences.retire_outbound_sessions(&[rejected_key.session_id()]);
             self.invalidate_flow_authority_under(transition)
                 .map_err(super::FlowMutationError::Authority)?;
             return Ok(super::UpstreamSessionRecovery::Recovered {
                 handshake: ReplyIdHandshakeBegin::Ignored,
-                retired_sessions: vec![rejected_key.session_id()],
             });
         }
         let reset = sessions
@@ -702,39 +681,29 @@ impl FlowRuntimeState {
             .as_ref()
             .filter(|fallback| now < fallback.expires_at)
             .map_or(reset, |fallback| fallback.original_reset);
-        let mut retired_sessions = Vec::with_capacity(
-            1 + sessions.upstream_pool.upstream_ready_sessions.len()
-                + usize::from(sessions.upstream_pool.upstream_reserve_handshake.is_some()),
-        );
-        retired_sessions.push(rejected_key.session_id());
-        retired_sessions.extend(
-            sessions
-                .upstream_pool
-                .upstream_ready_sessions
-                .iter()
-                .map(|ready| ready.session_key.session_id()),
-        );
-        retired_sessions.extend(
-            sessions
-                .upstream_pool
-                .upstream_reserve_handshake
-                .iter()
-                .map(|candidate| candidate.session_key.session_id()),
-        );
-        retired_sessions.sort_unstable_by_key(|session| session.get());
-        retired_sessions.dedup();
+        let retired = sessions
+            .upstream_pool
+            .retiring_pool(rejected_key.session_id());
+        // Leave the retained packet in place until all fallible replacement
+        // preparation succeeds. Failure must not erase its send phase or deadline.
         let replacement =
             SessionKey::fresh_initial().map_err(|_| ReplyIdHandshakeInvariantError)?;
         let control = sessions
             .upstream_pool
-            .take_control_send(now, absolute_deadline)
-            .map_err(|_| ReplyIdHandshakeInvariantError)?;
+            .take_control_send(now, absolute_deadline)?;
+        let payload = sessions
+            .upstream_recovery
+            .upstream_recovery_payload
+            .take()
+            .and_then(|mut recovery| recovery.send.take_available_payload())
+            .ok_or(ReplyIdHandshakeInvariantError)?;
         let buffered_len = payload.payload_len();
         let buffered_trace = payload.trace();
         sessions.invalidate_control_leases();
         sessions.upstream_pool.upstream_ready_sessions.clear();
         sessions.publish_upstream_pool_change();
         sessions.upstream_pool.clear_reserve_handshakes();
+        sessions.upstream_pool.clear_generation_advance();
         sessions.upstream_pool.upstream_draining_sessions.clear();
         sessions.authority.upstream_leg.transmit = None;
         sessions.upstream_pool.upstream_active_key = None;
@@ -769,6 +738,7 @@ impl FlowRuntimeState {
             .reset_responses_accepted
             .saturating_add(1);
         drop(sessions);
+        retired.retire(upstream_sequences);
         self.invalidate_flow_authority_under(transition)
             .map_err(super::FlowMutationError::Authority)?;
         Ok(super::UpstreamSessionRecovery::Recovered {
@@ -778,7 +748,6 @@ impl FlowRuntimeState {
                 buffered_len,
                 buffered_trace,
             },
-            retired_sessions,
         })
     }
 }

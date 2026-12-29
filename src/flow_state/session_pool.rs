@@ -15,6 +15,30 @@ mod rollover;
 
 const ORDINAL_ROLLOVER_HEADROOM: u32 = super::MAX_RECEIVE_SESSION_CANDIDATES as u32;
 
+impl super::FlowSessionState {
+    /// Advances negotiate using the active key and its sequence window. Even
+    /// a same-generation handoff retires that key before a retry may run.
+    pub(super) fn publish_ready_handoff(&mut self, key: SessionKey) {
+        if let Some(advance) = self.upstream_pool.upstream_generation_advance.as_ref() {
+            if advance.control.in_flight() {
+                self.invalidate_control_leases();
+            }
+            self.upstream_pool.clear_generation_advance();
+        }
+        self.authority.upstream_leg.transmit = Some(key.session_id());
+        self.authority.upstream_leg.receive = Some(key.response_session_id());
+        self.upstream_pool.upstream_active_key = Some(key);
+        self.upstream_pool
+            .replenishment_due
+            .get_or_insert_with(Instant::now);
+        self.upstream_recovery.upstream_activation_confirmed = false;
+        self.control.upstream_reply_id_handshake = ReplyIdHandshake::Acked {
+            instance: key.session_id().get(),
+        };
+        self.metrics.normal_handoffs = self.metrics.normal_handoffs.saturating_add(1);
+    }
+}
+
 impl FlowRuntimeState {
     #[cfg(test)]
     pub(crate) fn admission_snapshot(&self, now: Instant) -> FlowAdmissionSnapshot {
@@ -220,6 +244,7 @@ impl FlowRuntimeState {
                 return Ok(false);
             };
             if sessions.upstream_pool.upstream_reserve_handshake.is_some()
+                || sessions.upstream_pool.upstream_active_key != Some(pending.current)
                 || now >= pending.control.deadline()
                 || pending.current != advance.current()
                 || pending.proposed_key.generation() != advance.proposed_generation()
@@ -577,14 +602,7 @@ impl FlowRuntimeState {
                 sessions.metrics.stale_session_evictions =
                     sessions.metrics.stale_session_evictions.saturating_add(1);
             }
-            sessions.authority.upstream_leg.transmit = Some(next.session_key.session_id());
-            sessions.authority.upstream_leg.receive = Some(next.session_key.response_session_id());
-            sessions.upstream_pool.upstream_active_key = Some(next.session_key);
-            sessions
-                .upstream_pool
-                .replenishment_due
-                .get_or_insert_with(Instant::now);
-            sessions.upstream_recovery.upstream_activation_confirmed = false;
+            sessions.publish_ready_handoff(next.session_key);
             if next.session_key.generation() != exhausted_key.generation() {
                 let ready_before = sessions.upstream_pool.upstream_ready_sessions.len();
                 sessions
@@ -613,10 +631,6 @@ impl FlowRuntimeState {
                 sessions.metrics.generation_rollovers =
                     sessions.metrics.generation_rollovers.saturating_add(1);
             }
-            sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Acked {
-                instance: next.session_key.session_id().get(),
-            };
-            sessions.metrics.normal_handoffs = sessions.metrics.normal_handoffs.saturating_add(1);
             Ok(Some(next.session_key.session_id()))
         })(
         );

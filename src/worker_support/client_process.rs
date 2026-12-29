@@ -859,8 +859,7 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                     .map_err(|error| {
                         ManagerError::io("resolve deferred ICMP reset destination", error)
                     })?;
-                let recovery = self
-                    .context
+                self.context
                     .flow_state
                     .recover_upstream_session_under(
                         self.flow_transaction(),
@@ -888,15 +887,6 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                             ),
                         )
                     })?;
-                if let crate::flow_state::UpstreamSessionRecovery::Recovered {
-                    retired_sessions,
-                    ..
-                } = recovery
-                {
-                    self.context
-                        .upstream_side_state
-                        .retire_outbound_sessions(&retired_sessions);
-                }
             }
         }
         Ok(())

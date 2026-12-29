@@ -192,7 +192,7 @@ pub(crate) fn apply_deferred_upstream_control(
                     .map_err(|error| {
                         super::reservation_io_error("reserve deferred ICMP reset recovery", error)
                     })?;
-            let recovery = context
+            context
                 .flow_state
                 .recover_upstream_session_under(
                     &flow_transaction,
@@ -214,12 +214,6 @@ pub(crate) fn apply_deferred_upstream_control(
                 .map_err(|error| {
                     super::flow_mutation_io_error("deferred ICMP reset recovery failed", error)
                 })?;
-            if let crate::flow_state::UpstreamSessionRecovery::Recovered {
-                retired_sessions, ..
-            } = recovery
-            {
-                upstream_state.retire_outbound_sessions(&retired_sessions);
-            }
             Ok(())
         }
     }

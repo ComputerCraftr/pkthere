@@ -216,12 +216,15 @@ impl<Payload> RecoverySendCore<Payload> {
         true
     }
 
+    pub(super) fn has_available_payload(&self) -> bool {
+        self.payload.is_some()
+    }
+
     pub(super) fn take_available_payload(&mut self) -> Option<Payload> {
         self.payload.take()
     }
 
-    pub(super) fn restart_retry(&mut self, payload: Payload, when: Instant) {
-        self.payload = Some(payload);
+    pub(super) fn restart_retry(&mut self, when: Instant) {
         self.recognized = false;
         self.phase = RecoverySendPhase::RetryAt { attempt: 1, when };
     }

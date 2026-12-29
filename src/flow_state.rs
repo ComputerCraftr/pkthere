@@ -826,10 +826,7 @@ pub(crate) struct ReplyIdHandshakeInvariantError;
 pub(crate) enum UpstreamSessionRecovery {
     Deferred,
     Ignored,
-    Recovered {
-        handshake: ReplyIdHandshakeBegin,
-        retired_sessions: Vec<SessionId>,
-    },
+    Recovered { handshake: ReplyIdHandshakeBegin },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

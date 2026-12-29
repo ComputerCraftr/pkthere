@@ -421,7 +421,7 @@ pub(crate) fn retry_due_upstream_recovery_payload(
             .map_err(|error| {
                 super::super::reservation_io_error("reserve ICMP reset retry", error)
             })?;
-        let recovery = context
+        context
             .flow_state
             .recover_upstream_session_under(
                 &flow_transaction,
@@ -441,12 +441,6 @@ pub(crate) fn retry_due_upstream_recovery_payload(
             .map_err(|error| {
                 super::super::flow_mutation_io_error("ICMP reset retry failed", error)
             })?;
-        if let crate::flow_state::UpstreamSessionRecovery::Recovered {
-            retired_sessions, ..
-        } = recovery
-        {
-            upstream_sequence_state.retire_outbound_sessions(&retired_sessions);
-        }
     }
     send_result.map(|_| true)
 }

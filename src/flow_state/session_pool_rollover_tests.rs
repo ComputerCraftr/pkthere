@@ -110,6 +110,68 @@ fn pre_deadline_generation_ack_survives_concurrent_expiry_maintenance() {
 }
 
 #[test]
+fn handoff_fences_old_generation_advance_before_issuing_a_new_lease() {
+    let state = FlowRuntimeState::with_session_pool_size(2);
+    activate_upstream_session(&state, 17);
+    let active = state.upstream_session_id().unwrap();
+    state.maintain_upstream_session_pool(2002).unwrap();
+    let candidate = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    let next = candidate.session_id;
+    state
+        .record_upstream_negotiation_sequence(&candidate, 4)
+        .unwrap();
+    state.complete_upstream_reply_id_negotiation_send(candidate, 4, true, Instant::now());
+    assert!(matches!(
+        state.ack_upstream_reply_id_handshake(2002, next.get(), 4, None),
+        ReplyIdHandshakeAck::ReserveReady { .. }
+    ));
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .next_session_ordinal = u32::MAX;
+    state.maintain_upstream_session_pool(2002).unwrap();
+    let old = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    let crate::net::framing_shim::IcmpTunnelControl::GenerationAdvance(advance) = old.control
+    else {
+        panic!("expected an advance for the exhausted session");
+    };
+    state.record_upstream_negotiation_sequence(&old, 5).unwrap();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+    assert_eq!(
+        state.handoff_upstream_session(active, deadline).unwrap(),
+        Some(next)
+    );
+    assert!(
+        !state
+            .accept_upstream_generation_advance_ack(advance, 5, now, deadline)
+            .unwrap()
+    );
+    assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
+    let fresh = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    assert_eq!(fresh.session_id, next);
+    state
+        .record_upstream_negotiation_sequence(&fresh, 5)
+        .unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(old, 5, true, now),
+        ReplyIdControlSendCompletion::ResetWon
+    );
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(fresh, 5, true, now),
+        ReplyIdControlSendCompletion::RetryScheduled
+    );
+}
+
+#[test]
 fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
     let state = FlowRuntimeState::with_session_pool_size(3);
     activate_upstream_session(&state, 17);

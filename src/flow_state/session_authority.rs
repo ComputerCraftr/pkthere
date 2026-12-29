@@ -54,7 +54,47 @@ pub(super) struct UpstreamSessionPool {
     pub(super) next_session_ordinal: u32,
 }
 
+/// One failed primary, all ready identities, and at most one negotiated candidate.
+/// The snapshot cannot escape the flow transaction or acquire a second owner.
+#[must_use]
+pub(super) struct RetiringPool {
+    ids: [SessionId; crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 2],
+    len: usize,
+}
+
+impl RetiringPool {
+    pub(super) fn retire(self, sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState) {
+        sequences.retire_outbound_sessions(&self.ids[..self.len]);
+    }
+}
+
 impl UpstreamSessionPool {
+    pub(super) fn retiring_pool(&self, primary: SessionId) -> RetiringPool {
+        let mut retired = RetiringPool {
+            ids: [primary; crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 2],
+            len: 1,
+        };
+        for key in self
+            .upstream_ready_sessions
+            .iter()
+            .map(|entry| entry.session_key)
+            .chain(
+                self.upstream_reserve_handshake
+                    .iter()
+                    .map(|entry| entry.session_key),
+            )
+        {
+            let Some(entry) = retired.ids.get_mut(retired.len) else {
+                crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+                    "retiring ICMP pool exceeds negotiated capacity"
+                ));
+            };
+            *entry = key.session_id();
+            retired.len += 1;
+        }
+        retired
+    }
+
     pub(super) fn take_control_send(
         &mut self,
         now: std::time::Instant,
