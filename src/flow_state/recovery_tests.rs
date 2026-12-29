@@ -16,6 +16,10 @@ use crate::net::payload::PayloadEvent;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
+// The rate and contention tests exercise the same process-wide budget. A deliberate
+// try-lock miss in one must not impersonate quota exhaustion in the other.
+static RESET_BUDGET_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn pending_with_session(
     mut pending: PendingIcmpClientLock,
     session_key: SessionKey,
@@ -318,6 +322,9 @@ fn conflicting_generation_challenge_is_reused_and_consumed_once() {
 
 #[test]
 fn reset_response_budget_is_independently_packet_and_byte_bounded() {
+    let _exclusive = RESET_BUDGET_TEST
+        .lock()
+        .expect("isolate global budget tests");
     let state = FlowRuntimeState::new();
     let peer_flow = pending_client_lock().flow_key;
     let now = Instant::now();
@@ -358,6 +365,9 @@ fn reset_response_budget_reservation_is_all_or_nothing() {
 
 #[test]
 fn reset_response_budget_contention_suppresses_without_waiting() {
+    let _exclusive = RESET_BUDGET_TEST
+        .lock()
+        .expect("isolate global budget tests");
     let state = FlowRuntimeState::new();
     let peer_flow = pending_client_lock().flow_key;
     let now = Instant::now();
@@ -370,6 +380,14 @@ fn reset_response_budget_contention_suppresses_without_waiting() {
         .expect("hold global reset budget");
     assert!(!state.reserve_client_reset_response(peer_flow, now, 64));
     drop(global_guard);
+    assert_eq!(
+        state
+            .session_pool_snapshot()
+            .reset_recovery
+            .reset_responses_rate_limited,
+        0,
+        "lock contention must not be counted as quota exhaustion"
+    );
 }
 
 #[test]
