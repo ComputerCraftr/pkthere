@@ -197,6 +197,13 @@ pub(crate) fn activate_receive_session(
         "ICMP receive sequence",
     );
     if state.receive_session_id != Some(session_id) {
+        // Promotion transfers an existing window. Take it before making room
+        // for the old active session, even when it is first in a full queue.
+        let promoted = state
+            .draining_receive_sessions
+            .iter()
+            .position(|session| session.session_id == session_id)
+            .and_then(|index| state.draining_receive_sessions.remove(index));
         if let Some(previous) = state.receive_session_id {
             if state.draining_receive_sessions.len() == MAX_TRACKED_RECEIVE_SESSIONS - 1 {
                 state.draining_receive_sessions.pop_front();
@@ -212,18 +219,9 @@ pub(crate) fn activate_receive_session(
                     replay_bitmap,
                 });
         }
-        if let Some(index) = state
-            .draining_receive_sessions
-            .iter()
-            .position(|session| session.session_id == session_id)
-        {
-            if let Some(restored) = state.draining_receive_sessions.remove(index) {
-                state.replay_highest = restored.replay_highest;
-                state.replay_bitmap = restored.replay_bitmap;
-            } else {
-                state.replay_highest = None;
-                state.replay_bitmap.fill(0);
-            }
+        if let Some(restored) = promoted {
+            state.replay_highest = restored.replay_highest;
+            state.replay_bitmap = restored.replay_bitmap;
         } else {
             state.replay_highest = None;
             state.replay_bitmap.fill(0);
