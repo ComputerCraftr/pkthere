@@ -174,12 +174,25 @@ impl StatsAggregator {
 
     fn drain_all(&mut self) -> Result<(), RuntimeFailure> {
         for index in 0..self.shared.producers.len() {
-            self.drain_producer(index)?;
+            self.drain_batch(index)?;
         }
         Ok(())
     }
 
     fn drain_producer(&mut self, index: usize) -> Result<(), RuntimeFailure> {
+        let recover = self.shared.take_missed_hint();
+        self.drain_batch(index)?;
+        if recover {
+            for other in 0..self.shared.producers.len() {
+                if other != index {
+                    self.drain_batch(other)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn drain_batch(&mut self, index: usize) -> Result<(), RuntimeFailure> {
         let producer = self.shared.producers.get(index).ok_or_else(|| {
             RuntimeFailure::fatal(format_args!(
                 "stats control referenced unknown producer {index}"
@@ -190,13 +203,14 @@ impl StatsAggregator {
                 "stats producer {index} has no sequence slot"
             )));
         };
-        loop {
-            let observed_generation = producer.ready_generation();
-            Self::drain_available(producer, last, &mut self.snapshot)?;
-            if !producer.rearm_notification(observed_generation) {
-                return Ok(());
-            }
+        let observed_generation = producer.ready_generation();
+        Self::drain_available(producer, last, &mut self.snapshot)?;
+        // Requeue refills instead of spinning on one producer through
+        // shutdown, a print boundary, or another producer's ready hint.
+        if producer.rearm_notification(observed_generation) {
+            self.shared.notify_producer_ready(index, true);
         }
+        Ok(())
     }
 
     fn drain_available(

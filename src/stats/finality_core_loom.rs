@@ -1,9 +1,9 @@
 #![cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 
 use super::finality_core::{
-    AcceptedStatsPublication, ProducerLifecycle, QueuedStatsPublication, StatsFinalityCore,
-    StatsFinalityError, StatsPublication, StatsPublicationQueue, StatsSealingOwner,
-    StatsSealingTransaction,
+    AcceptedStatsPublication, HintChannelFull, ProducerLifecycle, QueuedStatsPublication,
+    ReadyHintChannel, StatsFinalityCore, StatsFinalityError, StatsPublication,
+    StatsPublicationQueue, StatsReadyHints, StatsSealingOwner, StatsSealingTransaction,
 };
 use crate::atomic_core::StatsPublicationOrderError;
 use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
@@ -13,6 +13,19 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct TinyDelta(u8);
+
+struct HintSlot(Mutex<Option<usize>>);
+
+impl ReadyHintChannel for HintSlot {
+    fn try_notify(&self, index: usize) -> Result<(), HintChannelFull> {
+        let mut slot = self.0.lock().expect("hint slot");
+        if slot.is_some() {
+            return Err(HintChannelFull);
+        }
+        *slot = Some(index);
+        Ok(())
+    }
+}
 
 struct ModeledQueue {
     capacity: usize,
@@ -262,6 +275,23 @@ fn production_stats_core_notification_clear_recheck_cannot_lose_publication() {
         assert!(
             rearmed || producer_notified,
             "a queued publication must remain represented by pending state or a producer hint"
+        );
+    });
+
+    // One slot initially contains a different producer's ready hint.
+    // Race its consumption against delivery of the next publication.
+    loom::model(|| {
+        let hints = Arc::new(StatsReadyHints::new(AtomicBool::new(true)));
+        let channel = Arc::new(HintSlot(Mutex::new(Some(0))));
+        let sender = Arc::clone(&hints);
+        let slot = Arc::clone(&channel);
+        let producer = thread::spawn(move || sender.notify(&*slot, 1));
+        assert_eq!(channel.0.lock().expect("first hint").take(), Some(0));
+        let sweep = hints.claim_recovery();
+        producer.join().expect("sender");
+        assert!(
+            sweep || *channel.0.lock().expect("retry hint") == Some(1),
+            "collector slept through a lost ready hint"
         );
     });
 }

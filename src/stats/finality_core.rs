@@ -5,6 +5,37 @@ use crate::atomic_core::{
     mark_notification_pending, rearm_notification_after_clear,
 };
 
+pub(super) trait ReadyHintChannel {
+    fn try_notify(&self, index: usize) -> Result<(), HintChannelFull>;
+}
+
+pub(super) struct HintChannelFull;
+
+/// A true flag means no outstanding recovery. A sender can only clear
+/// it. Only the single collector may claim it and sweep the queues.
+pub(super) struct StatsReadyHints<Flag> {
+    covered: Flag,
+}
+
+impl<Flag: AtomicBoolAuthority> StatsReadyHints<Flag> {
+    pub(super) fn new(covered: Flag) -> Self {
+        Self { covered }
+    }
+
+    pub(super) fn notify(&self, channel: &impl ReadyHintChannel, index: usize) {
+        if channel.try_notify(index).is_err() {
+            self.covered.store_release(false);
+            // A collector can consume the last queued hint between Full and
+            // the store. One retry leaves a new hint or finds another pending.
+            let _retry = channel.try_notify(index);
+        }
+    }
+
+    pub(super) fn claim_recovery(&self) -> bool {
+        !self.covered.load_acquire() && self.covered.claim_acqrel()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StatsPublicationKind {
     Delta,

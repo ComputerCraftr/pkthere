@@ -1,7 +1,7 @@
 use super::Snapshot;
 use super::finality_core::{
-    AcceptedStatsPublication, ProducerLifecycle, QueuedStatsPublication, StatsFinalityCore,
-    StatsFinalityError, StatsPublication,
+    AcceptedStatsPublication, HintChannelFull, ProducerLifecycle, QueuedStatsPublication,
+    ReadyHintChannel, StatsFinalityCore, StatsFinalityError, StatsPublication, StatsReadyHints,
 };
 use crate::runtime_support::RuntimeFailure;
 use crossbeam_channel::TrySendError;
@@ -27,6 +27,20 @@ type ProductionStatsFinality = StatsFinalityCore<
 pub(super) enum StatsControl {
     ProducerReady(usize),
     FlushRequested,
+}
+
+impl ReadyHintChannel
+    for crate::authority::AuthorityChannelSender<
+        crate::authority::tags::StatsPublication,
+        StatsControl,
+    >
+{
+    fn try_notify(&self, index: usize) -> Result<(), HintChannelFull> {
+        match self.try_send(StatsControl::ProducerReady(index)) {
+            Err(TrySendError::Full(_)) => Err(HintChannelFull),
+            Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+        }
+    }
 }
 
 pub(super) struct StatsProducer {
@@ -151,6 +165,11 @@ pub(super) struct EnabledStats {
     // even when another observer subsequently sees every marker.
     pub(super) final_flush_incomplete:
         crate::authority::AuthorityAtomic<crate::authority::tags::StatsPublication, AtomicBool>,
+    // Full control channels can discard a producer's only ready hint.
+    // The collector claims the recovery pass before draining the queues.
+    hints: StatsReadyHints<
+        crate::authority::AuthorityAtomic<crate::authority::tags::StatsPublication, AtomicBool>,
+    >,
     pub(super) control_sender: crate::authority::AuthorityChannelSender<
         crate::authority::tags::StatsPublication,
         StatsControl,
@@ -197,6 +216,10 @@ impl EnabledStats {
                 false,
                 crate::authority::AtomicProtocolId::StatsFinality,
             ),
+            hints: StatsReadyHints::new(crate::authority::AuthorityAtomic::new_bool(
+                true,
+                crate::authority::AtomicProtocolId::StatsFinality,
+            )),
             control_sender,
             start: crate::authority::AuthorityOnceLock::new(),
         });
@@ -236,15 +259,14 @@ impl EnabledStats {
             ));
             return;
         }
-        if notify_required {
-            match self
-                .control_sender
-                .try_send(StatsControl::ProducerReady(producer_index))
-            {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => {}
-            }
+        if !notify_required {
+            return;
         }
+        self.hints.notify(&self.control_sender, producer_index);
+    }
+
+    pub(super) fn take_missed_hint(&self) -> bool {
+        self.hints.claim_recovery()
     }
 
     fn notify_flush(&self) {

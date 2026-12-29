@@ -199,3 +199,35 @@ fn abandonment_between_drain_and_completion_retains_the_final_queue() {
     );
     assert!(stats.final_flush_incomplete());
 }
+
+#[test]
+fn busy_producer_cannot_strand_another_producers_dropped_ready_hint() {
+    let (stats, shared, bootstrap) = enabled_stats(2);
+    let mut busy = stats.recorder(0);
+    let mut quiet = stats.recorder(1);
+    let mut collector =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    // A timeout or flush sweep can drain a producer before its ready hint
+    // is received. Fill the control channel with those now-stale hints.
+    for _ in 0..4 {
+        busy.update_at(Instant::now(), |delta| delta.c2u.pkts = 1);
+        busy.flush();
+        collector.drain_all().unwrap();
+    }
+    quiet.update_at(Instant::now(), |delta| delta.u2c.pkts = 7);
+    quiet.flush();
+    // Keep receiving real messages so the idle fallback cannot rescue us.
+    for _ in 0..4 {
+        let hint = collector.control.recv_timeout(std::time::Duration::ZERO);
+        let Ok(super::StatsControl::ProducerReady(0)) = hint else {
+            panic!("expected the busy producer's queued hint");
+        };
+        busy.update_at(Instant::now(), |delta| delta.c2u.pkts = 1);
+        busy.flush();
+        collector.drain_producer(0).unwrap();
+    }
+    assert_eq!(collector.snapshot.u2c.pkts, 7, "ready hint lost under load");
+    assert_eq!(collector.snapshot.c2u.pkts, 8);
+    collector.drain_all().unwrap();
+    assert_eq!(collector.snapshot.u2c.pkts, 7, "delta counted twice");
+}
