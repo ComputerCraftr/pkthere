@@ -55,6 +55,7 @@ from ci.pkthere_ci.macos_profile import (
     resolve_dwarf_payload,
     sha256_file,
 )
+from ci.pkthere_ci.miri_manifest import MIRI_BOUNDARY_TESTS, run_boundaries
 from ci.pkthere_ci.platform_selection import (
     NativePlatform,
     native_platform,
@@ -521,11 +522,7 @@ class TestRunner:
     def miri_boundaries(self) -> None:
         self._run_commands(miri_setup_commands(ROOT))
         miri_toolchain = load_ci_tool_versions(ROOT).miri_toolchain
-        self._run(
-            "Verify exact Miri boundary executions",
-            (sys.executable, "-B", "-m", "ci.pkthere_ci.miri_manifest"),
-            environment_overrides={"RUSTUP_TOOLCHAIN": miri_toolchain},
-        )
+        run_boundaries(MIRI_BOUNDARY_TESTS, self._run, miri_toolchain)
 
     def macos_profile(
         self,

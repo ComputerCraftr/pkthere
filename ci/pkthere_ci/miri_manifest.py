@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from verified_tooling.ci_plan.workspace import run_workspace
+from verified_tooling.ci_plan.workspace import validate_workspace
 
-from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
+from .command_runner import CommandResult
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,26 @@ class MiriBoundarySelection:
         return (self.target_flag, self.target_name)
 
 
-def run_boundaries(selections: tuple[MiriBoundarySelection, ...]) -> None:
+def _harness(result: CommandResult) -> str:
+    # Miri emits diagnostics on stderr even after the libtest summary.
+    # Keep the actual Cargo boundary, never manufacture one from the plan.
+    if result.returncode:
+        raise RuntimeError(f"Miri command failed with exit {result.returncode}")
+    headers = [
+        line
+        for line in result.stderr.splitlines()
+        if line.lstrip().startswith("Running ")
+    ]
+    if len(headers) != 1:
+        raise ValueError("expected one Cargo harness per Miri target")
+    return headers[0] + "\n" + result.stdout
+
+
+def run_boundaries(
+    selections: tuple[MiriBoundarySelection, ...],
+    run: Callable[[str, tuple[str, ...]], CommandResult],
+    toolchain: str,
+) -> None:
     """Verify each exact case once, batching only identical Cargo targets."""
     if not selections:
         raise ValueError("empty Miri boundary plan")
@@ -36,23 +56,35 @@ def run_boundaries(selections: tuple[MiriBoundarySelection, ...]) -> None:
         cases.append(selection.test_name)
 
     for target, cases in batches.items():
-        print(f"Miri target {target}: {cases}", flush=True)
-        passed = run_workspace(
-            [
-                "cargo",
-                "miri",
-                "test",
-                "--locked",
-                "-p",
-                *target,
-                "--",
-                "--exact",
-                *cases,
-            ],
-            timeout=int(ARTIFACT_BUILD_TIMEOUT_SECONDS),
+        command = (
+            "cargo",
+            f"+{toolchain}",
+            "miri",
+            "test",
+            "--locked",
+            "-p",
+            *target,
+            "--",
+            "--exact",
+            *cases,
+        )
+        label = f"Miri {target}"
+        listing = _harness(run(f"{label} listing", (*command, "--list")))
+        ignored = _harness(
+            run(f"{label} ignored listing", (*command, "--ignored", "--list"))
+        )
+        result = run(f"{label} execution", command)
+        passed = validate_workspace(
+            listing,
+            ignored,
+            _harness(result),
+            result.returncode,
+            required_filters=tuple(cases),
+            exact=True,
         )
         if passed != len(cases):
             raise RuntimeError(f"Miri target {target} passed {passed} of {len(cases)}")
+        print(f"Verified {passed} exact tests for {label}", flush=True)
 
 
 MIRI_BOUNDARY_TESTS = (
@@ -99,7 +131,3 @@ MIRI_BOUNDARY_TESTS = (
         "packet_headers::kernels::kernels_tests::production_ipv6_parser_rejects_extension_chains_fragments_and_truncations",
     ),
 )
-
-
-if __name__ == "__main__":
-    run_boundaries(MIRI_BOUNDARY_TESTS)
