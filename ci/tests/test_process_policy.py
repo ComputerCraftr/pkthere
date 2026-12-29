@@ -346,9 +346,14 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 patch.object(
                     runner, "_prepare_privileged_copy", side_effect=copy_artifact
                 ),
+                patch.object(
+                    runner, "_destroy_privileged_copy", side_effect=Path.unlink
+                ),
                 patch.object(runner, "raw_reality") as raw,
             ):
                 runner.platform_ci(app_bin=app, privileged_app_bin=privileged)
+            self.assertFalse(privileged.exists())
+            self.assertFalse(reality.with_name("socket-reality-priv").exists())
 
         native.assert_called_once_with(test_app_bin=app, discovered=discovered)
         authority.assert_called_once_with()
@@ -553,6 +558,9 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 ),
                 patch.object(
                     runner, "_prepare_privileged_copy", side_effect=copy_artifact
+                ),
+                patch.object(
+                    runner, "_destroy_privileged_copy", side_effect=Path.unlink
                 ),
                 patch.object(runner, "raw_reality", side_effect=fail_raw),
                 patch.object(

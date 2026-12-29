@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
 
@@ -60,6 +61,7 @@ from ci.pkthere_ci.platform_selection import (
     native_platform,
     copy_privileged_artifact,
     privilege_commands,
+    privileged_command,
     validate_privileged_paths,
 )
 from ci.pkthere_ci.provenance import (
@@ -744,19 +746,17 @@ class TestRunner:
         privileged_test = base_test.with_name(
             f"{base_test.stem}-priv{base_test.suffix}"
         )
-        prepared: list[Path] = []
-        try:
-            self._prepare_privileged_copy(base_app, privileged_app)
-            prepared.append(privileged_app)
-            self._prepare_privileged_copy(base_test, privileged_test)
-            prepared.append(privileged_test)
+        with ExitStack() as cleanup:
+            for source, destination in (
+                (base_app, privileged_app),
+                (base_test, privileged_test),
+            ):
+                self._prepare_privileged_copy(source, destination)
+                cleanup.callback(self._destroy_privileged_copy, destination)
             self.raw_reality(
                 test_app_bin=privileged_app,
                 test_executable=privileged_test,
             )
-        finally:
-            for privileged in reversed(prepared):
-                self._destroy_privileged_copy(privileged)
 
     def unprivileged_reality(
         self,
@@ -860,7 +860,10 @@ class TestRunner:
         copy_privileged_artifact(source, destination)
         try:
             if self.platform.requires_raw_capability_grant:
-                self._grant_raw_capability(source, destination)
+                for label, command in privilege_commands(self.platform, destination):
+                    self._run(
+                        label, command, timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS
+                    )
         except BaseException:
             self._destroy_privileged_copy(destination)
             raise
@@ -871,24 +874,13 @@ class TestRunner:
         if self.platform.requires_raw_capability_grant:
             self._run(
                 "Destroy privileged artifact",
-                self._privileged_command("rm", "-f", "--", str(path)),
+                privileged_command("rm", "-f", "--", str(path)),
                 timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
             )
             if path.exists():
                 raise RuntimeError(f"privileged artifact remains after removal: {path}")
         else:
             path.unlink()
-
-    @staticmethod
-    def _privileged_command(*arguments: str) -> tuple[str, ...]:
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            return arguments
-        return ("sudo", *arguments)
-
-    def _grant_raw_capability(self, source: Path, destination: Path) -> None:
-        commands = privilege_commands(self.platform, destination)
-        for label, command in commands:
-            self._run(label, command, timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS)
 
     def _candidate_files(
         self, label: str, patterns: tuple[str, ...]

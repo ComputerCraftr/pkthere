@@ -153,3 +153,37 @@ class PrivilegedArtifactTests(unittest.TestCase):
                 runner.standalone_raw_reality()
             self.assertFalse((root / "pkthere-priv").exists())
             self.assertEqual(app.read_bytes(), b"original")
+
+    def test_first_removal_failure_still_retires_other_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app, test = root / "pkthere", root / "socket-reality"
+            for path in (app, test):
+                path.write_bytes(b"original")
+                path.chmod(0o755)
+            process = Mock(spec=CommandRunner)
+
+            def execute(command: tuple[str, ...], **_: object) -> CommandResult:
+                if "rm" in command:
+                    if Path(command[-1]).name == "socket-reality-priv":
+                        return CommandResult(command, 1, "", "", 0.0)
+                    Path(command[-1]).unlink()
+                return CommandResult(command, 0, "", "", 0.0)
+
+            process.run.side_effect = execute
+            runner = TestRunner(
+                root / "runner.log",
+                runner=cast(CommandRunner, process),
+                platform=NativePlatform.LINUX,
+            )
+            with (
+                patch.dict(os.environ, {"TEST_APP_BIN": str(app)}),
+                patch(
+                    "ci.pkthere_ci.runner.resolve_test_executable", return_value=test
+                ),
+                patch.object(runner, "raw_reality"),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                runner.standalone_raw_reality()
+            self.assertFalse((root / "pkthere-priv").exists())
+            self.assertTrue((root / "socket-reality-priv").exists())

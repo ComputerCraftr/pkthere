@@ -67,27 +67,31 @@ def validate_privileged_paths(source: Path, destination: Path) -> None:
         raise RuntimeError("privileged artifact must use a distinct path")
 
 
+def privileged_command(*arguments: str) -> tuple[str, ...]:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return arguments
+    return ("sudo", *arguments)
+
+
 def privilege_commands(
     platform: NativePlatform, destination: Path
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Return exact least-privilege platform operations for an isolated copy."""
 
-    def privileged(*arguments: str) -> tuple[str, ...]:
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            return arguments
-        return ("sudo", *arguments)
-
     path = str(destination)
     if platform is NativePlatform.LINUX:
         return (
-            ("Grant RAW capability", privileged("setcap", "cap_net_raw+ep", path)),
+            (
+                "Grant RAW capability",
+                privileged_command("setcap", "cap_net_raw+ep", path),
+            ),
             ("Inspect RAW capability", ("getcap", path)),
         )
     if platform in {NativePlatform.MACOS, NativePlatform.FREEBSD}:
         owner = "root:wheel" if platform is NativePlatform.FREEBSD else "root"
         return (
-            ("Set privileged artifact owner", privileged("chown", owner, path)),
-            ("Set privileged artifact mode", privileged("chmod", "u+s", path)),
+            ("Set privileged artifact owner", privileged_command("chown", owner, path)),
+            ("Set privileged artifact mode", privileged_command("chmod", "u+s", path)),
         )
     raise RuntimeError(f"RAW capability installation is unsupported on {platform}")
 
