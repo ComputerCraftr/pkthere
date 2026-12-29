@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from .command_runner import exception_details, exception_exit_code
 from .freebsd_guest import guest_build
 from .freebsd_transport import FreeBSDHost
 from .macos_profile import SUPPORTED_TARGETS
-from .runner import ROOT, TestRunner
+from .runner import CI_PHASE_FAILURES, ROOT, TestRunner
 
 
 def parse_args() -> argparse.Namespace:
@@ -174,12 +173,7 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (
-        subprocess.CalledProcessError,
-        ExceptionGroup,
-        RuntimeError,
-        OSError,
-    ) as error:
+    except CI_PHASE_FAILURES as error:
         for detail in exception_details(error):
             print(f"CI failure: {detail}", file=sys.stderr)
         raise SystemExit(exception_exit_code(error)) from None

@@ -51,6 +51,39 @@ def fixture_command(scenario: str, *arguments: str) -> list[str]:
 
 
 class CommandRunnerTests(unittest.TestCase):
+    def test_rejected_start_preserves_previous_log_and_creates_no_empty_log(
+        self,
+    ) -> None:
+        from ci.pkthere_ci.runner import TestRunner
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        previous = root / "previous.log"
+        previous.write_bytes(b"prior run")
+        fresh = root / "unused" / "new.log"
+        for path in (previous, fresh):
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                self.assertRaisesRegex(RuntimeError, "GITHUB_OUTPUT"),
+            ):
+                TestRunner(path).ci_tool_outputs()
+        self.assertEqual(previous.read_bytes(), b"prior run")
+        self.assertFalse(fresh.parent.exists())
+
+    def test_new_run_replaces_old_log_only_on_first_record(self) -> None:
+        from ci.pkthere_ci.runner import TestRunner
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = root / "run.log"
+        log.write_bytes(b"stale")
+        runner = TestRunner(log)
+        self.assertEqual(log.read_bytes(), b"stale")
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(root / "output")}):
+            runner.ci_tool_outputs()
+            runner.ci_tool_outputs()
+        current = log.read_text(encoding="utf-8")
+        self.assertNotIn("stale", current)
+        self.assertEqual(current.count("Published non-secret CI tool versions"), 2)
+
     def test_console_output_hides_discovery_inventory(self) -> None:
         result = CommandResult(("cargo",), 0, "test a\ntest b\n", "", 0.1)
 

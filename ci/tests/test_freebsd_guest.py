@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -133,6 +134,22 @@ class GuestCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "conflicting"):
             runner.verify_platform_ci_result(result)
 
+    def test_invalid_execution_evidence_replaces_stale_success_with_failure(
+        self,
+    ) -> None:
+        result = self.root / "result.json"
+        log = self.root / "guest.log"
+        runner = TestRunner(log)
+        with patch.object(runner, "platform_ci"):
+            self.assertTrue(runner.platform_ci_vm(result))
+        with patch.object(
+            runner, "platform_ci", side_effect=ValueError("missing harness")
+        ):
+            self.assertFalse(runner.platform_ci_vm(result))
+        self.assertIn("missing harness", log.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(RuntimeError, "missing harness"):
+            runner.verify_platform_ci_result(result)
+
     def test_missing_host_restore_is_not_a_cold_start(self) -> None:
         with self.assertRaisesRegex(ValueError, "disagrees"):
             with freebsd_guest.guest_build(self.root, Mock(), "14.4", cache_hit=True):
@@ -159,6 +176,37 @@ class HostBoundaryTests(unittest.TestCase):
                     f"freebsd:/var/pkthere-ci/source/.artifacts/freebsd-15.1{suffix}",
                     copy,
                 )
+
+    def test_guest_failure_survives_diagnostic_copy_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock()
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "15.1")
+            guest = subprocess.CalledProcessError(101, ("ssh",))
+            copy = subprocess.CalledProcessError(23, ("rsync",))
+            runner.run.side_effect = [guest, copy]
+            with self.assertRaises(ExceptionGroup) as failed:
+                host.execute(False)
+            self.assertEqual(failed.exception.exceptions, (guest, copy))
+
+    def test_guest_interruption_remains_primary_when_copy_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock()
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.4")
+            interrupted = SystemExit(143)
+            runner.run.side_effect = [interrupted, RuntimeError("copy refused")]
+            with self.assertRaises(SystemExit) as failed:
+                host.execute(False)
+            self.assertIs(failed.exception, interrupted)
+            self.assertEqual(failed.exception.code, 143)
+            self.assertIn("copy refused", failed.exception.__notes__[0])
+
+    def test_copy_failure_alone_fails_guest_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock()
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "15.1")
+            runner.run.side_effect = [None, RuntimeError("copy incomplete")]
+            with self.assertRaisesRegex(RuntimeError, "copy incomplete"):
+                host.execute(False)
 
     def test_validation_cannot_publish_cache(self) -> None:
         with (

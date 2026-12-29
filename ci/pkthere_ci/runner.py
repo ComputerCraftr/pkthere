@@ -105,6 +105,7 @@ CI_PHASE_FAILURES = (
     OSError,
     RuntimeError,
     subprocess.SubprocessError,
+    ValueError,
 )
 PLATFORM_RESULT_SCHEMA = 2
 
@@ -120,8 +121,15 @@ class TestRunner:
         self.runner = runner or CommandRunner()
         self.platform = native_platform() if platform is None else platform
         self.platform_environment = self._platform_environment()
+        self._log_started = False
+
+    def _log(self, record: str) -> None:
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        self.log_file.write_text("", encoding="utf-8")
+        with self.log_file.open(
+            "a" if self._log_started else "w", encoding="utf-8"
+        ) as stream:
+            stream.write(record)
+        self._log_started = True
 
     def _platform_environment(self) -> dict[str, str]:
         if self.platform is not NativePlatform.FREEBSD:
@@ -179,10 +187,7 @@ class TestRunner:
         tools = load_ci_tool_versions(ROOT)
         for name, value in vars(tools).items():
             reporting.append_action_file("GITHUB_OUTPUT", f"{name}={value}")
-        self.log_file.write_text(
-            "Published non-secret CI tool versions to GITHUB_OUTPUT\n",
-            encoding="utf-8",
-        )
+        self._log("Published non-secret CI tool versions to GITHUB_OUTPUT\n")
 
     def aarch64_musl(self) -> None:
         self._run_commands(aarch64_musl_commands(ROOT))
@@ -371,7 +376,9 @@ class TestRunner:
             }
         result_file = _workspace_path(result_file)
         result_file.parent.mkdir(parents=True, exist_ok=True)
-        result_file.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        report = json.dumps(payload, sort_keys=True)
+        result_file.write_text(report, encoding="utf-8")
+        self._log(f"\n=== FreeBSD platform result ===\n{report}\n")
         return payload["success"] is True
 
     @staticmethod
@@ -859,15 +866,8 @@ class TestRunner:
         )
 
     def _record_artifact_identity(self, label: str, identity: ArtifactIdentity) -> None:
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.write(
-                "\n"
-                + json.dumps(
-                    {"artifact": label, **identity.evidence_payload()},
-                    sort_keys=True,
-                )
-                + "\n"
-            )
+        payload = {"artifact": label, **identity.evidence_payload()}
+        self._log("\n" + json.dumps(payload, sort_keys=True) + "\n")
 
     def _assert_artifact_unchanged(self, expected: ArtifactIdentity) -> None:
         observed = self._artifact_identity(expected.path)
@@ -979,8 +979,7 @@ class TestRunner:
             f"--- stdout ---\n{completed.stdout}"
             f"--- stderr ---\n{completed.stderr}"
         )
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.write(rendered)
+        self._log(rendered)
         if completed.returncode != 0:
             return
         console_stdout, console_stderr = console_output(label, completed)
@@ -991,8 +990,7 @@ class TestRunner:
         lines = [f"\n=== {label} bindings ===\n"]
         for binding in bindings:
             lines.append(f"{binding!r}\n")
-        with self.log_file.open("a", encoding="utf-8") as stream:
-            stream.writelines(lines)
+        self._log("".join(lines))
         print(f"Bound {len(bindings)} {label} row(s); details retained in the CI log")
 
 

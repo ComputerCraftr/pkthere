@@ -115,9 +115,8 @@ class FreeBSDHost:
             "--result",
             stem + ".result.json",
         ]
-        try:
-            self.runner.run(command, timeout_seconds=3600)
-        finally:
+
+        def copy_results() -> None:
             self.runner.run(
                 [
                     "rsync",
@@ -131,6 +130,21 @@ class FreeBSDHost:
                 ],
                 timeout_seconds=300,
             )
+
+        try:
+            self.runner.run(command, timeout_seconds=3600)
+        except BaseException as guest_error:
+            try:
+                copy_results()
+            except Exception as copy_error:
+                if isinstance(guest_error, Exception):
+                    raise ExceptionGroup(
+                        "FreeBSD execution and copyback failed",
+                        [guest_error, copy_error],
+                    ) from None
+                guest_error.add_note(f"FreeBSD copyback also failed: {copy_error}")
+            raise
+        copy_results()
 
     def collect(self, key: str, digest: str) -> None:
         if scope() != "main" or self.cache.exists() or self.cache.is_symlink():
