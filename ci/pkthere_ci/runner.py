@@ -71,6 +71,7 @@ from ci.pkthere_ci.provenance import (
 )
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_discovery import (
+    bind_authority_inventory,
     listed_rust_tests,
     require_listed_rust_test,
     require_nonempty_rust_tests,
@@ -89,7 +90,6 @@ from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
-from verified_tooling.ci_plan.libtest import libtest_inventory
 from verified_tooling.ci_plan.workspace import (
     cargo_harness,
     validate_workspace,
@@ -519,26 +519,14 @@ class TestRunner:
             (*command, "--ignored", "--list"),
             environment=model_environment,
         )
-        owners = (*CORE_AUTHORITY_TESTS, *NEGATIVE_AUTHORITY_SMOKE_TESTS)
-        names = {owner.test_name for owner in owners}
-        if (
-            not CORE_AUTHORITY_TESTS
-            or not NEGATIVE_AUTHORITY_SMOKE_TESTS
-            or len(names) != len(owners)
-        ):
-            raise ValueError("missing or duplicate authority owners")
-        runnable = libtest_inventory(listing.stdout) - libtest_inventory(ignored.stdout)
-        bindings = tuple(
-            owner.bind_inventory(runnable, str(executable)) for owner in owners
+        inventory, excluded, bindings = bind_authority_inventory(
+            ROOT,
+            executable,
+            listing,
+            ignored,
+            CORE_AUTHORITY_TESTS,
+            NEGATIVE_AUTHORITY_SMOKE_TESTS,
         )
-        inventory = cargo_harness(listing.stdout, listing.stderr, listing.returncode)
-        header = inventory.splitlines()[0]
-        if not header.endswith(")"):
-            raise ValueError("missing authority executable")
-        path = header.removesuffix(")").partition(" (")[2]
-        if not path or (ROOT / path).resolve() != (ROOT / executable).resolve():
-            raise ValueError("authority listing does not match the built executable")
-        excluded = cargo_harness(ignored.stdout, ignored.stderr, ignored.returncode)
         result = self._run(
             "Production authority-audit tests", command, environment=model_environment
         )
@@ -550,7 +538,7 @@ class TestRunner:
         )
         self._record_bindings("verified authority and negative controls", bindings)
         print(
-            f"Verified {passed} authority tests including {len(names)} required owners",
+            f"Verified {passed} authority tests including {len(bindings)} required owners",
             flush=True,
         )
 
