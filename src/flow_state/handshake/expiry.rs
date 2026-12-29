@@ -141,6 +141,11 @@ pub(in crate::flow_state) fn expire_handshake(
         | ReplyIdHandshake::Acked { .. } => None,
     };
     if expired.is_some() {
+        // Window installation runs outside the flow gate. Fence an installer
+        // that was still allocating when the absolute deadline won.
+        sessions.invalidate_control_leases();
+        sessions.control.upstream_pending_key = None;
+        sessions.control.upstream_pending_challenge = None;
         sessions.authority.upstream_leg.transmit = None;
         sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::NotRequired;
     }

@@ -379,6 +379,9 @@ impl FlowRuntimeState {
         {
             sequences.retire_outbound_sessions(&[orphan]);
         }
+        // Another worker may have repaired the deadline while this attempt
+        // was leased. Publish its immediate retry after returning ownership.
+        self.invalidate_maintenance_schedule();
         Ok(())
     }
 

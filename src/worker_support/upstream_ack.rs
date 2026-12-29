@@ -437,7 +437,6 @@ fn consume_session_pool_control(
                     c2u_cache,
                     context.upstream_side_state,
                     upstream_side_cache,
-                    None,
                 ) {
                     log_error!(
                         "ICMP generation-advance negotiation retry failed fatally: {}",
@@ -546,7 +545,6 @@ fn consume_session_pool_control(
             c2u_cache,
             context.upstream_side_state,
             upstream_side_cache,
-            None,
         ) {
             log_error!("ICMP reset negotiation retry failed fatally: {}", error);
             context.stats.invariant_failure(true);

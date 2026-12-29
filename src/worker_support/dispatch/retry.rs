@@ -125,16 +125,7 @@ pub(crate) fn retry_due_upstream_negotiation(
     cache: &mut CachedClientState,
     sequence_state: &SharedIcmpSequenceState,
     sequence_cache: &mut IcmpSequenceCache,
-    new_session: Option<crate::net::framing_shim::SessionId>,
 ) -> io::Result<bool> {
-    if let Some(session_id) = new_session {
-        crate::net::icmp_sequence::install_outbound_request_session(
-            sequence_state,
-            sequence_cache,
-            session_id,
-        )
-        .map_err(io::Error::other)?;
-    }
     let flow_read = match context.flow_state.try_topology_read(context.flow_lane) {
         Ok(read) => read,
         Err(error) if !error.class().is_fatal() => return Ok(false),
@@ -228,6 +219,7 @@ pub(crate) fn retry_due_upstream_negotiation(
     } = cached_send;
     if let Err(error) = stable_permit.validate(context.flow_state, handles) {
         release_pre_sequence_send_authorities(send_lease, Some(stable_permit));
+        release_unsequenced_control_or_fatal(context, lease, sequence_state);
         return Err(error);
     }
     let stable_send = match crate::worker_support::StableSendCore::new(stable_permit)
@@ -235,7 +227,10 @@ pub(crate) fn retry_due_upstream_negotiation(
         .reserve_protocol(prepared_session)
     {
         Ok(stable_send) => stable_send,
-        Err(error) => return Err(io::Error::other(error)),
+        Err(error) => {
+            release_unsequenced_control_or_fatal(context, lease, sequence_state);
+            return Err(io::Error::other(error));
+        }
     };
     let control_seq = stable_send.protocol().sequence();
     let source_id = cached_icmp_source_id;

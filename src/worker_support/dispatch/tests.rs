@@ -788,7 +788,6 @@ fn reserve_window_installation_releases_flow_read_before_allocating() {
             &mut cache,
             &sequences,
             &mut sequence_cache,
-            None
         )
         .unwrap()
     );

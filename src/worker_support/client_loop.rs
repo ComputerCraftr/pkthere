@@ -253,7 +253,6 @@ fn retry_due_work(
             &mut state.cache,
             context.upstream_side_state,
             &mut state.upstream_side_cache,
-            None,
         )
     };
     match negotiation {

@@ -806,7 +806,6 @@ pub(crate) fn perform_sync_session_transition(
                 cache,
                 upstream_side_state,
                 upstream_side_cache,
-                Some(new_session_id),
             )?;
             Ok(deferred_payload_send_result(context.t_event))
         }
@@ -859,7 +858,6 @@ pub(crate) fn perform_sync_session_transition(
                     cache,
                     upstream_side_state,
                     upstream_side_cache,
-                    Some(negotiation.session_key().session_id()),
                 )?;
             }
             Ok(deferred_payload_send_result(context.t_event))

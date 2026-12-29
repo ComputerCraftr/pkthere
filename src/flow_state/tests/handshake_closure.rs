@@ -607,3 +607,30 @@ fn unsequenced_control_lease_returns_after_socket_admission_failure() {
         "retry must consume a fresh control-attempt token"
     );
 }
+
+#[test]
+fn primary_expiry_fences_a_late_unsequenced_window_installation() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+    let state = FlowRuntimeState::new();
+    state.begin_upstream_reply_id_handshake(2002, 42, 1, buffered_payload(b"pending"));
+    let sequences = SharedIcmpSequenceState::new();
+    let mut cache = sequences.cache();
+    let now = Instant::now();
+    let first = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let expired = first.session_id;
+    let after_deadline = now + Duration::from_secs(crate::cli::DEFAULT_TIMEOUT_SECS);
+    assert!(state.expire_reply_id_handshake(after_deadline).is_some());
+    state.begin_upstream_reply_id_handshake(2002, 44, 1, buffered_payload(b"replacement"));
+    install_outbound_request_session(&sequences, &mut cache, expired).unwrap();
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, first, after_deadline)
+        .unwrap();
+    assert_eq!(sequences.remaining_outbound_sequences([expired]), None);
+    let replacement = state
+        .lease_due_upstream_reply_id_negotiation(Instant::now())
+        .unwrap();
+    assert_eq!(replacement.session_id.get(), 44);
+    state
+        .release_unsequenced_upstream_negotiation(&sequences, replacement, Instant::now())
+        .unwrap();
+}

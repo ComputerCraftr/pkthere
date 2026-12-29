@@ -97,7 +97,6 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                 self.cache,
                 self.context.upstream_side_state,
                 self.upstream_side_cache,
-                Some(negotiation.session_key().session_id()),
             )
             .map_err(|error| ManagerError::io("send initial ICMP negotiation", error))?;
         }
@@ -273,7 +272,6 @@ impl<'a, 'context> ClientPacketProcessor<'a, 'context> {
                 self.cache,
                 self.context.upstream_side_state,
                 self.upstream_side_cache,
-                Some(new_session_id),
             )
             .map_err(|error| ManagerError::io("send critical ICMP rekey control", error))?;
             return Ok(None);
