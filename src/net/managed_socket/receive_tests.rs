@@ -1,6 +1,6 @@
 use super::test_support::ProductionIoTestExt;
 use super::{
-    AssociationState, ManagedReceiver, ManagedSocket, ManagedSocketError, ManagedWakePair,
+    AssociationState, IoKind, ManagedReceiver, ManagedSocket, ManagedSocketError, ManagedWakePair,
     ReceiveBuffer, SocketIoLane, WorkerDescriptorCache,
 };
 use pkthere_socket_policy::{PeerVerification, ReceiveSyscall, SocketRole};
@@ -334,24 +334,12 @@ fn stable_receive_does_not_acquire_the_transition_mutex() {
 #[test]
 fn readiness_poll_retains_descriptor_and_io_lease_until_poll_returns() {
     let (receiver, _) = receiver();
-    let wake = Arc::new(ManagedWakePair::new().expect("create readiness wake"));
-    let polling_socket = receiver.clone();
-    let polling_wake = Arc::clone(&wake);
-    let poller = thread::spawn(move || {
-        polling_socket
-            .wait_until_readable_or_wake_control(polling_wake.receiver(), RECEIVE_TEST_WAIT)
-            .expect("poll managed descriptor")
-            .flags()
-    });
-    let poll_deadline = Instant::now() + RECEIVE_TEST_WAIT;
-    while !receiver.io_lane_active_for_test(SocketIoLane::Control) {
-        assert!(
-            Instant::now() < poll_deadline,
-            "readiness wait did not acquire its production I/O lane"
-        );
-        thread::yield_now();
-    }
-
+    let wake = ManagedWakePair::new().expect("create readiness wake");
+    // The real poll can expire before a new thread is even scheduled.
+    // Start the transition with the lease held, then poll that same descriptor.
+    let lease = receiver
+        .acquire_io_lease(IoKind::Receive, SocketIoLane::Control, None)
+        .expect("retain control descriptor");
     let transitioning = receiver.clone();
     let (transition_tx, transition_rx) = mpsc::channel();
     let transition = thread::spawn(move || {
@@ -376,7 +364,16 @@ fn readiness_poll_retains_descriptor_and_io_lease_until_poll_returns() {
     );
 
     wake.notify().expect("release readiness poll");
-    assert_eq!(poller.join().expect("join readiness poll"), (false, true));
+    let readiness = lease
+        .poll_control(wake.receiver(), RECEIVE_TEST_WAIT)
+        .expect("poll managed descriptor");
+    assert_eq!(readiness.flags(), (false, true));
+    assert!(receiver.io_lane_active_for_test(SocketIoLane::Control));
+    assert!(matches!(
+        transition_rx.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    drop(readiness);
     transition_rx
         .recv_timeout(RECEIVE_TEST_WAIT)
         .expect("transition completed after poll")

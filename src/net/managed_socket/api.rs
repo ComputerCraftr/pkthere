@@ -1,3 +1,5 @@
+#[cfg(all(test, not(miri)))]
+use super::TopologyAuthorityLease;
 use super::{
     AssociationOperation, AssociationState, DATA_PLANE_POLL_FALLBACK, DATA_PLANE_POLL_MINIMUM,
     DescriptorOwner, IoKind, ManagedReadiness, ManagedSendLease, ManagedSocket, ManagedSocketError,
@@ -557,13 +559,24 @@ impl ManagedSocket {
         timeout: Duration,
     ) -> io::Result<ManagedReadiness<'_>> {
         let lease = self.acquire_io_lease(IoKind::Receive, SocketIoLane::Control, None)?;
+        lease.poll_control(wake, timeout)
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+impl<'socket> TopologyAuthorityLease<'socket> {
+    pub(super) fn poll_control(
+        self,
+        wake: &std::net::UdpSocket,
+        timeout: Duration,
+    ) -> io::Result<ManagedReadiness<'socket>> {
         let (packet_ready, wake_ready) = platform::wait_until_readable_or_wake(
-            lease.descriptor(),
+            self.descriptor(),
             wake,
             timeout.clamp(DATA_PLANE_POLL_MINIMUM, DATA_PLANE_POLL_FALLBACK),
         )?;
         Ok(ManagedReadiness {
-            lease,
+            lease: self,
             packet_ready,
             wake_ready,
         })
