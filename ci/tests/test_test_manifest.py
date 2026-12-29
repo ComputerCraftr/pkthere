@@ -123,7 +123,7 @@ class TestManifestTests(unittest.TestCase):
         selection = RAW_SOCKET_REALITY_TEST
         executable = str(Path(tempfile.gettempdir()) / "socket-reality-test")
         binding = selection.bind_discovered_test(
-            f"{selection.test_name}: test\n", executable
+            f"{selection.test_name}: test\n1 test, 0 benchmarks\n", executable
         )
         self.assertEqual(binding.evidence_id, selection.evidence_id)
         self.assertEqual(binding.invariant_id, selection.invariant_id)
@@ -131,7 +131,7 @@ class TestManifestTests(unittest.TestCase):
         self.assertEqual(binding.executable, executable)
         for listing in (
             "",
-            "renamed_test: test\n",
+            "renamed_test: test\n1 test, 0 benchmarks\n",
             f"{selection.test_name}: test\n{selection.test_name}: test\n",
         ):
             with self.assertRaisesRegex(RuntimeError, selection.test_name):
@@ -165,7 +165,9 @@ class TestManifestTests(unittest.TestCase):
             evidence_class=original.evidence_class,
         )
         with self.assertRaisesRegex(RuntimeError, "unknown release evidence ID"):
-            unknown.bind_discovered_test(f"{unknown.test_name}: test\n", executable)
+            unknown.bind_discovered_test(
+                f"{unknown.test_name}: test\n1 test, 0 benchmarks\n", executable
+            )
         wrong_class = CargoTestSelection(
             evidence_id=original.evidence_id,
             package=original.package,
@@ -179,7 +181,7 @@ class TestManifestTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "evidence class mismatch"):
             wrong_class.bind_discovered_test(
-                f"{wrong_class.test_name}: test\n", executable
+                f"{wrong_class.test_name}: test\n1 test, 0 benchmarks\n", executable
             )
 
     def test_every_selection_has_a_release_evidence_class(self) -> None:
@@ -214,7 +216,7 @@ class TestManifestTests(unittest.TestCase):
         self,
     ) -> None:
         discovered = listed_rust_tests(
-            "alpha::works: test\nignored chatter\nbeta::works: test\n"
+            "alpha::works: test\n1 test, 0 benchmarks\n0 tests, 0 benchmarks\nbeta::works: test\n1 test, 0 benchmarks\n"
         )
         self.assertEqual(discovered, {"alpha::works", "beta::works"})
         require_nonempty_rust_tests(discovered, "fixture executable")
@@ -223,8 +225,24 @@ class TestManifestTests(unittest.TestCase):
             require_nonempty_rust_tests(frozenset(), "fixture executable")
         with self.assertRaisesRegex(RuntimeError, "missing::test"):
             require_listed_rust_test(discovered, "missing::test")
-        require_exactly_one_listed_rust_test("alpha::works: test\n", "alpha::works")
-        for output in ("", "alpha::works: test\nalpha::works: test\n"):
+        require_exactly_one_listed_rust_test(
+            "alpha::works: test\n1 test, 0 benchmarks\n", "alpha::works"
+        )
+        for malformed in (
+            "alpha::works: test\n",
+            "alpha::works: test\n2 tests, 0 benchmarks\n",
+            "alpha::works: test\nalpha::works: test\n2 tests, 0 benchmarks\n",
+            "ignored chatter\n0 tests, 0 benchmarks\n",
+            "1 test, 0 benchmarks\n",
+        ):
+            with self.assertRaises(RuntimeError):
+                listed_rust_tests(malformed)
+            with self.assertRaisesRegex(RuntimeError, "alpha::works"):
+                require_exactly_one_listed_rust_test(malformed, "alpha::works")
+        for output in (
+            "",
+            "alpha::works: test\n1 test, 0 benchmarks\n0 tests, 0 benchmarks\n",
+        ):
             with self.assertRaisesRegex(RuntimeError, "alpha::works"):
                 require_exactly_one_listed_rust_test(output, "alpha::works")
 

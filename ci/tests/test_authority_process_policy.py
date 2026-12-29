@@ -28,6 +28,12 @@ ROOT = Path(__file__).resolve().parents[2]
 def authority_result_for(
     app_executable: str, test_executable: str, stress_executable: str
 ) -> Callable[..., CommandResult]:
+    def listing(names: set[str]) -> str:
+        return (
+            "".join(f"{name}: test\n" for name in sorted(names))
+            + f"{len(names)} tests, 0 benchmarks\n"
+        )
+
     def authority_result(command: tuple[str, ...], **_: object) -> CommandResult:
         command = tuple(command)
         if "--message-format=json-render-diagnostics" in command:
@@ -44,21 +50,24 @@ def authority_result_for(
                 f'"executable":"{executable}"}}\n'
             )
         elif command == (test_executable, "--list"):
-            stdout = "".join(
-                f"{selection.test_name}: test\n"
+            names = {
+                selection.test_name
                 for selection in (
                     *CORE_AUTHORITY_TESTS,
                     *NEGATIVE_AUTHORITY_SMOKE_TESTS,
                 )
-            )
+            }
+            stdout = listing(names)
         elif command == (stress_executable, "--list", "--ignored"):
-            stdout = "".join(
-                f"{selection.test_name}: test\n"
-                for selection in (
-                    *ALPINE_CONCURRENCY_TESTS,
-                    *NATIVE_AUTHORITY_STRESS_TESTS,
-                )
-                if selection.staged_executable == "stress-test"
+            stdout = listing(
+                {
+                    selection.test_name
+                    for selection in (
+                        *ALPINE_CONCURRENCY_TESTS,
+                        *NATIVE_AUTHORITY_STRESS_TESTS,
+                    )
+                    if selection.staged_executable == "stress-test"
+                }
             )
         else:
             stdout = "test result: ok\n"

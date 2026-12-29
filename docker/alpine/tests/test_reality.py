@@ -59,7 +59,10 @@ class RealityCommandPolicyTests(unittest.TestCase):
                 *alpine_concurrency_tests_for_platform("linux"),
                 *privileged_icmp_tests_for_platform("linux"),
             )
-            return "".join(f"{selection.test_name}: test\n" for selection in selections)
+            return (
+                "".join(f"{selection.test_name}: test\n" for selection in selections)
+                + f"{len(selections)} tests, 0 benchmarks\n"
+            )
 
         def record_suite_inventory(
             executable: str,
@@ -211,7 +214,7 @@ class RealityCommandPolicyTests(unittest.TestCase):
         listed = CommandResult(
             argv=("tests", "--list"),
             returncode=0,
-            stdout="present::test: test\n",
+            stdout="present::test: test\n1 test, 0 benchmarks\n",
             stderr="",
             duration_seconds=0.01,
         )

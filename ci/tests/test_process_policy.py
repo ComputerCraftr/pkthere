@@ -469,7 +469,8 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                 stdout="".join(
                     f"{selection.test_name}: test\n"
                     for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS
-                ),
+                )
+                + f"{len(UNPRIVILEGED_SOCKET_REALITY_TESTS)} tests, 0 benchmarks\n",
                 stderr="",
                 duration_seconds=0.1,
             )

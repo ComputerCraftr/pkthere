@@ -1,19 +1,25 @@
 """Fail-closed parsing of Rust test-harness listings."""
 
-from collections import Counter
+from verified_tooling.ci_plan.libtest import libtest_inventory
 
 
 def listed_rust_tests(output: str) -> frozenset[str]:
-    return frozenset(listed_rust_test_counts(output))
-
-
-def listed_rust_test_counts(output: str) -> Counter[str]:
-    suffix = ": test"
-    return Counter(
-        line.removesuffix(suffix).strip()
-        for line in output.splitlines()
-        if line.strip().endswith(suffix)
-    )
+    """Cargo concatenates listings on stdout and prints harness names on stderr."""
+    names: set[str] = set()
+    section: list[str] = []
+    try:
+        for line in output.splitlines():
+            if not line:
+                continue
+            section.append(line)
+            if line.endswith((" benchmark", " benchmarks")):
+                names.update(libtest_inventory("\n".join(section)))
+                section.clear()
+    except ValueError as error:
+        raise RuntimeError(f"invalid workspace inventory: {error}") from error
+    if section:
+        raise RuntimeError("incomplete workspace inventory")
+    return frozenset(names)
 
 
 def require_listed_rust_test(discovered: frozenset[str], test_name: str) -> None:
@@ -22,10 +28,13 @@ def require_listed_rust_test(discovered: frozenset[str], test_name: str) -> None
 
 
 def require_exactly_one_listed_rust_test(output: str, test_name: str) -> None:
-    count = listed_rust_test_counts(output)[test_name]
-    if count != 1:
+    try:
+        discovered = libtest_inventory(output)
+    except ValueError as error:
+        raise RuntimeError(f"invalid inventory for {test_name}: {error}") from error
+    if test_name not in discovered:
         raise RuntimeError(
-            f"required exact test must be listed once: {test_name} (found {count})"
+            f"required exact test must be listed once: {test_name} (found 0)"
         )
 
 
