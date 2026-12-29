@@ -9,7 +9,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
-from .command_runner import CommandRunner, run_with_build_evidence
+from verified_tooling.ci_plan.libtest import libtest_inventory
+from verified_tooling.ci_plan.workspace import cargo_harness
+
+from .command_runner import CommandResult, CommandRunner, run_with_build_evidence
+from .evidence_types import DiscoveredTestEvidence
+from .selection_arguments import CargoTestSelection
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
 
 _RUSTUP_TOOLCHAIN_STATUS = re.compile(
@@ -153,3 +158,31 @@ def rendered_diagnostics(messages: Iterable[dict[str, object]]) -> Iterable[str]
         rendered = cast(Mapping[str, object], compiler_message).get("rendered")
         if isinstance(rendered, str):
             yield rendered
+
+
+def bind_authority_inventory(
+    root: Path,
+    executable: Path,
+    listing: CommandResult,
+    ignored: CommandResult,
+    positive: tuple[CargoTestSelection, ...],
+    negative: tuple[CargoTestSelection, ...],
+) -> tuple[str, str, tuple[DiscoveredTestEvidence, ...]]:
+    """Require distinct positive and negative owners in the exact built harness."""
+    owners = (*positive, *negative)
+    names = {owner.test_name for owner in owners}
+    if not positive or not negative or len(names) != len(owners):
+        raise ValueError("missing or duplicate authority owners")
+    runnable = libtest_inventory(listing.stdout) - libtest_inventory(ignored.stdout)
+    bindings = tuple(
+        owner.bind_inventory(runnable, str(executable)) for owner in owners
+    )
+    inventory = cargo_harness(listing.stdout, listing.stderr, listing.returncode)
+    header = inventory.splitlines()[0]
+    if not header.endswith(")"):
+        raise ValueError("missing authority executable")
+    path = header.removesuffix(")").partition(" (")[2]
+    if not path or (root / path).resolve() != (root / executable).resolve():
+        raise ValueError("authority listing does not match the built executable")
+    excluded = cargo_harness(ignored.stdout, ignored.stderr, ignored.returncode)
+    return inventory, excluded, bindings

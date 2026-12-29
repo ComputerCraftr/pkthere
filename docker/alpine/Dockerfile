@@ -7,7 +7,7 @@ RUN apk add --no-cache \
     py3-pip \
     python3 \
     su-exec \
-    && pip3 install --break-system-packages --no-cache-dir scapy \
+    && pip3 install --no-compile --break-system-packages --no-cache-dir scapy \
     && addgroup -S pkthere \
     && adduser -S -G pkthere pkthere
 
@@ -22,5 +22,5 @@ COPY docker/alpine/harness.py /opt/pkthere/docker/alpine/harness.py
 COPY docker/alpine/pkthere_harness/ /opt/pkthere/docker/alpine/pkthere_harness/
 
 WORKDIR /opt/pkthere
-RUN python3 -B -c "import ci.pkthere_ci.command_runner"
-ENTRYPOINT ["python3", "-m", "docker.alpine.harness"]
+RUN python3 -B -c "import ci.pkthere_ci.command_runner, ci.pkthere_ci.test_discovery"
+ENTRYPOINT ["python3", "-B", "-m", "docker.alpine.harness"]

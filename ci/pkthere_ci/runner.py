@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from ci.pkthere_ci.cargo import (
+    bind_authority_inventory,
     cargo_executables,
     resolve_test_executable,
 )
@@ -71,7 +72,6 @@ from ci.pkthere_ci.provenance import (
 )
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_discovery import (
-    bind_authority_inventory,
     listed_rust_tests,
     require_listed_rust_test,
     require_nonempty_rust_tests,
