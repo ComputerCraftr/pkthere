@@ -14,7 +14,7 @@ enum AuditSealFailureProbe {
 }
 
 fn assert_audit_seal_failure_preserves_worker_terminal(probe: AuditSealFailureProbe) {
-    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).expect("shutdown controller");
     let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
     let recorder = crate::stats::Stats::new(1, false)
         .expect("disabled stats")
@@ -127,7 +127,7 @@ fn graceful_shutdown_never_overrides_fatal_shutdown() {
 
 #[test]
 fn unexpected_normal_thread_completion_publishes_a_fatal_cause() {
-    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).expect("shutdown controller");
     let mut supervisor = ThreadSupervisor::new(shutdown.clone(), events);
     supervisor
         .spawn(ThreadRole::Watchdog, "early-exit".to_string(), || Ok(()))
@@ -149,7 +149,7 @@ fn unexpected_normal_thread_completion_publishes_a_fatal_cause() {
 
 #[test]
 fn unknown_panic_payload_is_reported_before_terminal_notification() {
-    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).expect("shutdown controller");
     let mut supervisor = ThreadSupervisor::new(shutdown.clone(), events);
     supervisor
         .spawn(ThreadRole::Watchdog, "panic".to_string(), || {
@@ -170,8 +170,8 @@ fn unknown_panic_payload_is_reported_before_terminal_notification() {
 
 #[test]
 fn full_supervisor_event_channel_never_blocks_terminal_publication() {
-    let (shutdown, _events) = ShutdownController::bootstrap_with_event_capacity_for_test(2, 1)
-        .expect("shutdown controller");
+    let (shutdown, _events) =
+        ShutdownController::bootstrap_with_event_capacity(2, 1, None).expect("shutdown controller");
     shutdown.request_graceful(0);
     let terminal =
         shutdown.begin_worker_termination(1, ThreadRole::Watchdog, ThreadOutcome::Completed);
@@ -181,7 +181,7 @@ fn full_supervisor_event_channel_never_blocks_terminal_publication() {
 
 #[test]
 fn disconnected_supervisor_event_channel_never_blocks_fatal_publication() {
-    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let (shutdown, events) = ShutdownController::bootstrap(2, None).expect("shutdown controller");
     drop(events);
     let terminal = shutdown.begin_worker_termination(
         1,
@@ -256,7 +256,7 @@ fn fatal_publication_wins_a_concurrent_graceful_request() {
 fn every_partial_startup_capacity_failure_index_shuts_down_started_threads() {
     for started_count in 1..=4 {
         let (shutdown, events) =
-            ShutdownController::bootstrap(started_count + 1).expect("shutdown controller");
+            ShutdownController::bootstrap(started_count + 1, None).expect("shutdown controller");
         let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
         for worker_index in 0..started_count {
             let worker_shutdown = Arc::clone(&shutdown);

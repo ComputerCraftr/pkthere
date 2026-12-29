@@ -178,6 +178,36 @@ pub(super) struct EnabledStats {
         crate::authority::AuthorityOnceLock<crate::authority::tags::StatsPublication, Instant>,
 }
 
+/// Bound to the collector inbox before the shutdown controller is published.
+/// The channel retains an early wake even before the collector starts.
+pub(crate) struct StatsShutdownWake(
+    crate::authority::AuthorityChannelSender<
+        crate::authority::tags::StatsPublication,
+        StatsControl,
+    >,
+);
+
+impl StatsShutdownWake {
+    pub(crate) fn notify(&self) {
+        // Full means a pending message already forces the shutdown recheck.
+        // Disconnection means there is no longer a sleeping receiver.
+        match self.0.try_send(StatsControl::FlushRequested) {
+            Ok(()) | Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
+        }
+    }
+}
+
+impl super::Stats {
+    pub(crate) fn shutdown_wake(&self) -> Option<StatsShutdownWake> {
+        match &self.runtime {
+            StatsRuntime::Enabled(stats) => Some(StatsShutdownWake(
+                stats.control_sender.shutdown_hint_sender(),
+            )),
+            StatsRuntime::Disabled => None,
+        }
+    }
+}
+
 pub(crate) struct StatsAggregatorBootstrap {
     pub(super) receiver: crate::authority::SingleConsumerBootstrap<
         crate::authority::AuthorityChannelReceiver<

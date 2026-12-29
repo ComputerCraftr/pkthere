@@ -90,7 +90,8 @@ pub(super) fn initialize() -> io::Result<AppRuntime> {
     let supervised_slots = worker_thread_count
         .checked_add(4)
         .ok_or_else(|| io::Error::other("supervised thread count exceeds usize"))?;
-    let (shutdown, supervisor_events) = ShutdownController::bootstrap(supervised_slots)?;
+    let (shutdown, supervisor_events) =
+        ShutdownController::bootstrap(supervised_slots, stats.shutdown_wake())?;
     register_shutdown_controller(&shutdown)?;
     let flow_states = create_flow_states(&cfg, worker_count);
     let flow_claims = matches!(cfg.worker_flow_mode, WorkerFlowMode::SingleFlow)

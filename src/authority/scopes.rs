@@ -193,6 +193,19 @@ pub(crate) fn bounded_authority_channel<Tag: AuthoritySpec, T>(
     )
 }
 
+impl<T> AuthorityChannelSender<super::tags::StatsPublication, T> {
+    /// Bootstrap a second sender for supervisor notifications only. Normal
+    /// recorder publications retain the stricter ChannelSend contract.
+    pub(crate) fn shutdown_hint_sender(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            instance: self.instance,
+            operation: OperationId::SupervisorHintSend,
+            _tag: PhantomData,
+        }
+    }
+}
+
 impl<Tag: AuthoritySpec, T> AuthorityChannelSender<Tag, T> {
     pub(crate) fn try_send(&self, value: T) -> Result<(), crossbeam_channel::TrySendError<T>> {
         let _operation = AuditedOperationScope::enter(self.operation).unwrap_or_else(|error| {

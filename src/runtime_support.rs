@@ -465,6 +465,7 @@ pub(crate) struct ShutdownController {
     >,
     secondary_failure_overflow:
         crate::authority::AuthorityAtomic<crate::authority::tags::DiagnosticCounter, AtomicU64>,
+    stats_wake: Option<crate::stats::StatsShutdownWake>,
     wait_authority: Arc<WaitAuthorityWake>,
     audit_workers: crate::authority::WorkerAuditRegistry,
 }
@@ -472,29 +473,23 @@ pub(crate) struct ShutdownController {
 impl ShutdownController {
     pub(crate) fn bootstrap(
         thread_slots: usize,
+        stats_wake: Option<crate::stats::StatsShutdownWake>,
     ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
         let event_capacity = thread_slots
             .checked_add(1)
             .ok_or_else(|| io::Error::other("supervisor event capacity exceeds usize"))?;
-        Self::bootstrap_with_event_capacity(thread_slots, event_capacity)
+        Self::bootstrap_with_event_capacity(thread_slots, event_capacity, stats_wake)
     }
 
     #[cfg(test)]
     pub(crate) fn new(thread_slots: usize) -> io::Result<Arc<Self>> {
-        Self::bootstrap(thread_slots).map(|(shutdown, _events)| shutdown)
-    }
-
-    #[cfg(test)]
-    fn bootstrap_with_event_capacity_for_test(
-        thread_slots: usize,
-        event_capacity: usize,
-    ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
-        Self::bootstrap_with_event_capacity(thread_slots, event_capacity)
+        Self::bootstrap(thread_slots, None).map(|(shutdown, _events)| shutdown)
     }
 
     fn bootstrap_with_event_capacity(
         thread_slots: usize,
         event_capacity: usize,
+        stats_wake: Option<crate::stats::StatsShutdownWake>,
     ) -> io::Result<(Arc<Self>, SupervisorEventReceiver)> {
         if thread_slots == 0 {
             return Err(io::Error::other(
@@ -547,6 +542,7 @@ impl ShutdownController {
                 0,
                 crate::authority::AtomicProtocolId::DiagnosticCounter,
             ),
+            stats_wake,
             wait_authority: WaitAuthorityWake::new(crate::authority::WaitId::SupervisorTerminal),
             audit_workers: crate::authority::WorkerAuditRegistry::new(thread_slots)?,
         });
@@ -683,6 +679,9 @@ impl ShutdownController {
     }
 
     fn notify_shutdown_changed(&self) {
+        if let Some(wake) = &self.stats_wake {
+            wake.notify();
+        }
         self.wait_authority.notify_all();
         wake_registered_wait_authorities();
         if self

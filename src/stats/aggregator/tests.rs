@@ -231,3 +231,58 @@ fn busy_producer_cannot_strand_another_producers_dropped_ready_hint() {
     collector.drain_all().unwrap();
     assert_eq!(collector.snapshot.u2c.pkts, 7, "delta counted twice");
 }
+
+#[test]
+fn shutdown_wakes_idle_collector_before_supervisor_flush() {
+    for fatal in [false, true] {
+        let (stats, shared, bootstrap) = enabled_stats(1);
+        let (shutdown, _events) =
+            super::ShutdownController::bootstrap(1, stats.shutdown_wake()).unwrap();
+        // Publish before the collector starts and before the supervisor can
+        // request a flush. No producer or fallback timer can supply the hint.
+        if fatal {
+            shutdown.request_fatal(super::RuntimeFailure::fatal(format_args!(
+                "collector probe"
+            )));
+        } else {
+            shutdown.request_graceful(130);
+        }
+        let collector = StatsAggregator::new(shared, bootstrap, Instant::now()).unwrap();
+        assert!(
+            matches!(
+                collector.control.recv_timeout(std::time::Duration::ZERO),
+                Ok(super::StatsControl::FlushRequested)
+            ),
+            "shutdown was published without waking the collector"
+        );
+        assert!(shutdown.is_requested());
+        assert!(!stats.final_flush_incomplete());
+    }
+}
+
+#[test]
+fn shutdown_hint_saturation_and_disconnect_preserve_the_primary_cause() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let (shutdown, _events) =
+        super::ShutdownController::bootstrap(1, stats.shutdown_wake()).unwrap();
+    let collector = StatsAggregator::new(shared, bootstrap, Instant::now()).unwrap();
+    // Fill the one-producer inbox with ordinary ready hints before either
+    // shutdown publication. Neither transition may require spare capacity.
+    for _ in 0..3 {
+        collector.shared.notify_producer_ready(0, true);
+    }
+    shutdown.request_graceful(130);
+    let failure = super::RuntimeFailure::fatal(format_args!("fatal during shutdown"));
+    shutdown.request_fatal(failure);
+    assert_eq!(shutdown.exit_status(), Some(1));
+    assert!(matches!(
+        collector.control.recv_timeout(std::time::Duration::ZERO),
+        Ok(super::StatsControl::ProducerReady(0))
+    ));
+    drop(collector);
+    shutdown.request_graceful(0);
+    assert_eq!(
+        shutdown.primary_fatal_outcome(),
+        Some(crate::runtime_support::ThreadOutcome::Failed(failure))
+    );
+}

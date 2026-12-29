@@ -28,8 +28,8 @@ mod diagnostic_capture;
 mod diagnostic_capture_loom;
 
 mod publication;
-pub(crate) use publication::StatsAggregatorBootstrap;
 use publication::{EnabledStats, StatsRuntime};
+pub(crate) use publication::{StatsAggregatorBootstrap, StatsShutdownWake};
 
 mod finality_core;
 use finality_core::StatsPublication;

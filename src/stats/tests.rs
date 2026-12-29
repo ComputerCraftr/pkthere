@@ -512,7 +512,8 @@ fn worker_panic_flushes_recorder_before_terminal_publication() {
 
     let stats = Stats::with_worker_shards(1);
     let recorder = stats.recorder(0);
-    let (shutdown, events) = ShutdownController::bootstrap(2).expect("shutdown controller");
+    let (shutdown, events) =
+        ShutdownController::bootstrap(2, stats.shutdown_wake()).expect("shutdown controller");
     let mut supervisor = ThreadSupervisor::new(Arc::clone(&shutdown), events);
     supervisor
         .spawn_forwarder_with_stats(
