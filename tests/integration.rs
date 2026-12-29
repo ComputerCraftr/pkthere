@@ -673,6 +673,7 @@ fn timeout_drop_relocks_after_forward_errors_udp_case(case: MatrixCase) {
         &client_a,
         payload_a,
         &mut session,
+        None,
         MAX_WAIT_SECS,
         "did not see forwarding errors in stats JSON",
         |candidate| {

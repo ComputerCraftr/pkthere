@@ -279,8 +279,11 @@ impl FlowRuntimeState {
             ));
             return;
         };
+        // Only an observed, bound control can defer expiry. Polling never
+        // publishes a binding, so cancelling it cannot unblock maintenance.
+        // A loopback UDP wake here would itself be received as unrelated IP
+        // traffic by Windows RAW capture and generate another wake on drop.
         observation.clear(generation, "polling reservation");
-        self.invalidate_maintenance_schedule();
     }
 
     #[cfg(test)]

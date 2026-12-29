@@ -839,7 +839,7 @@ fn raw_icmp_locked_flow_rejects_wrong_source_id() {
         fast_stats: true,
         stats_interval_mins: None,
         icmp_sync_pps: None,
-        debug_logs: &[],
+        debug_logs: &["handshake", "packets"],
         diagnostic_label: Some("stray"),
         icmp_handshake_timeout_secs: None,
     });
@@ -850,6 +850,7 @@ fn raw_icmp_locked_flow_rejects_wrong_source_id() {
         &client_stray,
         ICMP_STRAY_PAYLOAD,
         &mut node_target,
+        Some(&node_stray),
         STATS_WAIT_MS,
         "node_target did not account the injected wrong source",
         |stats| {

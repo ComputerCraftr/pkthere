@@ -524,7 +524,17 @@ fn reserve_ack_deadline_uses_observation_time_without_removing_candidate() {
         ),
         "a reserve ACK observed before its deadline remains valid when processed later"
     );
+    let epoch = state
+        .maintenance_epoch
+        .load(std::sync::atomic::Ordering::Acquire);
     drop(observation);
+    assert_eq!(
+        state
+            .maintenance_epoch
+            .load(std::sync::atomic::Ordering::Acquire),
+        epoch + 1,
+        "releasing a published ACK must invalidate the deferred expiry schedule"
+    );
     let sessions = state.sessions.lock().unwrap();
     let pool = &sessions.upstream_pool;
     let published = pool.last_ready_publication.unwrap();

@@ -170,16 +170,29 @@ pub fn send_until_session_stats_matching(
     client: &UdpSocket,
     payload: &[u8],
     session: &mut ForwarderSession,
+    sender: Option<&ForwarderSession>,
     max_wait: Duration,
     context: &str,
     mut predicate: impl FnMut(&serde_json::Value) -> bool,
 ) -> serde_json::Value {
+    // Capture both ends only on failure, after the original deadline or I/O error.
+    let diagnostics = |target: &ForwarderSession| {
+        let mut output = target.diagnostic_snapshot(40);
+        if let Some(sender) = sender {
+            output.push('\n');
+            output.push_str(&sender.diagnostic_snapshot(40));
+        }
+        output
+    };
     let deadline = Instant::now() + max_wait;
     let mut last_seen = None;
     while Instant::now() < deadline {
-        client
-            .send(payload)
-            .unwrap_or_else(|error| panic!("{context}: send retry payload: {error}"));
+        client.send(payload).unwrap_or_else(|error| {
+            panic!(
+                "{context}: send retry payload: {error}\n{}",
+                diagnostics(session)
+            )
+        });
         let event_deadline = deadline.min(Instant::now() + TEST_RETRY_INTERVAL);
         let result = session.wait_for_stdout_line(
             event_deadline,
@@ -196,7 +209,7 @@ pub fn send_until_session_stats_matching(
             Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
             Err(error) => panic!(
                 "{context}: forwarder stopped while waiting for matching stats: {error}\n{}",
-                session.diagnostic_snapshot(40)
+                diagnostics(session)
             ),
         }
     }
@@ -206,7 +219,11 @@ pub fn send_until_session_stats_matching(
         recent_stdout_tail: None,
         recent_stderr_tail: None,
     };
-    panic!("{context}\n{}", outcome.failure_details());
+    panic!(
+        "{context}\n{}\n{}",
+        outcome.failure_details(),
+        diagnostics(session)
+    );
 }
 
 pub fn wait_for_locked_client(
