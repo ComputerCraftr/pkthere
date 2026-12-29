@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+from verified_tooling.git_support import commit_policy
+from verified_tooling.process import python_process
 
 from .command_runner import exception_details, exception_exit_code
 from .macos_profile import SUPPORTED_TARGETS
@@ -23,6 +27,7 @@ def parse_args() -> argparse.Namespace:
             "authority-audit",
             "ci-tool-outputs",
             "commit-range",
+            "selection",
             "macos-profile",
             "miri-boundaries",
             "msrv",
@@ -36,9 +41,7 @@ def parse_args() -> argparse.Namespace:
             "release-stress",
         ),
     )
-    parser.add_argument("--before")
-    parser.add_argument("--after")
-    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--log", type=Path)
     parser.add_argument(
         "--cpu-policy",
         choices=("portable", "native"),
@@ -53,18 +56,39 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=Path("macos-profile-artifacts"),
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.command not in {"commit-range", "selection"} and args.log is None:
+        parser.error("--log is required for this command")
+    return args
 
 
 def main() -> None:
     args = parse_args()
+    if args.command == "commit-range":
+        before, after = os.environ.get("BEFORE"), os.environ.get("GITHUB_SHA")
+        if not before or not after or before == after:
+            raise RuntimeError("commit-range requires distinct push boundaries")
+        commit_policy.main(["check", before, after])
+        return
+    if args.command == "selection":
+        python_process.run(
+            python_process.pip_install_argv(
+                "--no-deps",
+                "--only-binary=:all:",
+                "--constraint",
+                "verified_tooling/requirements-quality.txt",
+                "PyYAML",
+            ),
+            check=True,
+            timeout=120,
+        )
+        from . import landing_source
+
+        landing_source.main()
+        return
     runner = TestRunner(args.log.resolve())
     if args.command == "quality":
         runner.quality()
-    elif args.command == "commit-range":
-        if not args.before or not args.after or args.before == args.after:
-            raise RuntimeError("commit-range requires distinct --before and --after")
-        runner.commit_range(args.before, args.after)
     elif args.command == "ci-tool-outputs":
         runner.ci_tool_outputs()
     elif args.command == "aarch64-musl":

@@ -131,20 +131,6 @@ class TestRunner:
             ),
         }
 
-    def commit_range(self, before: str, after: str) -> None:
-        self._run(
-            "Validate linear main history and conventional subjects",
-            (
-                sys.executable,
-                "-B",
-                "-m",
-                "verified_tooling.git_support.commit_policy",
-                "check",
-                before,
-                after,
-            ),
-        )
-
     def quality(self) -> None:
         inventory = QualityInventory(
             rust=self._candidate_files("Rust", ("*.rs",)),

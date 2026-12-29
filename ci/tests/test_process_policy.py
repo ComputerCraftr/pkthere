@@ -35,6 +35,7 @@ from ci.pkthere_ci.provenance import candidate_file_paths
 from ci.pkthere_ci.runner import TestRunner
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_manifest import UNPRIVILEGED_SOCKET_REALITY_TESTS
+from verified_tooling.git_support.workflow_preflight import workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_ROOTS = (ROOT / "ci", ROOT / "docker/alpine", ROOT / ".github/scripts")
@@ -53,47 +54,38 @@ def copy_artifact(source: Path, destination: Path) -> None:
 
 
 class ProcessBoundaryPolicyTests(unittest.TestCase):
-    def test_commit_range_requires_two_distinct_boundaries(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            command = [
-                "pkthere-ci",
-                "commit-range",
-                "--log",
-                str(Path(scratch) / "range.log"),
-            ]
-            for bounds in ([], ["--before", "a"], ["--before", "a", "--after", "a"]):
-                with (
-                    patch.object(sys, "argv", [*command, *bounds]),
-                    self.assertRaisesRegex(RuntimeError, "distinct"),
-                ):
-                    cli.main()
+    def test_main_push_checks_nonempty_history_with_shared_hook_policy(self) -> None:
+        workflow = workflow_document((ROOT / ".github/workflows/rust.yml").read_bytes())
+        jobs = cast(dict[str, dict[str, object]], workflow["jobs"])
+        steps = cast(list[dict[str, object]], jobs["quality"]["steps"])
+        (history,) = [s for s in steps if s.get("name") == "Validate new main commits"]
+        self.assertEqual(
+            history["if"],
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+        )
+        self.assertEqual(history["env"], {"BEFORE": "${{ github.event.before }}"})
+        self.assertEqual(history["run"], "python -m ci.pkthere_ci commit-range")
+        self.assertNotIn("continue-on-error", history)
+        for old, new in (("", ""), ("a", ""), ("a", "a")):
+            with (
+                patch.object(sys, "argv", ["pkthere-ci", "commit-range"]),
+                patch.dict(os.environ, BEFORE=old, GITHUB_SHA=new),
+                self.assertRaisesRegex(RuntimeError, "distinct"),
+            ):
+                cli.main()
 
     def test_commit_range_propagates_shared_policy_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            process = Mock(spec=CommandRunner)
-            process.run.return_value = CommandResult(
-                ("python",), 1, "", "invalid history", 0.0
-            )
-            runner = TestRunner(
-                Path(scratch) / "range.log", runner=cast(CommandRunner, process)
-            )
-            with (
-                patch("ci.pkthere_ci.runner.report_failure"),
-                self.assertRaises(subprocess.CalledProcessError),
-            ):
-                runner.commit_range("old", "new")
-            self.assertEqual(
-                tuple(process.run.call_args.args[0]),
-                (
-                    sys.executable,
-                    "-B",
-                    "-m",
-                    "verified_tooling.git_support.commit_policy",
-                    "check",
-                    "old",
-                    "new",
-                ),
-            )
+        with (
+            patch.object(sys, "argv", ["pkthere-ci", "commit-range"]),
+            patch.dict(os.environ, BEFORE="old", GITHUB_SHA="new"),
+            patch(
+                "verified_tooling.git_support.commit_policy.main",
+                side_effect=ValueError("invalid history"),
+            ) as check,
+            self.assertRaisesRegex(ValueError, "invalid history"),
+        ):
+            cli.main()
+        check.assert_called_once_with(["check", "old", "new"])
 
     def test_alpine_runtime_artifacts_remain_in_docker_context(self) -> None:
         dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
@@ -833,6 +825,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
             "alpine-runtime",
             "ci-tool-outputs",
             "commit-range",
+            "selection",
             "quality",
             "bootstrap-quality-tools",
             "msrv",

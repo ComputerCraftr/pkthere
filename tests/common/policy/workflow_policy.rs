@@ -200,6 +200,7 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
     }
 
     for (name, timeout) in [
+        ("selection", 5),
         ("quality", 30),
         ("msrv", 30),
         ("macos-profile", 30),
@@ -225,6 +226,8 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "-m ci.pkthere_ci bootstrap-quality-tools",
         "-m ci.pkthere_ci ci-tool-outputs",
         "-m ci.pkthere_ci quality",
+        "-m ci.pkthere_ci selection",
+        "-m ci.pkthere_ci commit-range",
         "-m ci.pkthere_ci msrv",
         "-m ci.pkthere_ci release-stress",
         "-m ci.pkthere_ci miri-boundaries",
@@ -338,7 +341,18 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
                 .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
         })
         .collect();
-    assert_eq!(uploads.len(), 5);
+    let selection_uploads = active_steps(job(&workflow, "selection"))
+        .filter(|step| step["uses"].as_str() == Some("actions/upload-artifact@v7"))
+        .collect::<Vec<_>>();
+    assert_eq!(selection_uploads.len(), 1);
+    let artifact = &selection_uploads[0]["with"];
+    assert_eq!(artifact["path"].as_str(), Some("selection.json"));
+    assert_eq!(artifact["if-no-files-found"].as_str(), Some("error"));
+    assert_eq!(
+        artifact["name"].as_str(),
+        Some("selection-${{ github.run_id }}-${{ github.run_attempt }}")
+    );
+    assert_eq!(uploads.len() - selection_uploads.len(), 5);
     assert!(
         uploads
             .iter()
