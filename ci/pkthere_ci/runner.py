@@ -17,6 +17,7 @@ from ci.pkthere_ci.cargo import (
     bind_authority_inventory,
     cargo_executables,
     resolve_test_executable,
+    verify_selected_execution,
 )
 from ci.pkthere_ci.ci_commands import (
     AUTHORITY_PROFILE_NAME,
@@ -722,12 +723,13 @@ class TestRunner:
         }
         failures: list[Exception] = []
         try:
-            self._run(
+            result = self._run(
                 "Privileged RAW socket reality",
                 RAW_SOCKET_REALITY_TEST.executable_arguments(str(executable)),
                 environment_overrides=raw_environment,
             )
-        except subprocess.CalledProcessError as error:
+            verify_selected_execution(RAW_SOCKET_REALITY_TEST, result)
+        except (subprocess.CalledProcessError, RuntimeError) as error:
             failures.append(error)
         for selection in privileged_icmp_tests_for_platform(platform):
             require_listed_rust_test(discovered, selection.test_name)
@@ -738,12 +740,13 @@ class TestRunner:
             )
             selection.bind_discovered_test(listing.stdout, "cargo")
             try:
-                self._run(
+                result = self._run(
                     f"Privileged ICMP test ({platform}): {selection.test_name}",
                     selection.cargo_arguments(),
                     environment_overrides=raw_environment,
                 )
-            except subprocess.CalledProcessError as error:
+                verify_selected_execution(selection, result, cargo_listing=listing)
+            except (subprocess.CalledProcessError, RuntimeError) as error:
                 failures.append(error)
         if failures:
             raise ExceptionGroup("privileged RAW test failures", failures)
@@ -792,7 +795,7 @@ class TestRunner:
             if self.platform.value not in selection.platforms:
                 continue
             selection.bind_discovered_test(listing.stdout, str(executable))
-            self._run_unprivileged(
+            result = self._run_unprivileged(
                 f"Unprivileged socket reality: {selection.evidence_id}",
                 selection.executable_arguments(str(executable)),
                 environment_overrides=environment,
@@ -801,6 +804,7 @@ class TestRunner:
                     is ExecutionIsolation.WINDOWS_RESTRICTED
                 ),
             )
+            verify_selected_execution(selection, result)
 
     def _run_unprivileged(
         self,

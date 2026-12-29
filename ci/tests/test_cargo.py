@@ -13,6 +13,7 @@ from ci.pkthere_ci.cargo import (
     cargo_executables,
     cargo_messages,
     resolve_test_executable,
+    verify_selected_execution,
 )
 from ci.pkthere_ci.command_runner import (
     CommandResult,
@@ -20,6 +21,46 @@ from ci.pkthere_ci.command_runner import (
     CommandTimeoutError,
     exception_exit_code,
 )
+from ci.pkthere_ci.selection_arguments import platform_reality_test
+
+
+class SelectedExecutionTests(unittest.TestCase):
+    def test_platform_execution_requires_the_exact_nonempty_terminal(self) -> None:
+        selection = platform_reality_test("synthetic-owner", "nested::case")
+        header = "    Running tests/fixture.rs (target/debug/deps/fixture-abc)\n"
+        listing = CommandResult(
+            ("cargo", "test", "--", "--list"),
+            0,
+            "nested::case: test\n1 test, 0 benchmarks\n",
+            header,
+            0.2,
+        )
+        passed = (
+            "running 1 test\ntest nested::case ... ok\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; "
+            "0 measured; 3 filtered out; finished in 0.01s\n"
+        )
+        argv = ("cargo", "test", "--", "nested::case", "--exact")
+        result = CommandResult(argv, 0, passed, header, 0.2)
+        verify_selected_execution(selection, result, cargo_listing=listing)
+        for output, diagnostic in (
+            ("", header),
+            (listing.stdout, header),
+            (passed.replace("nested::case", "other::case"), header),
+            (passed.replace("... ok", "... ignored"), header),
+            (passed.replace("1 passed", "0 passed"), header),
+            (passed + passed, header),
+            (passed, header.replace("abc", "different")),
+            (passed, header + header),
+            (passed, ""),
+        ):
+            with self.subTest(output=output, diagnostic=diagnostic):
+                with self.assertRaisesRegex(RuntimeError, "nested::case"):
+                    verify_selected_execution(
+                        selection,
+                        CommandResult(argv, 0, output, diagnostic, 0.2),
+                        cargo_listing=listing,
+                    )
 
 
 class CargoArtifactDiscoveryTests(unittest.TestCase):

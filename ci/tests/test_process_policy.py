@@ -499,35 +499,45 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
 
     def test_windows_unprivileged_reality_uses_restricted_child_token(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)
-        mocked_runner.run.return_value = CommandResult(
-            argv=("socket-reality.exe", "--list"),
-            returncode=0,
-            stdout="",
-            stderr="",
-            duration_seconds=0.1,
-        )
         with tempfile.TemporaryDirectory() as temporary:
             runner = TestRunner(
                 Path(temporary) / "platform.log",
                 runner=cast(CommandRunner, mocked_runner),
                 platform=NativePlatform.WINDOWS,
             )
-            mocked_runner.run.return_value = CommandResult(
-                argv=("socket-reality.exe", "--list"),
-                returncode=0,
-                stdout="".join(
+            listing = (
+                "".join(
                     f"{selection.test_name}: test\n"
                     for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS
                 )
-                + f"{len(UNPRIVILEGED_SOCKET_REALITY_TESTS)} tests, 0 benchmarks\n",
-                stderr="",
-                duration_seconds=0.1,
+                + f"{len(UNPRIVILEGED_SOCKET_REALITY_TESTS)} tests, 0 benchmarks\n"
             )
-            with patch("os.geteuid", return_value=1000, create=True):
+
+            def execute(command: tuple[str, ...], **_: object) -> CommandResult:
+                output = listing
+                if "--exact" in command:
+                    output = (
+                        f"running 1 test\ntest {command[1]} ... ok\n"
+                        "test result: ok. 1 passed; 0 failed; 0 ignored; "
+                        "0 measured; 4 filtered out; finished in 0.01s\n"
+                    )
+                return CommandResult(command, 0, output, "", 0.1)
+
+            def probe() -> None:
                 runner.unprivileged_reality(
                     test_app_bin=Path("pkthere.exe"),
                     executable=Path("socket-reality.exe"),
                 )
+
+            with patch("os.geteuid", return_value=1000, create=True):
+                mocked_runner.run.return_value = execute(
+                    ("socket-reality.exe", "--list")
+                )
+                with self.assertRaisesRegex(RuntimeError, "invalid execution evidence"):
+                    probe()
+                mocked_runner.reset_mock()
+                mocked_runner.run.side_effect = execute
+                probe()
 
         restricted = [
             call.kwargs["windows_restricted"]

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from verified_tooling.ci_plan.libtest import libtest_inventory
-from verified_tooling.ci_plan.workspace import cargo_harness
+from verified_tooling.ci_plan.workspace import cargo_harness, verify_binary
 
 from .command_runner import CommandResult, CommandRunner, run_with_build_evidence
 from .evidence_types import DiscoveredTestEvidence
@@ -158,6 +158,30 @@ def rendered_diagnostics(messages: Iterable[dict[str, object]]) -> Iterable[str]
         rendered = cast(Mapping[str, object], compiler_message).get("rendered")
         if isinstance(rendered, str):
             yield rendered
+
+
+def verify_selected_execution(
+    selection: CargoTestSelection,
+    result: CommandResult,
+    *,
+    cargo_listing: CommandResult | None = None,
+) -> None:
+    """Bind one platform result to the selected case and its Cargo harness."""
+    try:
+        if cargo_listing is not None:
+            listed = cargo_harness(
+                cargo_listing.stdout, cargo_listing.stderr, cargo_listing.returncode
+            )
+            executed = cargo_harness(result.stdout, result.stderr, result.returncode)
+            if listed.partition("\n")[0].strip() != executed.partition("\n")[0].strip():
+                raise ValueError("Cargo harness changed after discovery")
+        verify_binary(
+            result.stdout, result.returncode, frozenset({selection.test_name})
+        )
+    except (RuntimeError, ValueError) as error:
+        raise RuntimeError(
+            f"invalid execution evidence for {selection.test_name}: {error}"
+        ) from error
 
 
 def bind_authority_inventory(
