@@ -164,10 +164,9 @@ fn handshake_ack_ignored_json(
                 "ack-rejected",
             ),
             ReplyIdHandshakeAckIgnored::WrongInstance {
-                expected_instance: _,
-                observed_instance: _,
                 buffered_trace,
                 trigger_trace,
+                ..
             } => (
                 "wrong-handshake-instance",
                 None,
@@ -176,9 +175,9 @@ fn handshake_ack_ignored_json(
                 "ack-rejected",
             ),
             ReplyIdHandshakeAckIgnored::UnsentSequence {
-                observed_sequence: _,
                 buffered_trace,
                 trigger_trace,
+                ..
             } => (
                 "unsent-negotiation-sequence",
                 None,
@@ -204,7 +203,7 @@ fn handshake_ack_ignored_json(
                 "ack-rejected",
             ),
         };
-    audited_json!({
+    let mut value = audited_json!({
         "event": "handshake-trace",
         "transition": transition,
         "worker": worker_id,
@@ -216,7 +215,24 @@ fn handshake_ack_ignored_json(
         "buffered_direction": buffered_trace.map(|t| if t.c2u { "c2u" } else { "u2c" }),
         "trigger_packet_id": trigger_trace.map(|t| t.packet_id),
         "trigger_direction": trigger_trace.map(|t| if t.c2u { "c2u" } else { "u2c" }),
-    })
+    });
+    match reason {
+        ReplyIdHandshakeAckIgnored::WrongInstance {
+            expected_instance,
+            observed_instance,
+            ..
+        } => {
+            value["expected_session_id"] = expected_instance.into();
+            value["observed_session_id"] = observed_instance.into();
+        }
+        ReplyIdHandshakeAckIgnored::UnsentSequence {
+            observed_sequence, ..
+        } => {
+            value["observed_sequence"] = observed_sequence.into();
+        }
+        _ => {}
+    }
+    value
 }
 
 pub(crate) fn log_handshake_timeout(

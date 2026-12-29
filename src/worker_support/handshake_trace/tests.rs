@@ -129,3 +129,32 @@ fn matched_ack_json_keeps_destination_and_peer_ids_distinct() {
     assert_eq!(value["session_id"], 9);
     assert_eq!(value["sequence"], 7);
 }
+
+#[test]
+fn rejection_retains_exact_session_or_sequence_without_assigning_an_active_session() {
+    let mismatch = handshake_ack_ignored_json(
+        1,
+        ReplyIdHandshakeAckIgnored::WrongInstance {
+            expected_instance: u64::MAX - 1,
+            observed_instance: u64::MAX,
+            buffered_trace: None,
+            trigger_trace: None,
+        },
+        42,
+    );
+    assert_eq!(mismatch["expected_session_id"].as_u64(), Some(u64::MAX - 1));
+    assert_eq!(mismatch["observed_session_id"].as_u64(), Some(u64::MAX));
+    assert!(mismatch.get("session_id").is_none());
+    let unsent = handshake_ack_ignored_json(
+        1,
+        ReplyIdHandshakeAckIgnored::UnsentSequence {
+            observed_sequence: u16::MAX,
+            buffered_trace: None,
+            trigger_trace: None,
+        },
+        42,
+    );
+    assert_eq!(unsent["observed_sequence"], u16::MAX);
+    assert!(unsent.get("observed_session_id").is_none());
+    assert!(unsent.get("expected_session_id").is_none());
+}
