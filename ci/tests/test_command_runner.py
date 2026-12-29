@@ -36,6 +36,18 @@ TEST_PROCESS_START_TIMEOUT_SECONDS = 1.0
 TEST_LONG_SLEEP_SECONDS = 30
 
 
+def fixture_command(scenario: str, *arguments: str) -> list[str]:
+    return [
+        sys.executable,
+        "-B",
+        str(Path(__file__).with_name("process_fixture.py")),
+        scenario,
+        "--sleep",
+        str(TEST_LONG_SLEEP_SECONDS),
+        *arguments,
+    ]
+
+
 class CommandRunnerTests(unittest.TestCase):
     def test_console_output_hides_discovery_inventory(self) -> None:
         result = CommandResult(("cargo",), 0, "test a\ntest b\n", "", 0.1)
@@ -202,14 +214,7 @@ class CommandRunnerTests(unittest.TestCase):
         runner = CommandRunner()
         with self.assertRaises(CommandTimeoutError) as raised:
             runner.run(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import time; print('before-timeout', flush=True); "
-                        f"time.sleep({TEST_LONG_SLEEP_SECONDS})"
-                    ),
-                ],
+                fixture_command("partial"),
                 timeout_seconds=TEST_COMMAND_TIMEOUT_SECONDS,
                 capture_output=True,
             )
@@ -220,14 +225,9 @@ class CommandRunnerTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "fork"), "POSIX process-group regression")
     def test_timeout_terminates_descendants_that_retain_capture_pipes(self) -> None:
-        script = (
-            "import os,time; child=os.fork(); "
-            "print(f'descendant={child}', flush=True) if child else None; "
-            f"time.sleep({TEST_LONG_SLEEP_SECONDS})"
-        )
         with self.assertRaises(CommandTimeoutError) as raised:
             CommandRunner().run(
-                [sys.executable, "-c", script],
+                fixture_command("fork"),
                 timeout_seconds=TEST_PROCESS_START_TIMEOUT_SECONDS,
                 capture_output=True,
             )
@@ -254,24 +254,15 @@ class CommandRunnerTests(unittest.TestCase):
             marker = Path(directory) / "pid"
             # On a regression the temporary directory disappears and releases
             # the fixture. Never signal a numeric PID after its owner was reaped.
-            child = (
-                "import os,pathlib,signal,time\n"
-                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-                f"marker = pathlib.Path({str(marker)!r})\n"
-                "marker.write_text(str(os.getpid()), encoding='utf-8')\n"
-                f"deadline = time.monotonic() + {TEST_LONG_SLEEP_SECONDS}\n"
-                "while marker.exists() and time.monotonic() < deadline:\n"
-                f"    time.sleep({TEST_PROCESS_POLL_SECONDS})"
-            )
-            parent = (
-                "import subprocess,sys,time; "
-                f"subprocess.Popen([sys.executable, '-c', {child!r}], "
-                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
-                f"time.sleep({TEST_LONG_SLEEP_SECONDS})"
-            )
             with self.assertRaises(CommandTimeoutError):
                 CommandRunner().run(
-                    [sys.executable, "-c", parent],
+                    fixture_command(
+                        "ignore-parent",
+                        "--path",
+                        str(marker),
+                        "--poll",
+                        str(TEST_PROCESS_POLL_SECONDS),
+                    ),
                     timeout_seconds=TEST_PROCESS_START_TIMEOUT_SECONDS,
                     capture_output=True,
                 )
@@ -281,7 +272,7 @@ class CommandRunnerTests(unittest.TestCase):
 
     def test_capture_preserves_text_mode_newlines(self) -> None:
         result = CommandRunner().run(
-            [sys.executable, "-c", r"import os; os.write(1, b'a\r\nb\rc\n')"],
+            fixture_command("newlines"),
             timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
             capture_output=True,
         )
@@ -303,7 +294,7 @@ class CommandRunnerTests(unittest.TestCase):
 
     def test_nonzero_result_is_returned_when_check_is_disabled(self) -> None:
         result = CommandRunner().run(
-            [sys.executable, "-c", "raise SystemExit(7)"],
+            fixture_command("exit"),
             timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
             check=False,
             capture_output=True,
@@ -320,15 +311,7 @@ class CommandRunnerTests(unittest.TestCase):
             try:
                 with self.assertRaises(KeyboardInterrupt):
                     CommandRunner().run(
-                        [
-                            sys.executable,
-                            "-c",
-                            (
-                                "import os,time,pathlib; "
-                                f"pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid())); "
-                                f"time.sleep({TEST_LONG_SLEEP_SECONDS})"
-                            ),
-                        ],
+                        fixture_command("write-pid", "--path", str(pid_path)),
                         timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
                         capture_output=True,
                     )
