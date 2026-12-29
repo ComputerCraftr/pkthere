@@ -432,6 +432,9 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "begin",
             "seal",
             "abandon",
+            "DeadlineExceeded",
+            "Sealed",
+            "accept_next",
         ],
     ),
     TestContract::new(

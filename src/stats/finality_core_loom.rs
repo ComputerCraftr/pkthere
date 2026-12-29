@@ -367,6 +367,29 @@ fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
             assert_eq!(result, Ok(StatsSealingResult::Sealed));
         }
     });
+
+    // A full queue forces the same transaction down its deadline path.
+    // Only abandonment owns finality here. The prior delta remains drainable.
+    loom::model(|| {
+        let core = Arc::new(core(1));
+        core.claim().expect("claim producer");
+        assert!(matches!(
+            core.queue_publication(StatsPublication::delta(1, TinyDelta(7))),
+            QueuedStatsPublication::Queued { .. }
+        ));
+        let mut owner = LoomSealingOwner::marker(Arc::clone(&core), 4, 1);
+        owner.deadline_reached = true;
+        let sealing = StatsSealingTransaction::begin(owner, 4).expect("begin sealing");
+        assert_eq!(sealing.seal(), Ok(StatsSealingResult::DeadlineExceeded));
+        assert_eq!(core.lifecycle(), Ok(ProducerLifecycle::Abandoned));
+        let mut last_sequence = 0;
+        assert_eq!(
+            core.accept_next(&mut last_sequence),
+            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(7))))
+        );
+        assert_eq!(last_sequence, 1);
+        assert_eq!(core.accept_next(&mut last_sequence), Ok(None));
+    });
 }
 
 #[test]
@@ -400,29 +423,5 @@ fn weakened_marker_before_delta_is_rejected_by_the_production_consumer() {
         );
         assert_eq!(last_sequence, 1);
         assert_eq!(core.acknowledged(8), Ok(false));
-    });
-}
-
-#[test]
-fn full_queue_sealing_deadline_abandons_without_losing_the_prior_delta() {
-    loom::model(|| {
-        let core = Arc::new(core(1));
-        core.claim().expect("claim producer");
-        assert!(matches!(
-            core.queue_publication(StatsPublication::delta(1, TinyDelta(7))),
-            QueuedStatsPublication::Queued { .. }
-        ));
-        let mut owner = LoomSealingOwner::marker(Arc::clone(&core), 4, 1);
-        owner.deadline_reached = true;
-        let sealing = StatsSealingTransaction::begin(owner, 4).expect("begin sealing");
-        assert_eq!(sealing.seal(), Ok(StatsSealingResult::DeadlineExceeded));
-        assert_eq!(core.lifecycle(), Ok(ProducerLifecycle::Abandoned));
-        let mut last_sequence = 0;
-        assert_eq!(
-            core.accept_next(&mut last_sequence),
-            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(7))))
-        );
-        assert_eq!(last_sequence, 1);
-        assert_eq!(core.accept_next(&mut last_sequence), Ok(None));
     });
 }
