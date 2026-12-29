@@ -97,6 +97,16 @@ def authority_result_for(
                     if selection.staged_executable == "stress-test"
                 }
             )
+        elif command[0] == stress_executable:
+            name = "other" if fault == "stress-wrong-owner" else command[1]
+            stdout = (
+                f"running 1 test\ntest {name} ... ok\n"
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s\n"
+            )
+            if fault == "stress-empty":
+                stdout = ""
+            elif fault == "stress-duplicate":
+                stdout += stdout
         else:
             stdout = "test result: ok\n"
         return CommandResult(
@@ -187,13 +197,13 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
         )
         self.assertTrue(
             {
-                selection.executable_arguments(stress_executable)
+                (stress_executable, selection.test_name, "--exact", "--ignored")
                 for selection in stress_selections
             }.issubset(observed_commands)
         )
         for call in calls:
             if tuple(call.args[0]) in {
-                selection.executable_arguments(stress_executable)
+                (stress_executable, selection.test_name, "--exact", "--ignored")
                 for selection in stress_selections
             }:
                 self.assertNotIn("RUSTFLAGS", call.kwargs["env"])
@@ -261,6 +271,9 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
         self,
     ) -> None:
         for fault in (
+            "stress-empty",
+            "stress-duplicate",
+            "stress-wrong-owner",
             "summary-only",
             "zero",
             "ignored",
@@ -332,7 +345,9 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
 
         selection = NATIVE_AUTHORITY_STRESS_TESTS[0]
         observed = {tuple(call.args[0]) for call in mocked_runner.run.call_args_list}
-        self.assertIn(selection.executable_arguments(stress_executable), observed)
+        self.assertIn(
+            (stress_executable, selection.test_name, "--exact", "--ignored"), observed
+        )
 
     def test_release_stress_build_and_execution_enable_authority_audit(self) -> None:
         commands = release_stress_commands()

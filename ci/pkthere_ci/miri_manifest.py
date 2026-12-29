@@ -5,10 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from verified_tooling.ci_plan.workspace import validate_workspace
+from verified_tooling.ci_plan.workspace import cargo_harness, validate_workspace
 
 from .command_runner import CommandResult
-from .test_discovery import cargo_harness
 
 
 @dataclass(frozen=True)
@@ -56,15 +55,15 @@ def run_boundaries(
             *cases,
         )
         label = f"Miri {target}"
-        listing = cargo_harness(run(f"{label} listing", (*command, "--list")))
-        ignored = cargo_harness(
-            run(f"{label} ignored listing", (*command, "--ignored", "--list"))
-        )
+        listing = run(f"{label} listing", (*command, "--list"))
+        inventory = cargo_harness(listing.stdout, listing.stderr, listing.returncode)
+        ignored = run(f"{label} ignored listing", (*command, "--ignored", "--list"))
+        excluded = cargo_harness(ignored.stdout, ignored.stderr, ignored.returncode)
         result = run(f"{label} execution", command)
         passed = validate_workspace(
-            listing,
-            ignored,
-            cargo_harness(result),
+            inventory,
+            excluded,
+            cargo_harness(result.stdout, result.stderr, result.returncode),
             result.returncode,
             required_filters=tuple(cases),
             exact=True,

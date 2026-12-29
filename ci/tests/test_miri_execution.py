@@ -101,6 +101,12 @@ class MiriExecutionTests(unittest.TestCase):
             output(passed.stdout, "src/main.rs"),
             output(passed.stdout, code=1),
             output(passed.stdout + "warning: unexpected stdout\n"),
+            CommandResult(
+                (), 0, passed.stdout, passed.stderr + "Doc-tests other\n", 0.1
+            ),
+            CommandResult(
+                (), 0, passed.stdout, passed.stderr + "running 0 tests\n", 0.1
+            ),
             CommandResult((), 0, passed.stdout, "", 0.1),
             CommandResult((), 0, passed.stdout, passed.stderr * 2, 0.1),
         ):

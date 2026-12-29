@@ -71,7 +71,6 @@ from ci.pkthere_ci.provenance import (
 )
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_discovery import (
-    cargo_harness,
     listed_rust_tests,
     require_listed_rust_test,
     require_nonempty_rust_tests,
@@ -91,7 +90,11 @@ from ci.pkthere_ci.timing import (
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
 from verified_tooling.ci_plan.libtest import libtest_inventory
-from verified_tooling.ci_plan.workspace import validate_workspace
+from verified_tooling.ci_plan.workspace import (
+    cargo_harness,
+    validate_workspace,
+    verify_binary,
+)
 from verified_tooling.process import python_process, quality_bootstrap, reporting
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -469,11 +472,27 @@ class TestRunner:
             for selection in stress_selections
         )
         self._record_bindings("optimized authority stress", stress_bindings)
+        if len({item.test_name for item in stress_selections}) != len(
+            stress_selections
+        ):
+            raise ValueError("duplicate stress execution owner")
         for selection in stress_selections:
-            self._run(
+            # Keep libtest capture enabled. Otherwise child diagnostics can
+            # interleave with the one required outcome on the receipt stream.
+            command_args = tuple(
+                arg
+                for arg in selection.executable_arguments(str(stress_executable))
+                if arg != "--nocapture"
+            )
+            stress_result = self._run(
                 f"Optimized authority stress: {selection.evidence_id}",
-                selection.executable_arguments(str(stress_executable)),
+                command_args,
                 environment=runtime_environment,
+            )
+            verify_binary(
+                stress_result.stdout,
+                stress_result.returncode,
+                frozenset({selection.test_name}),
             )
         model_environment = base_environment.copy()
         model_environment["CARGO_TARGET_DIR"] = str(target_root / "model")
@@ -512,19 +531,22 @@ class TestRunner:
         bindings = tuple(
             owner.bind_inventory(runnable, str(executable)) for owner in owners
         )
-        inventory = cargo_harness(listing)
+        inventory = cargo_harness(listing.stdout, listing.stderr, listing.returncode)
         header = inventory.splitlines()[0]
         if not header.endswith(")"):
             raise ValueError("missing authority executable")
         path = header.removesuffix(")").partition(" (")[2]
         if not path or (ROOT / path).resolve() != (ROOT / executable).resolve():
             raise ValueError("authority listing does not match the built executable")
-        excluded = cargo_harness(ignored)
+        excluded = cargo_harness(ignored.stdout, ignored.stderr, ignored.returncode)
         result = self._run(
             "Production authority-audit tests", command, environment=model_environment
         )
         passed = validate_workspace(
-            inventory, excluded, cargo_harness(result), result.returncode
+            inventory,
+            excluded,
+            cargo_harness(result.stdout, result.stderr, result.returncode),
+            result.returncode,
         )
         self._record_bindings("verified authority and negative controls", bindings)
         print(
