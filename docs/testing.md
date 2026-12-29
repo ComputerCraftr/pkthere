@@ -30,6 +30,21 @@ An unavailable capability or cancelled job cannot demonstrate a passing test.
 
 See [builds and profiling](builds.md) for the portable artifact procedures.
 
+## Audit coverage
+
+Declare the question and scope before reviewing code. Use the published commit
+and tree IDs to enumerate eligible files with Git. Include related definitions
+and callers through language-aware ownership and import analysis where relevant.
+A path's presence on an unrelated or retired branch never excludes its current
+contents. Leave discarded revisions untouched.
+
+Record the commit, tree, scope, and counts for eligible, examined, excluded and
+deferred files. Link each examination to the checks performed. Give a reason for
+every exclusion or deferral. Listing a file alone earns no coverage. Report
+partial coverage if any eligible file lacks evidence or a material exclusion
+remains. Verify that omitting an eligible file fails the completeness check and
+that a path reused from a retired branch remains eligible.
+
 ## Local evidence
 
 Machine-specific audits, command logs, capability measurements, hashes,
