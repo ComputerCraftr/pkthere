@@ -12,6 +12,19 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 impl ShutdownController {
+    pub(crate) fn wait_for_change(&self, deadline: Instant) {
+        // A fallback timeout or an unrelated terminal notification is only
+        // a prompt to recheck shutdown. Neither advances a periodic deadline.
+        while !self.is_requested() && Instant::now() < deadline {
+            let guard = self.wait_authority.coordination_guard();
+            if self.is_requested() {
+                return;
+            }
+            self.wait_authority
+                .wait_guard_until(guard, deadline, RUNTIME_WAIT_FALLBACK);
+        }
+    }
+
     pub(super) fn observe_emergency(&self, source: &impl EmergencyFailureSource) {
         let code = source.load_acquire();
         if code != 0 && self.publication.fatal_owner_value().is_none() {

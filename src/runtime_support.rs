@@ -798,11 +798,6 @@ impl ShutdownController {
             self.worker_outcome(slot).and_then(WorkerOutcomeSlot::load)
         }
     }
-
-    pub(crate) fn wait_for_change(&self, deadline: Instant) {
-        self.wait_authority
-            .wait_until(deadline, RUNTIME_WAIT_FALLBACK);
-    }
 }
 
 const fn decode_exit_status(state: u64) -> Option<i32> {

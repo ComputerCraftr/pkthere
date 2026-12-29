@@ -577,3 +577,39 @@ fn panic_report_keeps_the_utf8_prefix_without_invoking_payload_formatters() {
         "thread panicked with a non-string payload"
     );
 }
+
+#[test]
+fn shutdown_wait_preserves_deadline_across_fallback() {
+    let shutdown = ShutdownController::new(1).unwrap();
+    let deadline = Instant::now() + super::RUNTIME_WAIT_FALLBACK * 3;
+    shutdown.wait_for_change(deadline);
+    assert!(!shutdown.is_requested());
+    assert!(
+        Instant::now() >= deadline,
+        "fallback triggered early periodic work"
+    );
+}
+
+#[test]
+fn shutdown_wait_returns_on_publication_before_or_during_a_long_interval() {
+    for publish_first in [false, true] {
+        let shutdown = ShutdownController::new(1).unwrap();
+        if publish_first {
+            shutdown.request_graceful(130);
+        }
+        let controller = Arc::clone(&shutdown);
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let waiter = thread::spawn(move || {
+            tx.send(()).unwrap();
+            controller.wait_for_change(Instant::now() + Duration::from_secs(5));
+            controller.exit_status()
+        });
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let before = Instant::now();
+        if !publish_first {
+            shutdown.request_graceful(130);
+        }
+        assert_eq!(waiter.join().unwrap(), Some(130));
+        assert!(before.elapsed() < Duration::from_secs(1));
+    }
+}
