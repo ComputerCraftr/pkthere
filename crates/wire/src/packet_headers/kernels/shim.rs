@@ -79,6 +79,17 @@ pub(super) const fn parse_icmp_shim(
     );
     let reply_id_zero = reply_id_valid & bool01(reply_id == 0);
 
+    let session_id_off = body_off + (control_frame * control_session_id_offset(control_opcode));
+    let session_present = icmp_with_payload
+        & basic_flags_ok
+        & source_shape_ok
+        & not01(data_session_too_short)
+        & not01(control_length_invalid)
+        & not01(control_flags_invalid);
+    let session_id = read_be64(b, session_id_off, session_present);
+    // A bare echo has no session. Every framed packet must carry a nonzero ID.
+    let zero_session = session_present & bool01(session_id == 0);
+
     let shim_is_valid = basic_flags_ok
         & source_shape_ok
         & not01(explicit_source_zero)
@@ -87,7 +98,8 @@ pub(super) const fn parse_icmp_shim(
         & not01(illegal_cadence_shape)
         & not01(control_length_invalid)
         & not01(control_flags_invalid)
-        & not01(reply_id_zero);
+        & not01(reply_id_zero)
+        & not01(zero_session);
 
     let has_shim = icmp_with_payload & shim_is_valid;
     let explicit_icmp_src = has_shim & not01(shim_uses_header_id);
@@ -127,25 +139,6 @@ pub(super) const fn parse_icmp_shim(
         & not01(invalid_reply_length)
         & not01(zero_source)
         & reply_id_zero;
-    let control_session_offset = control_session_id_offset(control_opcode);
-    let session_id_off = body_off + (control_frame * control_session_offset);
-    let session_id = read_be64(
-        b,
-        session_id_off,
-        icmp_with_payload
-            & basic_flags_ok
-            & source_shape_ok
-            & not01(data_session_too_short)
-            & not01(control_length_invalid)
-            & not01(control_flags_invalid),
-    );
-    let zero_session = icmp_with_payload
-        & basic_flags_ok
-        & source_shape_ok
-        & not01(data_session_too_short)
-        & not01(control_length_invalid)
-        & not01(control_flags_invalid)
-        & bool01(session_id == 0);
     let previous_reason = invalid_flags
         | truncated_source
         | illegal_frame
