@@ -265,13 +265,14 @@ fn weakened_split_manager_and_receiver_publication_exposes_mixed_state() {
             let manager = reader_manager.load(Ordering::Acquire);
             let receiver = reader_receiver.load(Ordering::Acquire);
             mixed_observed.send(()).expect("release weakened writer");
-            assert!(
-                manager != 2 || receiver == 2,
-                "weakened split publication exposed mixed topology"
-            );
+            (manager, receiver)
         });
 
-        reader.join().expect("reader actor");
+        let (manager, receiver) = reader.join().expect("reader actor");
         writer.join().expect("writer actor");
+        assert!(
+            manager != 2 || receiver == 2,
+            "weakened split publication exposed mixed topology"
+        );
     });
 }

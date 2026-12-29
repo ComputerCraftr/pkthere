@@ -141,13 +141,14 @@ fn weakened_split_receiver_generation_exposes_missing_resource() {
             let published = reader_generation.load(loom::sync::atomic::Ordering::Acquire);
             let receiver = *reader_resource.lock().expect("receiver observation");
             observed.send(()).expect("release weakened writer");
-            assert!(
-                published != 2 || receiver == Some(2),
-                "weakened receiver publication exposed a generation without its resource"
-            );
+            (published, receiver)
         });
 
-        reader.join().expect("reader actor");
+        let (published, receiver) = reader.join().expect("reader actor");
         writer.join().expect("writer actor");
+        assert!(
+            published != 2 || receiver == Some(2),
+            "weakened receiver publication exposed a generation without its resource"
+        );
     });
 }

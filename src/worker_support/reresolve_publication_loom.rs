@@ -65,15 +65,13 @@ fn weakened_split_reresolution_publication_exposes_mixed_state() {
             thread::yield_now();
             writer_manager.store(true, Ordering::Release);
         });
-        let reader = thread::spawn(move || {
-            if flow.load(Ordering::Acquire) {
-                assert!(
-                    manager.load(Ordering::Acquire),
-                    "weakened re-resolution exposed flow before manager topology"
-                );
-            }
-        });
+        let reader =
+            thread::spawn(move || !flow.load(Ordering::Acquire) || manager.load(Ordering::Acquire));
         writer.join().expect("writer");
-        reader.join().expect("reader");
+        let consistent = reader.join().expect("reader");
+        assert!(
+            consistent,
+            "weakened re-resolution exposed flow before manager topology"
+        );
     });
 }
