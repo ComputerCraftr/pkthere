@@ -8,7 +8,6 @@ rust-version.workspace = true
 pkthere-wire = { path = "../../crates/wire" }
 pkthere-socket-policy = { path = "../../crates/socket_policy" }
 ctrlc = { version = "3.5.2", features = ["termination"] }
-serde = "1.0.229"
 serde_json = "1.0.151"
 sha2 = "0.11.0"
 socket2 = { version = "0.6.5", features = ["all"] }

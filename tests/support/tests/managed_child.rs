@@ -322,7 +322,7 @@ fn process_is_running(pid: i32) -> bool {
             // namespace reaping remains PID 1's responsibility.
             !matches!(state, 'Z' | 'X')
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if process_disappeared(&error) => false,
         Err(error) => panic!("read {stat_path}: {error}"),
     }
 }
@@ -330,5 +330,26 @@ fn process_is_running(pid: i32) -> bool {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_is_running(pid: i32) -> bool {
     let result = unsafe { libc::kill(pid, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    result == 0 || !process_disappeared(&std::io::Error::last_os_error())
+}
+
+#[cfg(unix)]
+fn process_disappeared(error: &std::io::Error) -> bool {
+    // procfs can lose the process at open (ENOENT) or at read (ESRCH).
+    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+}
+
+#[cfg(unix)]
+#[test]
+fn process_exit_probe_distinguishes_disappearance_from_denial() {
+    for code in [libc::ENOENT, libc::ESRCH] {
+        assert!(process_disappeared(&std::io::Error::from_raw_os_error(
+            code
+        )));
+    }
+    for code in [libc::EPERM, libc::EACCES, libc::EIO] {
+        assert!(!process_disappeared(&std::io::Error::from_raw_os_error(
+            code
+        )));
+    }
 }

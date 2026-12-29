@@ -586,7 +586,6 @@ dependencies = [
  "nix",
  "pkthere-socket-policy",
  "pkthere-wire",
- "serde",
  "serde_json",
  "sha2",
  "socket2",
