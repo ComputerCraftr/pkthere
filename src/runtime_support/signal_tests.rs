@@ -207,18 +207,10 @@ fn run_audit_probe(
     recorder: crate::stats::StatsRecorder,
     blocked: bool,
 ) -> ! {
-    if blocked {
-        // A lock taken by the joining thread itself would be reentrant.
-        let (ready, locked) = std::sync::mpsc::sync_channel(0);
-        std::thread::spawn(move || {
-            let _stream = std::io::stderr().lock();
-            ready.send(()).unwrap();
-            loop {
-                std::thread::park();
-            }
-        });
-        locked.recv_timeout(Duration::from_secs(2)).unwrap();
-    }
+    // Only the supervised worker can rendezvous with this thread. A
+    // delayed worker must not count as evidence of a blocked audit write.
+    let _stream = blocked.then(|| std::io::stderr().lock());
+    let (attempt, observed) = std::sync::mpsc::sync_channel(0);
     shutdown.request_graceful(0);
     supervisor
         .spawn_forwarder_with_stats(
@@ -229,20 +221,31 @@ fn run_audit_probe(
                 direction: crate::authority::AuditDirection::ClientToUpstream,
             },
             recorder,
-            |_| Ok(()),
+            move |_| {
+                crate::logging::STREAM_ATTEMPT.with(|observer| observer.set(attempt).unwrap());
+                Ok(())
+            },
         )
         .unwrap();
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "audit-stderr"
+    );
+    assert_eq!(
+        shutdown.terminal_outcome(1),
+        Some(super::ThreadOutcome::Completed)
+    );
     let (joined, status) = shutdown
         .begin_supervision()
         .unwrap()
         .complete(|| supervisor.finish(Instant::now() + Duration::from_secs(1)));
     assert_eq!(joined, !blocked);
-    assert_eq!(
-        shutdown.terminal_outcome(1),
-        Some(super::ThreadOutcome::Completed)
-    );
     if blocked {
-        assert!(shutdown.primary_fatal_outcome().is_some());
+        assert!(matches!(
+            shutdown.primary_fatal_outcome(),
+            Some(super::ThreadOutcome::Failed(failure))
+                if failure.message.as_str() == "supervised ClientWorker thread did not stop before shutdown deadline"
+        ));
         println!("deadline enforced");
         super::immediate_exit(status);
     }

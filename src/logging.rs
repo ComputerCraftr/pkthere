@@ -17,7 +17,7 @@ thread_local! {
 }
 
 #[cfg(all(test, unix, not(loom), not(miri)))]
-fn observe_stream_attempt(stream: &'static str) {
+pub(crate) fn observe_stream_attempt(stream: &'static str) {
     STREAM_ATTEMPT.with(|observer| {
         if let Some(sender) = observer.get() {
             sender.send(stream).unwrap();

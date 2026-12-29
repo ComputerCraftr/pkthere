@@ -379,6 +379,8 @@ impl ThreadSupervisor {
 #[cfg(any(test, feature = "authority-audit"))]
 fn report_worker_audit(controller: &ShutdownController, slot: usize) -> Result<(), &'static str> {
     let record = controller.audit_workers.sealed_record(slot)?;
+    #[cfg(all(test, unix, not(loom), not(miri)))]
+    crate::logging::observe_stream_attempt("audit-stderr");
     writeln!(
         io::stderr().lock(),
         "authority-worker-evidence worker={} direction={:?} receive={} send={} completed={} allocations={} allocation_authority_mask=0x{:x} payload_copies={} endpoint_normalizations={} forbidden_authorities={} forbidden_rmws={} refcount_rmws={} violation={}",
