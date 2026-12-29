@@ -47,6 +47,7 @@ def run_boundaries(
             f"+{toolchain}",
             "miri",
             "test",
+            "--color=never",
             "--locked",
             "-p",
             *target,

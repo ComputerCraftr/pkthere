@@ -201,6 +201,7 @@ def authority_test_command() -> tuple[str, ...]:
     return (
         "cargo",
         "test",
+        "--color=never",
         "--locked",
         *AUTHORITY_PROFILE,
         *AUTHORITY_FEATURE,

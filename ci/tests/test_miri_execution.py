@@ -47,7 +47,16 @@ class MiriExecutionTests(unittest.TestCase):
         )
         run_boundaries((self.first, separate, self.second), run, "nightly")
         commands = [call.args[1] for call in run.call_args_list]
-        prefix = ("cargo", "+nightly", "miri", "test", "--locked", "-p", "fixture")
+        prefix = (
+            "cargo",
+            "+nightly",
+            "miri",
+            "test",
+            "--color=never",
+            "--locked",
+            "-p",
+            "fixture",
+        )
         self.assertEqual(
             commands,
             [

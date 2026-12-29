@@ -204,6 +204,7 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
         self.assertNotIn("--tests", command)
         self.assertEqual(environment["TEST_APP_BIN"], app_executable)
         self.assertEqual(environment["RUSTFLAGS"], "--cfg loom")
+        self.assertIn("--color=never", command)
         self.assertNotIn("--skip", command)
         self.assertNotIn("--nocapture", command)
         self.assertEqual(
