@@ -255,6 +255,7 @@ pub(crate) struct AuthorityCondvar<Tag: AuthoritySpec> {
 
 struct AuthorityWaitBackend<'condition, Tag: AuthoritySpec> {
     condition: &'condition Condvar,
+    deadline: Instant,
     instance: AuthorityInstance,
     wait: WaitId,
     operation: Option<AuditedOperationScope>,
@@ -275,19 +276,30 @@ impl<'condition, 'guard, Tag: AuthoritySpec, T> WaitReacquireBackend<MutexGuard<
 
     fn wait_timeout(
         &mut self,
-        guard: MutexGuard<'guard, T>,
-        timeout: Duration,
+        mut guard: MutexGuard<'guard, T>,
+        mut timeout: Duration,
     ) -> Result<(MutexGuard<'guard, T>, bool), Self::Error> {
-        let waited: LockResult<(MutexGuard<'guard, T>, std::sync::WaitTimeoutResult)> =
-            self.condition.wait_timeout(guard, timeout);
-        drop(self.operation.take());
-        let (guard, timeout) = waited.map_err(|poisoned| {
-            let (recovered, _) = poisoned.into_inner();
-            drop(recovered);
-            publish_poison(Tag::RECORD.id);
-            AuthorityError::Poisoned(Tag::RECORD.id)
-        })?;
-        Ok((guard, timeout.timed_out()))
+        loop {
+            let waited: LockResult<(MutexGuard<'guard, T>, std::sync::WaitTimeoutResult)> =
+                self.condition.wait_timeout(guard, timeout);
+
+            let (returned, result) = waited.map_err(|poisoned| {
+                drop(self.operation.take());
+                let (recovered, _) = poisoned.into_inner();
+                drop(recovered);
+                publish_poison(Tag::RECORD.id);
+                AuthorityError::Poisoned(Tag::RECORD.id)
+            })?;
+            // A relative OS timer may expire before the monotonic deadline.
+            // Return notifications immediately so callers can recheck predicates.
+            let now = Instant::now();
+            if !result.timed_out() || now >= self.deadline {
+                drop(self.operation.take());
+                return Ok((returned, result.timed_out()));
+            }
+            guard = returned;
+            timeout = self.deadline.saturating_duration_since(now);
+        }
     }
 
     fn reacquire_after_wait(&mut self) -> Result<(), Self::Error> {
@@ -335,6 +347,7 @@ impl<Tag: AuthoritySpec> AuthorityCondvar<Tag> {
             .unwrap_or(Duration::ZERO);
         let backend = AuthorityWaitBackend::<Tag> {
             condition: &self.inner,
+            deadline,
             instance: guard.instance,
             wait,
             operation: None,

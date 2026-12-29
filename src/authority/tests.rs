@@ -328,10 +328,12 @@ fn condition_wait_releases_and_reacquires_audited_authority() {
     let waits = wait_count_for_test(super::WaitId::FifoReservation);
     let condvar = AuthorityCondvar::<tags::WaitCoordination>::new(super::WaitId::FifoReservation);
     let guard = mutex.lock().expect("coordination guard");
+    let deadline = Instant::now() + Duration::from_millis(1);
     let (guard, timed_out) = condvar
-        .wait_until(guard, Instant::now() + Duration::from_millis(1))
+        .wait_until(guard, deadline)
         .expect("bounded audited wait");
     assert!(timed_out);
+    assert!(Instant::now() >= deadline);
     drop(guard);
     assert_eq!(
         wait_count_for_test(super::WaitId::FifoReservation),
