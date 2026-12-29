@@ -699,6 +699,18 @@ pub(super) fn lease_due_handshake_control(
     Ok(Some(lease))
 }
 
+// A published reserve has advanced even when the sender is still recording
+// or completing the attempt. Only the exact key can establish this outcome.
+fn reserve_published(sessions: &FlowSessionState, lease: &ReplyIdControlSendLease) -> bool {
+    lease.reserve
+        && (sessions.upstream_pool.upstream_active_key == Some(lease.session_key)
+            || sessions
+                .upstream_pool
+                .upstream_ready_sessions
+                .iter()
+                .any(|entry| entry.session_key == lease.session_key))
+}
+
 pub(super) fn complete_handshake_control_send(
     state: &SessionAuthority,
     lease: ReplyIdControlSendLease,
@@ -711,7 +723,15 @@ pub(super) fn complete_handshake_control_send(
     if sessions.control.control_lease_epoch_exhausted
         || lease.control_lease_epoch != sessions.control.control_lease_epoch
     {
-        return Ok(ReplyIdControlSendCompletion::ResetWon);
+        return Ok(
+            if !sessions.control.control_lease_epoch_exhausted
+                && reserve_published(&sessions, &lease)
+            {
+                ReplyIdControlSendCompletion::HandshakeAdvanced
+            } else {
+                ReplyIdControlSendCompletion::ResetWon
+            },
+        );
     }
     if lease.generation_advance {
         let Some(advance) = sessions.upstream_pool.upstream_generation_advance.as_mut() else {
@@ -750,18 +770,7 @@ pub(super) fn complete_handshake_control_send(
             }
             return Ok(ReplyIdControlSendCompletion::Stale);
         }
-        return Ok(
-            if sessions
-                .upstream_pool
-                .upstream_ready_sessions
-                .iter()
-                .any(|session| session.session_key == lease.session_key)
-            {
-                ReplyIdControlSendCompletion::HandshakeAdvanced
-            } else {
-                ReplyIdControlSendCompletion::Stale
-            },
-        );
+        return Ok(ReplyIdControlSendCompletion::Stale);
     }
     Ok(match &mut sessions.control.upstream_reply_id_handshake {
         ReplyIdHandshake::Pending {
@@ -841,20 +850,9 @@ pub(super) fn release_unsequenced_handshake_control(
         let candidate = sessions
             .upstream_pool
             .upstream_reserve_handshake
-            .iter_mut()
-            .find(|candidate| candidate.session_key == lease.session_key);
-        let Some(candidate) = candidate else {
-            return if sessions
-                .upstream_pool
-                .upstream_ready_sessions
-                .iter()
-                .any(|session| session.session_key == lease.session_key)
-            {
-                Ok(None)
-            } else {
-                Err(ReplyIdHandshakeInvariantError)
-            };
-        };
+            .as_mut()
+            .filter(|candidate| candidate.session_key == lease.session_key)
+            .ok_or(ReplyIdHandshakeInvariantError)?;
         return candidate
             .control
             .release_unsequenced(lease.attempt, retry_at)

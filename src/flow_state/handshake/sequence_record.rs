@@ -13,7 +13,15 @@ pub(in crate::flow_state) fn record_handshake_control_sequence(
     if sessions.control.control_lease_epoch_exhausted
         || lease.control_lease_epoch != sessions.control.control_lease_epoch
     {
-        return Ok(ReplyIdControlSequenceRecord::ResetWon);
+        return Ok(
+            if !sessions.control.control_lease_epoch_exhausted
+                && super::reserve_published(&sessions, lease)
+            {
+                ReplyIdControlSequenceRecord::HandshakeAdvanced
+            } else {
+                ReplyIdControlSequenceRecord::ResetWon
+            },
+        );
     }
     if lease.generation_advance {
         let Some(advance) = sessions.upstream_pool.upstream_generation_advance.as_mut() else {
@@ -26,23 +34,12 @@ pub(in crate::flow_state) fn record_handshake_control_sequence(
         return Ok(ReplyIdControlSequenceRecord::Recorded);
     }
     if lease.reserve {
-        let Some(candidate) = sessions
+        let candidate = sessions
             .upstream_pool
             .upstream_reserve_handshake
-            .iter_mut()
-            .find(|candidate| candidate.session_key == lease.session_key)
-        else {
-            return if sessions
-                .upstream_pool
-                .upstream_ready_sessions
-                .iter()
-                .any(|session| session.session_key == lease.session_key)
-            {
-                Ok(ReplyIdControlSequenceRecord::HandshakeAdvanced)
-            } else {
-                Err(ReplyIdHandshakeInvariantError)
-            };
-        };
+            .as_mut()
+            .filter(|candidate| candidate.session_key == lease.session_key)
+            .ok_or(ReplyIdHandshakeInvariantError)?;
         if candidate.expected_ack_destination_id != lease.expected_ack_destination_id {
             return Err(ReplyIdHandshakeInvariantError);
         }

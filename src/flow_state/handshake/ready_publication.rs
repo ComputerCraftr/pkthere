@@ -29,6 +29,12 @@ pub(super) fn publish(
             "validated reserve lost under session authority"
         ));
     };
+    // The ACK can belong to an earlier attempt. Fence a leased retry before
+    // its control is recycled: by the time it returns, even the ready entry
+    // may have been promoted and subsequently drained.
+    if control.in_flight() {
+        sessions.invalidate_control_leases();
+    }
     sessions.upstream_pool.recycle_control_send(control);
     // One outstanding candidate. Ordinals restart at zero on rollover.
     sessions
