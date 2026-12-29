@@ -363,7 +363,7 @@ impl FlowRuntimeState {
                 crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
             sessions
                 .upstream_pool
-                .upstream_reserve_handshakes
+                .upstream_reserve_handshake
                 .iter()
                 .find(|candidate| candidate.session_key == observed_key)
                 .and_then(|candidate| candidate.challenge)
@@ -438,7 +438,7 @@ impl FlowRuntimeState {
             crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
         sessions
             .upstream_pool
-            .upstream_reserve_handshakes
+            .upstream_reserve_handshake
             .iter()
             .any(|candidate| candidate.session_key == observed_key)
             || sessions

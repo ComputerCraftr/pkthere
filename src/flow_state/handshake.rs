@@ -156,13 +156,12 @@ pub(super) fn ack_handshake(
 ) -> ReplyIdHandshakeAck {
     let mut sessions = crate::runtime_support::lock_authority_or_shutdown(state, "flow session");
     let observed_instance = observed_key.session_id().get();
-    if let Some(index) = sessions
+    if let Some(candidate) = sessions
         .upstream_pool
-        .upstream_reserve_handshakes
-        .iter()
-        .position(|candidate| candidate.session_key == observed_key)
+        .upstream_reserve_handshake
+        .as_ref()
+        .filter(|candidate| candidate.session_key == observed_key)
     {
-        let candidate = &sessions.upstream_pool.upstream_reserve_handshakes[index];
         if candidate.expected_ack_destination_id != observed_ack_destination_id {
             return ReplyIdHandshakeAck::Ignored(ReplyIdHandshakeAckIgnored::WrongDestinationId {
                 expected_ack_destination_id: candidate.expected_ack_destination_id,
@@ -191,10 +190,11 @@ pub(super) fn ack_handshake(
                 trigger_trace,
             });
         }
-        let candidate = sessions
-            .upstream_pool
-            .upstream_reserve_handshakes
-            .remove(index);
+        let Some(candidate) = sessions.upstream_pool.upstream_reserve_handshake.take() else {
+            crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
+                "validated reserve lost under session authority"
+            ));
+        };
         let super::ReserveReplyIdHandshake {
             expected_ack_destination_id,
             session_key,
@@ -212,16 +212,12 @@ pub(super) fn ack_handshake(
             .candidate_negotiations_completed
             .saturating_add(1);
         let ready = super::ReadySession { session_key };
-        let insert_at = sessions
-            .upstream_pool
-            .upstream_ready_sessions
-            .iter()
-            .position(|existing| existing.session_key.ordinal() > ready.session_key.ordinal())
-            .unwrap_or(sessions.upstream_pool.upstream_ready_sessions.len());
+        // There is exactly one outstanding candidate. Ordinals are local to
+        // a generation, so sorting would promote the next generation's zero first.
         sessions
             .upstream_pool
             .upstream_ready_sessions
-            .insert(insert_at, ready);
+            .push_back(ready);
         sessions.publish_upstream_pool_change();
         return ReplyIdHandshakeAck::ReserveReady {
             instance: session_key.session_id().get(),
@@ -689,15 +685,15 @@ pub(super) fn lease_due_handshake_control(
             generation_advance: true,
         }));
     }
-    let Some(candidate_index) = sessions
+    let Some(candidate) = sessions
         .upstream_pool
-        .upstream_reserve_handshakes
-        .iter()
-        .position(|candidate| candidate.control.is_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS))
+        .upstream_reserve_handshake
+        .as_mut()
+        .filter(|candidate| candidate.control.is_due(now, MAX_HANDSHAKE_RETRY_ATTEMPTS))
     else {
         return Ok(None);
     };
-    let candidate = &mut sessions.upstream_pool.upstream_reserve_handshakes[candidate_index];
+
     let wire_control = candidate.challenge.map_or_else(
         || {
             crate::net::framing_shim::ReplyIdNegotiation::negotiate_with_key(
@@ -765,17 +761,13 @@ pub(super) fn complete_handshake_control_send(
         return Ok(ReplyIdControlSendCompletion::RetryScheduled);
     }
     if lease.reserve {
-        let candidate_index = sessions
+        if let Some(candidate) = sessions
             .upstream_pool
-            .upstream_reserve_handshakes
-            .iter()
-            .position(|candidate| candidate.session_key == lease.session_key);
-        if let Some(index) = candidate_index {
-            let matches = sessions.upstream_pool.upstream_reserve_handshakes[index]
-                .expected_ack_destination_id
-                == lease.expected_ack_destination_id;
-            if matches {
-                let candidate = &mut sessions.upstream_pool.upstream_reserve_handshakes[index];
+            .upstream_reserve_handshake
+            .as_mut()
+            .filter(|candidate| candidate.session_key == lease.session_key)
+        {
+            if candidate.expected_ack_destination_id == lease.expected_ack_destination_id {
                 if !candidate.control.complete_sequence(
                     lease.attempt,
                     sequence,
@@ -857,7 +849,7 @@ pub(super) fn release_unsequenced_handshake_control(
     if lease.reserve {
         let candidate = sessions
             .upstream_pool
-            .upstream_reserve_handshakes
+            .upstream_reserve_handshake
             .iter_mut()
             .find(|candidate| candidate.session_key == lease.session_key);
         let Some(candidate) = candidate else {

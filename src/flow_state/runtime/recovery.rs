@@ -700,7 +700,7 @@ impl FlowRuntimeState {
             .map_or(reset, |fallback| fallback.original_reset);
         let mut retired_sessions = Vec::with_capacity(
             1 + sessions.upstream_pool.upstream_ready_sessions.len()
-                + sessions.upstream_pool.upstream_reserve_handshakes.len(),
+                + usize::from(sessions.upstream_pool.upstream_reserve_handshake.is_some()),
         );
         retired_sessions.push(rejected_key.session_id());
         retired_sessions.extend(
@@ -713,7 +713,7 @@ impl FlowRuntimeState {
         retired_sessions.extend(
             sessions
                 .upstream_pool
-                .upstream_reserve_handshakes
+                .upstream_reserve_handshake
                 .iter()
                 .map(|candidate| candidate.session_key.session_id()),
         );

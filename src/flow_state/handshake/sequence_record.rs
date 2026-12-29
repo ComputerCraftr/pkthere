@@ -28,7 +28,7 @@ pub(in crate::flow_state) fn record_handshake_control_sequence(
     if lease.reserve {
         let Some(candidate) = sessions
             .upstream_pool
-            .upstream_reserve_handshakes
+            .upstream_reserve_handshake
             .iter_mut()
             .find(|candidate| candidate.session_key == lease.session_key)
         else {

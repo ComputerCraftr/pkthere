@@ -20,7 +20,7 @@ pub(super) fn rollover_challenge_matches(
     receiver_generation_matches
         && (sessions
             .upstream_pool
-            .upstream_reserve_handshakes
+            .upstream_reserve_handshake
             .iter()
             .any(|candidate| {
                 now < candidate.control.deadline()
@@ -51,7 +51,7 @@ pub(super) fn rollover_challenge_is_in_flight(
 ) -> bool {
     sessions
         .upstream_pool
-        .upstream_reserve_handshakes
+        .upstream_reserve_handshake
         .iter()
         .any(|candidate| {
             now < candidate.control.deadline()
@@ -83,6 +83,7 @@ pub(in crate::flow_state) fn expire_receive_candidates(
     observations: &ControlObservationLanes,
 ) {
     let mut expired = [None; MAX_RECEIVE_SESSION_CANDIDATES];
+    let active = sessions.client_pool.client_active_key;
     let mut expired_len = 0;
     sessions
         .client_pool
@@ -94,7 +95,9 @@ pub(in crate::flow_state) fn expire_receive_candidates(
             {
                 true
             } else {
-                expired[expired_len] = Some(candidate.session_key.ordinal());
+                expired[expired_len] = active
+                    .is_none_or(|key| key.generation() == candidate.session_key.generation())
+                    .then_some(candidate.session_key.ordinal());
                 expired_len += 1;
                 false
             }

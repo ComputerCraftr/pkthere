@@ -1,9 +1,9 @@
 use super::{
     ClientFlowReservation, FlowAdmissionSnapshot, FlowPhase, FlowRuntimeState,
-    MAX_CONCURRENT_SESSION_CANDIDATES, PendingIcmpClientLockMismatch, ReplyIdHandshake,
-    ReplyIdHandshakeInvariantError, ReserveReplyIdHandshake, SessionAdmissionSnapshot, SessionId,
-    SessionKey, SessionPoolSnapshot, active_session_count, expire_draining_sessions,
-    push_draining_session, session_admission_snapshot,
+    PendingIcmpClientLockMismatch, ReplyIdHandshake, ReplyIdHandshakeInvariantError,
+    ReserveReplyIdHandshake, SessionAdmissionSnapshot, SessionId, SessionKey, SessionPoolSnapshot,
+    active_session_count, expire_draining_sessions, push_draining_session,
+    session_admission_snapshot,
 };
 use std::io;
 #[cfg(test)]
@@ -13,8 +13,7 @@ mod evidence;
 pub(super) use evidence::expire_receive_candidates;
 use evidence::{rollover_challenge_is_in_flight, rollover_challenge_matches};
 
-const ORDINAL_ROLLOVER_HEADROOM: u32 =
-    (crate::cli::MAX_ICMP_SESSION_POOL_SIZE + MAX_CONCURRENT_SESSION_CANDIDATES) as u32;
+const ORDINAL_ROLLOVER_HEADROOM: u32 = super::MAX_RECEIVE_SESSION_CANDIDATES as u32;
 
 impl FlowRuntimeState {
     #[cfg(test)]
@@ -220,7 +219,8 @@ impl FlowRuntimeState {
             let Some(pending) = sessions.upstream_pool.upstream_generation_advance.as_ref() else {
                 return Ok(false);
             };
-            if now >= pending.control.deadline()
+            if sessions.upstream_pool.upstream_reserve_handshake.is_some()
+                || now >= pending.control.deadline()
                 || pending.current != advance.current()
                 || pending.proposed_key.generation() != advance.proposed_generation()
                 || !pending.control.acknowledges(sequence)
@@ -234,16 +234,13 @@ impl FlowRuntimeState {
                 .ok_or(ReplyIdHandshakeInvariantError)?;
             let mut control = pending.control;
             control.reset_for_new_transaction(now, candidate_deadline);
-            sessions
-                .upstream_pool
-                .upstream_reserve_handshakes
-                .push(ReserveReplyIdHandshake::new(
-                    pending.expected_ack_destination_id,
-                    pending.proposed_key,
-                    None,
-                    now,
-                    control,
-                ));
+            sessions.upstream_pool.upstream_reserve_handshake = Some(ReserveReplyIdHandshake::new(
+                pending.expected_ack_destination_id,
+                pending.proposed_key,
+                None,
+                now,
+                control,
+            ));
             Ok(true)
         })();
         self.invalidate_maintenance_schedule();
@@ -327,16 +324,19 @@ impl FlowRuntimeState {
                 }
                 changed = true;
             }
-            if sessions.authority.upstream_leg.transmit.is_none() {
+            if sessions.authority.upstream_leg.transmit.is_none()
+                || !matches!(
+                    sessions.control.upstream_reply_id_handshake,
+                    ReplyIdHandshake::Sending { .. }
+                        | ReplyIdHandshake::AckedRetryable { .. }
+                        | ReplyIdHandshake::Acked { .. }
+                )
+            {
                 return Ok((0, changed));
             }
             let peer_flow = sessions.authority.client_flow;
-            let mut candidate_index = 0;
-            let mut expired_candidates = 0_u64;
-            while candidate_index < sessions.upstream_pool.upstream_reserve_handshakes.len() {
+            if let Some(candidate) = sessions.upstream_pool.upstream_reserve_handshake.as_ref() {
                 let retain = {
-                    let candidate =
-                        &sessions.upstream_pool.upstream_reserve_handshakes[candidate_index];
                     candidate.control.in_flight()
                         || now < candidate.control.deadline()
                         || self.control_observations.blocks_exact_control_variants(
@@ -380,23 +380,13 @@ impl FlowRuntimeState {
                         )
                 };
                 if retain {
-                    candidate_index += 1;
-                } else {
-                    let candidate = sessions
-                        .upstream_pool
-                        .upstream_reserve_handshakes
-                        .swap_remove(candidate_index);
-                    sessions
-                        .upstream_pool
-                        .recycle_control_send(candidate.control);
-                    expired_candidates = expired_candidates.saturating_add(1);
+                    return Ok((0, changed));
                 }
+                sessions.upstream_pool.clear_reserve_handshakes();
+                sessions.metrics.candidate_expirations =
+                    sessions.metrics.candidate_expirations.saturating_add(1);
+                changed = true;
             }
-            changed |= expired_candidates != 0;
-            sessions.metrics.candidate_expirations = sessions
-                .metrics
-                .candidate_expirations
-                .saturating_add(expired_candidates);
             let generation = sessions
                 .upstream_pool
                 .upstream_pool_generation
@@ -407,6 +397,18 @@ impl FlowRuntimeState {
                         .map(SessionKey::generation)
                 })
                 .ok_or_else(|| io::Error::other("active ICMP session has no pool generation"))?;
+            // A published next-generation key is already the rollover transaction.
+            // Wait for its handoff before issuing ordinals in the new namespace.
+            if sessions.upstream_pool.upstream_ready_sessions.len()
+                >= sessions.upstream_pool.session_pool_target
+                || sessions
+                    .upstream_pool
+                    .upstream_ready_sessions
+                    .back()
+                    .is_some_and(|ready| ready.session_key.generation() != generation)
+            {
+                return Ok((0, changed));
+            }
             let mut added = 0;
             if sessions.upstream_pool.next_session_ordinal
                 > u32::MAX - (ORDINAL_ROLLOVER_HEADROOM - 1)
@@ -451,14 +453,7 @@ impl FlowRuntimeState {
                         sessions.metrics.candidate_expirations.saturating_add(1);
                     changed = true;
                 }
-                if sessions.upstream_pool.upstream_generation_advance.is_none()
-                    && !sessions
-                        .upstream_pool
-                        .upstream_reserve_handshakes
-                        .iter()
-                        .any(|candidate| candidate.control.in_flight())
-                {
-                    sessions.upstream_pool.clear_reserve_handshakes();
+                if sessions.upstream_pool.upstream_generation_advance.is_none() {
                     let current = sessions.upstream_pool.upstream_active_key.ok_or_else(|| {
                         io::Error::other("rollover requires an active session key")
                     })?;
@@ -479,12 +474,7 @@ impl FlowRuntimeState {
                 }
                 return Ok((added, changed));
             }
-            while sessions.upstream_pool.upstream_ready_sessions.len()
-                + sessions.upstream_pool.upstream_reserve_handshakes.len()
-                < sessions.upstream_pool.session_pool_target
-                && sessions.upstream_pool.upstream_reserve_handshakes.len()
-                    < MAX_CONCURRENT_SESSION_CANDIDATES
-            {
+            if sessions.upstream_pool.upstream_generation_advance.is_none() {
                 let ordinal = sessions.upstream_pool.next_session_ordinal;
                 sessions.upstream_pool.next_session_ordinal = sessions
                     .upstream_pool
@@ -496,15 +486,14 @@ impl FlowRuntimeState {
                     .upstream_pool
                     .take_control_send(now, candidate_deadline)
                     .map_err(|_| io::Error::other("ICMP control-send pool exhausted"))?;
-                sessions.upstream_pool.upstream_reserve_handshakes.push(
-                    ReserveReplyIdHandshake::new(
+                sessions.upstream_pool.upstream_reserve_handshake =
+                    Some(ReserveReplyIdHandshake::new(
                         expected_ack_destination_id,
                         session_key,
                         None,
                         now,
                         control,
-                    ),
-                );
+                    ));
                 added += 1;
                 changed = true;
             }
@@ -641,18 +630,18 @@ impl FlowRuntimeState {
                 .saturating_add(1);
             return Ok(true);
         }
-        let Some(index) = sessions
+        let Some(candidate) = sessions
             .upstream_pool
-            .upstream_reserve_handshakes
-            .iter()
-            .position(|candidate| {
+            .upstream_reserve_handshake
+            .as_mut()
+            .filter(|candidate| {
                 candidate.session_key.session_id() == reset.rejected_session()
                     && candidate.control.was_sent(reset.rejected_sequence())
             })
         else {
             return Ok(false);
         };
-        let rejected_key = sessions.upstream_pool.upstream_reserve_handshakes[index].session_key;
+        let rejected_key = candidate.session_key;
         let challenge = crate::net::framing_shim::ChallengeControl::new(
             expected_ack_destination_id,
             reset.challenge(),
@@ -664,22 +653,12 @@ impl FlowRuntimeState {
             replacement,
         )
         .ok_or_else(|| io::Error::other("challenge negotiation requires nonzero reply ID"))?;
-        let mut control = sessions
-            .upstream_pool
-            .upstream_reserve_handshakes
-            .swap_remove(index)
-            .control;
-        control.reset_for_new_transaction(now, candidate_deadline);
-        sessions
-            .upstream_pool
-            .upstream_reserve_handshakes
-            .push(ReserveReplyIdHandshake::new(
-                expected_ack_destination_id,
-                replacement,
-                Some(challenge),
-                now,
-                control,
-            ));
+        candidate
+            .control
+            .reset_for_new_transaction(now, candidate_deadline);
+        candidate.session_key = replacement;
+        candidate.started_at = now;
+        candidate.challenge = Some(challenge);
         Ok(true)
     }
 
@@ -749,12 +728,16 @@ impl FlowRuntimeState {
                 if sessions.upstream_pool.upstream_ready_sessions.len() != ready_before {
                     sessions.publish_upstream_pool_change();
                 }
-                sessions
+                if sessions
                     .upstream_pool
-                    .upstream_reserve_handshakes
-                    .retain(|candidate| {
-                        candidate.session_key.generation() == next.session_key.generation()
-                    });
+                    .upstream_reserve_handshake
+                    .as_ref()
+                    .is_some_and(|candidate| {
+                        candidate.session_key.generation() != next.session_key.generation()
+                    })
+                {
+                    sessions.upstream_pool.clear_reserve_handshakes();
+                }
                 sessions.upstream_pool.upstream_pool_generation =
                     Some(next.session_key.generation());
                 sessions.upstream_pool.next_session_ordinal =
@@ -795,12 +778,14 @@ impl FlowRuntimeState {
                 upstream_receive_session_id: sessions.authority.upstream_leg.receive,
                 ready: sessions.upstream_pool.upstream_ready_sessions.len()
                     + sessions.client_pool.client_ready_sessions.len(),
-                negotiating: sessions.upstream_pool.upstream_reserve_handshakes.len()
-                    + usize::from(matches!(
-                        sessions.control.upstream_reply_id_handshake,
-                        ReplyIdHandshake::Pending { .. } | ReplyIdHandshake::Committing { .. }
-                    ))
-                    + usize::from(sessions.authority.pending_icmp_client_lock.is_some()),
+                negotiating: usize::from(
+                    sessions.upstream_pool.upstream_reserve_handshake.is_some(),
+                ) + usize::from(matches!(
+                    sessions.control.upstream_reply_id_handshake,
+                    ReplyIdHandshake::Pending { .. } | ReplyIdHandshake::Committing { .. }
+                )) + usize::from(
+                    sessions.authority.pending_icmp_client_lock.is_some(),
+                ),
                 draining: sessions.client_pool.client_draining_sessions.len()
                     + sessions.upstream_pool.upstream_draining_sessions.len(),
                 target: sessions.upstream_pool.session_pool_target,
@@ -884,27 +869,22 @@ impl FlowRuntimeState {
         else {
             return Err(PendingIcmpClientLockMismatch);
         };
-        let next = sessions
-            .client_pool
-            .client_ready_sessions
-            .swap_remove(index);
-        if sessions
-            .client_pool
-            .client_retired_ordinals
-            .is_retired(next.session_key.ordinal())
-        {
-            return Err(PendingIcmpClientLockMismatch);
-        }
+        let key = sessions.client_pool.client_ready_sessions[index].session_key;
         if let Some(active) = sessions.client_pool.client_active_key {
-            if active.generation() != next.session_key.generation() {
-                if sessions.client_pool.client_staged_generation != Some(next.session_key) {
+            if active.generation() != key.generation() {
+                if sessions.client_pool.client_staged_generation != Some(key) {
                     return Err(PendingIcmpClientLockMismatch);
                 }
                 sessions.client_pool.client_retired_ordinals = Default::default();
                 sessions.client_pool.client_staged_generation = None;
                 sessions.reset_recovery.client_reset_challenge = None;
             } else {
-                if next.session_key.ordinal() <= active.ordinal() {
+                if key.ordinal() <= active.ordinal()
+                    || sessions
+                        .client_pool
+                        .client_retired_ordinals
+                        .is_retired(key.ordinal())
+                {
                     return Err(PendingIcmpClientLockMismatch);
                 }
                 // Valid higher-ordinal data proves that same-generation
@@ -914,15 +894,21 @@ impl FlowRuntimeState {
                 sessions
                     .client_pool
                     .client_retired_ordinals
-                    .retire_through(next.session_key.ordinal().saturating_sub(1));
+                    .retire_through(key.ordinal().saturating_sub(1));
             }
         }
+        let next = sessions
+            .client_pool
+            .client_ready_sessions
+            .swap_remove(index);
+        let staged = sessions.client_pool.client_staged_generation;
         sessions
             .client_pool
             .client_ready_sessions
             .retain(|candidate| {
-                candidate.session_key.generation() == next.session_key.generation()
-                    && candidate.session_key.ordinal() > next.session_key.ordinal()
+                Some(candidate.session_key) == staged
+                    || candidate.session_key.generation() == key.generation()
+                        && candidate.session_key.ordinal() > key.ordinal()
             });
         if let Some(previous) = sessions.client_pool.client_active_key
             && push_draining_session(

@@ -15,12 +15,12 @@ const HANDSHAKE_RETRY_BASE: Duration = Duration::from_millis(10);
 const HANDSHAKE_RETRY_MAX: Duration = Duration::from_millis(500);
 const MAX_HANDSHAKE_RETRY_ATTEMPTS: u32 =
     maximum_handshake_retry_attempts(crate::cli::MAX_ICMP_HANDSHAKE_TIMEOUT_SECS);
-pub(crate) const MAX_CONCURRENT_SESSION_CANDIDATES: usize = 2;
+pub(crate) const MAX_CONCURRENT_SESSION_CANDIDATES: usize = 1;
 const CONTROL_SEND_POOL_CAPACITY: usize = MAX_CONCURRENT_SESSION_CANDIDATES + 1;
 const MAX_STATELESS_RESET_CHALLENGES: usize = 64;
 const ORDINAL_RETIREMENT_WINDOW_BITS: u32 = MAX_RECEIVE_SESSION_CANDIDATES as u32;
-pub(crate) const MAX_RECEIVE_SESSION_CANDIDATES: usize =
-    crate::cli::MAX_ICMP_SESSION_POOL_SIZE + MAX_CONCURRENT_SESSION_CANDIDATES;
+// Receive capacity still admits peers that negotiate two reserves concurrently.
+pub(crate) const MAX_RECEIVE_SESSION_CANDIDATES: usize = crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 2;
 pub(crate) const MAX_DRAINING_SESSIONS: usize = crate::cli::MAX_ICMP_SESSION_POOL_SIZE;
 pub(crate) const ACTIVITY_LANE_BYTES: usize = size_of::<ActivityLane>();
 const OBSERVATION_PHASE_MASK: u64 = 0b11;
@@ -461,7 +461,7 @@ impl FlowSessionState {
             }
             ReplyIdHandshake::NotRequired | ReplyIdHandshake::Acked { .. } => {}
         }
-        for candidate in &self.upstream_pool.upstream_reserve_handshakes {
+        if let Some(candidate) = &self.upstream_pool.upstream_reserve_handshake {
             include(candidate.control.deadline());
             include(candidate.control.next_attempt());
         }
@@ -987,6 +987,8 @@ mod tests;
 #[cfg(test)]
 mod test_support;
 
+#[cfg(test)]
+mod session_pool_rollover_tests;
 #[cfg(test)]
 mod session_pool_tests;
 

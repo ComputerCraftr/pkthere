@@ -95,10 +95,11 @@ impl FlowRuntimeState {
                         active.generation() == session_key.generation()
                             && session_key.ordinal() <= active.ordinal()
                     })
-                || sessions
-                    .client_pool
-                    .client_retired_ordinals
-                    .is_retired(session_key.ordinal())
+                || !conflicting_generation
+                    && sessions
+                        .client_pool
+                        .client_retired_ordinals
+                        .is_retired(session_key.ordinal())
             {
                 return Err(PendingIcmpClientLockMismatch);
             }
@@ -127,9 +128,13 @@ impl FlowRuntimeState {
                     .swap_remove(oldest_index);
                 if sessions
                     .client_pool
-                    .client_retired_ordinals
-                    .retire_exact(evicted.session_key.ordinal())
-                    .is_err()
+                    .client_active_key
+                    .is_none_or(|active| active.generation() == evicted.session_key.generation())
+                    && sessions
+                        .client_pool
+                        .client_retired_ordinals
+                        .retire_exact(evicted.session_key.ordinal())
+                        .is_err()
                 {
                     sessions.metrics.sparse_retirement_exhaustions = sessions
                         .metrics

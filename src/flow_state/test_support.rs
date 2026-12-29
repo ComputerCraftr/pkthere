@@ -16,7 +16,7 @@ impl FlowRuntimeState {
                 crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
             sessions
                 .upstream_pool
-                .upstream_reserve_handshakes
+                .upstream_reserve_handshake
                 .iter()
                 .map(|candidate| candidate.session_key)
                 .chain(

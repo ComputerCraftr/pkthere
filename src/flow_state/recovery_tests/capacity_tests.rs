@@ -82,7 +82,7 @@ fn reset_clears_active_ready_negotiating_and_draining_sessions() {
     state
         .maintain_upstream_session_pool(2002)
         .expect("create reserve candidates");
-    assert_eq!(state.session_pool_snapshot().pool.negotiating, 2);
+    assert_eq!(state.session_pool_snapshot().pool.negotiating, 1);
 
     state.reset();
     assert_eq!(

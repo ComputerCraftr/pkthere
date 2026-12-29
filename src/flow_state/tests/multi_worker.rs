@@ -469,3 +469,59 @@ fn separate_flow_observation_uses_direction_lane_not_global_worker_id() {
     drop(u2c);
     assert_eq!(state.control_observation_count_for_tests(), 0);
 }
+
+#[test]
+fn rollover_retirement_is_scoped_to_the_active_generation() {
+    let (state, sequences, first) =
+        active_receive_state_with_candidate(SessionId::new(117).unwrap());
+    let mut cache = sequences.cache();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let acknowledge = |key| {
+        let lease = state
+            .begin_client_candidate_ack_send(key, Instant::now())
+            .unwrap()
+            .unwrap();
+        state
+            .complete_client_candidate_ack_send(lease, true)
+            .unwrap();
+    };
+    acknowledge(first);
+    assert_eq!(
+        promote_ready_with_replay(&state, first.session_id(), deadline, &sequences, &mut cache),
+        Ok(true)
+    );
+    let pending = pending_client_lock();
+    let install = |key: SessionKey| {
+        state
+            .set_pending_icmp_client_lock(
+                super::pending_client_lock_with_session(pending, key),
+                3,
+                PacketTraceId {
+                    worker_id: 0,
+                    c2u: true,
+                    packet_id: key.session_id().get(),
+                },
+                2,
+            )
+            .unwrap();
+        register_receive_candidate(&sequences, key.session_id()).unwrap();
+        acknowledge(key);
+    };
+    let second = SessionKey::for_tests_with(SessionId::new(119).unwrap(), 2);
+    install(second);
+    let next = SessionKey::new(2, 0, SessionId::new(121).unwrap()).unwrap();
+    let advance = crate::net::framing_shim::GenerationAdvance::new(first, next.generation());
+    assert!(state.authorize_client_generation_advance(advance, Instant::now(), deadline));
+    install(next);
+    for key in [second, next] {
+        assert_eq!(
+            promote_ready_with_replay(&state, key.session_id(), deadline, &sequences, &mut cache),
+            Ok(true)
+        );
+        assert_eq!(state.client_receive_session_id(), Some(key.session_id()));
+        assert_eq!(
+            sequences.receive_session_id_for_tests(),
+            Some(key.session_id())
+        );
+    }
+}

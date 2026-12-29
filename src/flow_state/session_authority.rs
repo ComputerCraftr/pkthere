@@ -44,7 +44,7 @@ pub(super) struct UpstreamSessionPool {
     pub(super) upstream_ready_sessions: VecDeque<ReadySession>,
     pub(super) upstream_pool_epoch: u64,
     pub(super) upstream_pool_epoch_exhausted: bool,
-    pub(super) upstream_reserve_handshakes: Vec<ReserveReplyIdHandshake>,
+    pub(super) upstream_reserve_handshake: Option<ReserveReplyIdHandshake>,
     pub(super) upstream_generation_advance: Option<GenerationAdvanceHandshake>,
     control_send_pool: Vec<super::session_lifecycles::ControlSendCore>,
     pub(super) upstream_draining_sessions: VecDeque<DrainingSession>,
@@ -80,7 +80,7 @@ impl UpstreamSessionPool {
     }
 
     pub(super) fn clear_reserve_handshakes(&mut self) {
-        while let Some(candidate) = self.upstream_reserve_handshakes.pop() {
+        if let Some(candidate) = self.upstream_reserve_handshake.take() {
             self.recycle_control_send(candidate.control);
         }
     }
@@ -164,9 +164,7 @@ impl FlowSessionState {
                 client_active_key: None,
                 client_staged_generation: None,
                 client_retired_ordinals: OrdinalRetirementWindow::default(),
-                client_ready_sessions: Vec::with_capacity(
-                    crate::cli::MAX_ICMP_SESSION_POOL_SIZE + MAX_CONCURRENT_SESSION_CANDIDATES,
-                ),
+                client_ready_sessions: Vec::with_capacity(super::MAX_RECEIVE_SESSION_CANDIDATES),
                 client_generation_authorization: None,
                 next_receive_installation_order: 0,
                 client_draining_sessions: VecDeque::with_capacity(
@@ -179,7 +177,7 @@ impl FlowSessionState {
                 upstream_ready_sessions: VecDeque::with_capacity(session_pool_target),
                 upstream_pool_epoch: 0,
                 upstream_pool_epoch_exhausted: false,
-                upstream_reserve_handshakes: Vec::with_capacity(MAX_CONCURRENT_SESSION_CANDIDATES),
+                upstream_reserve_handshake: None,
                 upstream_generation_advance: None,
                 control_send_pool,
                 upstream_draining_sessions: VecDeque::with_capacity(
@@ -193,7 +191,7 @@ impl FlowSessionState {
                 upstream_recovery_payload: None,
                 upstream_same_generation_fallback: None,
                 upstream_deferred_peer_controls: VecDeque::with_capacity(
-                    MAX_CONCURRENT_SESSION_CANDIDATES + 1,
+                    super::MAX_RECEIVE_SESSION_CANDIDATES,
                 ),
                 upstream_activation_confirmed: false,
             },
@@ -219,10 +217,10 @@ impl FlowSessionState {
 }
 use super::{
     ChallengeControl, ClientFlowKey, DeferredPeerControl, DrainingSession,
-    GenerationAdvanceHandshake, GenerationAuthorization, MAX_CONCURRENT_SESSION_CANDIDATES,
-    MAX_STATELESS_RESET_CHALLENGES, OrdinalRetirementWindow, PoolGeneration, ReadySession,
-    ReceiveCandidate, RecoveryPayload, ReplyIdHandshake, ReserveReplyIdHandshake, ResetChallenge,
-    ResetResponseBudget, SameGenerationFallback, SessionId, SessionKey,
-    StatelessResetResponseBudget, SyncPayloadSlot, TimedPendingIcmpClientLock,
+    GenerationAdvanceHandshake, GenerationAuthorization, MAX_STATELESS_RESET_CHALLENGES,
+    OrdinalRetirementWindow, PoolGeneration, ReadySession, ReceiveCandidate, RecoveryPayload,
+    ReplyIdHandshake, ReserveReplyIdHandshake, ResetChallenge, ResetResponseBudget,
+    SameGenerationFallback, SessionId, SessionKey, StatelessResetResponseBudget, SyncPayloadSlot,
+    TimedPendingIcmpClientLock,
 };
 use std::collections::VecDeque;

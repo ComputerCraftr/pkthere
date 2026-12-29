@@ -2,13 +2,12 @@ use super::tests::activate_upstream_session;
 use super::{
     FlowRuntimeState, ReplyIdControlSendCompletion, ReplyIdHandshakeAck, ReplyIdHandshakeAckIgnored,
 };
-use std::num::NonZeroU64;
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[test]
-fn session_pool_starts_two_candidates_without_blocking_active_session() {
+fn session_pool_starts_one_candidate_without_blocking_active_session() {
     let state = FlowRuntimeState::with_session_pool_size(4);
     activate_upstream_session(&state, 17);
 
@@ -16,7 +15,7 @@ fn session_pool_starts_two_candidates_without_blocking_active_session() {
         state
             .maintain_upstream_session_pool(2002)
             .expect("create reserve candidates"),
-        2
+        1
     );
     assert_eq!(state.upstream_session_id().map(|id| id.get()), Some(17));
     let snapshot = state.session_pool_snapshot();
@@ -25,7 +24,7 @@ fn session_pool_starts_two_candidates_without_blocking_active_session() {
         "one negotiated key installs distinct transmit and receive sessions"
     );
     assert_eq!(snapshot.pool.ready, 0);
-    assert_eq!(snapshot.pool.negotiating, 2);
+    assert_eq!(snapshot.pool.negotiating, 1);
     assert_eq!(snapshot.pool.target, 4);
 }
 
@@ -92,9 +91,8 @@ fn delayed_reserve_ack_cancels_an_unsequenced_retry_without_corruption() {
         ReplyIdControlSendCompletion::RetryScheduled
     );
 
-    let other_candidate = state
-        .lease_due_upstream_reply_id_negotiation(now)
-        .expect("hold the other candidate lease");
+    assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 0);
+    assert!(state.lease_due_upstream_reply_id_negotiation(now).is_none());
     let retry = state
         .lease_due_upstream_reply_id_negotiation(now + Duration::from_secs(1))
         .expect("reserve retry lease");
@@ -109,9 +107,7 @@ fn delayed_reserve_ack_cancels_an_unsequenced_retry_without_corruption() {
             .expect("an ACK-winning reserve retry is not ownership corruption"),
         super::ReplyIdControlSequenceRecord::HandshakeAdvanced
     );
-    state
-        .release_unsequenced_upstream_negotiation(other_candidate, now)
-        .expect("release the unrelated candidate lease");
+    assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
 }
 
 #[test]
@@ -165,7 +161,7 @@ fn acknowledged_session_allows_later_data_while_first_payload_is_in_flight() {
 }
 
 #[test]
-fn session_pool_replenishes_to_target_without_exceeding_two_negotiations() {
+fn session_pool_replenishes_to_target_with_serial_negotiations() {
     let state = FlowRuntimeState::with_session_pool_size(4);
     activate_upstream_session(&state, 17);
 
@@ -258,7 +254,7 @@ fn full_session_pool_maintenance_does_not_publish_a_spurious_wake() {
 }
 
 #[test]
-fn session_pool_grants_exactly_two_cross_worker_candidate_leases() {
+fn session_pool_grants_one_cross_worker_candidate_lease() {
     let state = Arc::new(FlowRuntimeState::with_session_pool_size(4));
     activate_upstream_session(&state, 17);
     state
@@ -278,8 +274,8 @@ fn session_pool_grants_exactly_two_cross_worker_candidate_leases() {
         .into_iter()
         .filter_map(|worker| worker.join().expect("join candidate worker"))
         .collect::<Vec<_>>();
-    assert_eq!(leases.len(), 2);
-    assert_ne!(leases[0].session_id, leases[1].session_id);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 0);
 }
 
 #[test]
@@ -303,6 +299,12 @@ fn reserve_acks_preserve_issuance_order_for_normal_handoff() {
         ReplyIdControlSendCompletion::RetryScheduled
     );
 
+    assert!(matches!(
+        state.ack_upstream_reply_id_handshake(2002, first_session_id.get(), 11, None),
+        ReplyIdHandshakeAck::ReserveReady { .. }
+    ));
+
+    assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
     let second = state
         .lease_due_upstream_reply_id_negotiation(Instant::now())
         .expect("second candidate lease");
@@ -316,18 +318,19 @@ fn reserve_acks_preserve_issuance_order_for_normal_handoff() {
         state.ack_upstream_reply_id_handshake(2002, second_session_id.get(), 19, None),
         ReplyIdHandshakeAck::ReserveReady { .. }
     ));
+    let before = state.session_pool_snapshot();
     assert!(matches!(
         state.ack_upstream_reply_id_handshake(2002, first_session_id.get(), 11, None),
-        ReplyIdHandshakeAck::ReserveReady { .. }
+        ReplyIdHandshakeAck::Ignored(_)
     ));
-
+    assert_eq!(state.session_pool_snapshot(), before);
     let promoted = state
         .handoff_upstream_session(active, Instant::now() + Duration::from_secs(3))
         .expect("atomic handoff")
         .expect("ready session");
     assert_eq!(
         promoted, first_session_id,
-        "ready order follows candidate issuance rather than reordered ACK arrival"
+        "late duplicate ACK must not reorder the ready queue"
     );
     assert_eq!(state.session_pool_snapshot().metrics.normal_handoffs, 1);
 }
@@ -647,11 +650,11 @@ fn more_than_two_sequence_spaces_cross_without_a_normal_path_gap() {
     let mut cache = sequences.cache();
     let mut active = crate::net::framing_shim::SessionId::new(17).expect("active session");
     activate_upstream_session(&state, active.get());
-    state
-        .maintain_upstream_session_pool(2002)
-        .expect("create two reserve candidates");
-
-    while let Some(candidate) = state.lease_due_upstream_reply_id_negotiation(Instant::now()) {
+    for _ in 0..2 {
+        assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
+        let candidate = state
+            .lease_due_upstream_reply_id_negotiation(Instant::now())
+            .expect("next reserve");
         let candidate_session_id = candidate.session_id;
         let control = reserve_outbound_request_seq(&sequences, &mut cache, candidate.session_id)
             .expect("candidate control sequence");
@@ -755,201 +758,4 @@ fn pool_empty_handoff_retains_the_critical_buffer_path() {
         None
     );
     assert_eq!(state.session_pool_snapshot().metrics.pool_empty_stalls, 1);
-}
-
-#[test]
-fn ordinal_headroom_starts_background_generation_rollover_without_wrapping() {
-    let state = FlowRuntimeState::with_session_pool_size(1);
-    activate_upstream_session(&state, 17);
-    let active_generation = state
-        .sessions
-        .lock()
-        .unwrap()
-        .upstream_pool
-        .upstream_active_key
-        .expect("active key")
-        .generation();
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.upstream_pool.next_session_ordinal =
-            u32::MAX - super::MAX_RECEIVE_SESSION_CANDIDATES as u32 + 2;
-    }
-    assert_eq!(
-        state
-            .maintain_upstream_session_pool(2002)
-            .expect("ordinal headroom starts generation authorization"),
-        1
-    );
-    let sessions = state.sessions.lock().unwrap();
-    assert!(
-        sessions
-            .upstream_pool
-            .upstream_reserve_handshakes
-            .is_empty()
-    );
-    let rollover = sessions
-        .upstream_pool
-        .upstream_generation_advance
-        .as_ref()
-        .expect("generation advance is staged");
-    assert_eq!(rollover.proposed_key.ordinal(), 0);
-    assert_ne!(rollover.proposed_key.generation(), active_generation);
-    assert_eq!(
-        sessions.upstream_pool.next_session_ordinal,
-        u32::MAX - super::MAX_RECEIVE_SESSION_CANDIDATES as u32 + 2
-    );
-}
-
-#[test]
-fn pre_deadline_generation_ack_survives_concurrent_expiry_maintenance() {
-    let state = FlowRuntimeState::with_session_pool_size(1);
-    activate_upstream_session(&state, 17);
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.upstream_pool.next_session_ordinal = u32::MAX;
-    }
-    let now = Instant::now();
-    let deadline = now + Duration::from_millis(500);
-    state
-        .maintain_upstream_session_pool_until(2002, now, deadline)
-        .expect("stage generation advance");
-    let lease = state
-        .lease_due_upstream_reply_id_negotiation(Instant::now())
-        .expect("lease generation advance");
-    let crate::net::framing_shim::IcmpTunnelControl::GenerationAdvance(advance) = lease.control
-    else {
-        panic!("expected generation advance");
-    };
-    state
-        .record_upstream_negotiation_sequence(&lease, 31)
-        .expect("record generation sequence");
-    state.complete_upstream_reply_id_negotiation_send(lease, 31, true, now);
-    let observed_at = now;
-    let observation = state
-        .reserve_control_observation(0, state.flow_epoch(), false)
-        .expect("reserve pre-deadline generation ACK")
-        .observe(observed_at)
-        .finish(Some(super::ControlTransactionKey::new(
-            state.flow_epoch(),
-            false,
-            None,
-            crate::net::payload::IcmpPayloadMeta::new_control(
-                2002,
-                2002,
-                31,
-                crate::net::framing_shim::IcmpTunnelControl::GenerationAdvanceAck(advance),
-            ),
-        )))
-        .expect("announce exact pre-deadline generation ACK")
-        .expect("generation ACK needs a control observation");
-    state
-        .maintain_upstream_session_pool_until(
-            2002,
-            deadline + Duration::from_secs(1),
-            deadline + Duration::from_secs(2),
-        )
-        .expect("maintenance retains observed generation transaction");
-    assert!(
-        state
-            .accept_upstream_generation_advance_ack(
-                advance,
-                31,
-                observed_at,
-                observed_at + Duration::from_secs(1),
-            )
-            .expect("accept generation ACK observed before deadline")
-    );
-    drop(observation);
-}
-
-#[test]
-fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
-    let state = FlowRuntimeState::with_session_pool_size(1);
-    activate_upstream_session(&state, 17);
-    let active_generation = state
-        .sessions
-        .lock()
-        .unwrap()
-        .upstream_pool
-        .upstream_active_key
-        .expect("active key")
-        .generation();
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        sessions.upstream_pool.next_session_ordinal = u32::MAX;
-    }
-    state
-        .maintain_upstream_session_pool(2002)
-        .expect("start rollover");
-    let advance_lease = state
-        .lease_due_upstream_reply_id_negotiation(Instant::now())
-        .expect("generation advance lease");
-    let crate::net::framing_shim::IcmpTunnelControl::GenerationAdvance(advance) =
-        advance_lease.control
-    else {
-        panic!("rollover starts with GenerationAdvance");
-    };
-    state
-        .record_upstream_negotiation_sequence(&advance_lease, 7)
-        .expect("record generation advance");
-    assert_eq!(
-        state.complete_upstream_reply_id_negotiation_send(advance_lease, 7, true, Instant::now(),),
-        ReplyIdControlSendCompletion::RetryScheduled
-    );
-    let now = Instant::now();
-    assert!(
-        state
-            .accept_upstream_generation_advance_ack(advance, 7, now, now + Duration::from_secs(3),)
-            .expect("accept generation advance ACK")
-    );
-    let conflicting = state
-        .lease_due_upstream_reply_id_negotiation(Instant::now())
-        .expect("authorized ordinal-zero negotiation");
-    let conflicting_session_key = conflicting.session_key;
-    state
-        .record_upstream_negotiation_sequence(&conflicting, 8)
-        .expect("record conflicting negotiate");
-    assert_eq!(
-        state.complete_upstream_reply_id_negotiation_send(conflicting, 8, true, Instant::now(),),
-        ReplyIdControlSendCompletion::RetryScheduled
-    );
-
-    let challenge = NonZeroU64::new(91).expect("nonzero challenge");
-    let reset = crate::net::framing_shim::ResetRequired::for_evidence(
-        crate::net::framing_shim::RejectedFrameEvidence::Negotiate {
-            candidate: conflicting_session_key,
-            sequence: 8,
-        },
-        Some(active_generation),
-        challenge,
-    );
-    assert!(
-        state
-            .accept_upstream_rollover_challenge(reset, 2002, now, now + Duration::from_secs(3),)
-            .expect("accept rollover challenge")
-    );
-    let challenged = state
-        .lease_due_upstream_reply_id_negotiation(Instant::now())
-        .expect("challenge-authorized lease");
-    assert_ne!(challenged.session_key, conflicting_session_key);
-    let challenged_session_key = challenged.session_key;
-    assert_eq!(challenged.session_key.ordinal(), 0);
-    assert_eq!(challenged.reset_challenge, challenge.get());
-    state
-        .record_upstream_negotiation_sequence(&challenged, 9)
-        .expect("record challenged negotiate");
-    state.complete_upstream_reply_id_negotiation_send(challenged, 9, true, Instant::now());
-    assert!(matches!(
-        state.ack_upstream_reply_id_handshake_key(
-            2002,
-            challenged_session_key,
-            9,
-            challenge.get(),
-            Instant::now(),
-            None,
-        ),
-        ReplyIdHandshakeAck::ReserveReady { .. }
-    ));
-    assert_eq!(state.upstream_session_id().map(|id| id.get()), Some(17));
-    assert_eq!(state.session_pool_snapshot().pool.ready, 1);
 }

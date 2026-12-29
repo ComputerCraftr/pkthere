@@ -725,11 +725,12 @@ fn reset_required_skips_rejected_active_session_with_same_generation_reserve() {
     activate_upstream_session(&state, 41);
     let sequences = SharedIcmpSequenceState::new();
     let rejected = SessionId::new(41).expect("active session");
-    state
-        .maintain_upstream_session_pool(2002)
-        .expect("create same-generation reserves");
     let mut ready = Vec::new();
-    while let Some(candidate) = state.lease_due_upstream_reply_id_negotiation(Instant::now()) {
+    for _ in 0..2 {
+        assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 1);
+        let candidate = state
+            .lease_due_upstream_reply_id_negotiation(Instant::now())
+            .expect("next same-generation reserve");
         let candidate_session_id = candidate.session_id;
         let sequence = u16::try_from(ready.len()).expect("test sequence");
         state
