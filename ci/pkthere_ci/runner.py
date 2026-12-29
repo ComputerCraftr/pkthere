@@ -905,10 +905,12 @@ class TestRunner:
             # compiles the complete workspace before it can print inventory.
             timeout_seconds=ARTIFACT_BUILD_TIMEOUT_SECONDS,
         )
-        discovered = listed_rust_tests(listed.stdout)
+        selections = (*PRIVILEGED_ICMP_TESTS, RAW_SOCKET_REALITY_TEST)
+        discovered = listed_rust_tests(
+            listed.stdout,
+            require_unique={selection.test_name for selection in selections},
+        )
         require_nonempty_rust_tests(discovered, "workspace test discovery")
-        for selection in (*PRIVILEGED_ICMP_TESTS, RAW_SOCKET_REALITY_TEST):
-            require_listed_rust_test(discovered, selection.test_name)
         print(f"Discovered {len(discovered)} unique workspace tests", flush=True)
         return discovered
 

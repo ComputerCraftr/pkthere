@@ -1,5 +1,7 @@
 """Fail-closed parsing of Rust test-harness listings."""
 
+from collections.abc import Set
+
 from verified_tooling.ci_plan.libtest import libtest_inventory
 
 from .command_runner import CommandResult
@@ -20,7 +22,9 @@ def cargo_harness(result: CommandResult) -> str:
     return headers[0] + "\n" + result.stdout
 
 
-def listed_rust_tests(output: str) -> frozenset[str]:
+def listed_rust_tests(
+    output: str, *, require_unique: Set[str] = frozenset()
+) -> frozenset[str]:
     """Cargo concatenates listings on stdout and prints harness names on stderr."""
     names: set[str] = set()
     section: list[str] = []
@@ -30,12 +34,18 @@ def listed_rust_tests(output: str) -> frozenset[str]:
                 continue
             section.append(line)
             if line.endswith((" benchmark", " benchmarks")):
-                names.update(libtest_inventory("\n".join(section)))
+                harness = libtest_inventory("\n".join(section))
+                ambiguous = names.intersection(harness, require_unique)
+                if ambiguous:
+                    raise ValueError(f"multiple harness owners for {sorted(ambiguous)}")
+                names.update(harness)
                 section.clear()
     except ValueError as error:
         raise RuntimeError(f"invalid workspace inventory: {error}") from error
     if section:
         raise RuntimeError("incomplete workspace inventory")
+    if missing := require_unique - names:
+        raise RuntimeError(f"required exact test was not discovered: {sorted(missing)}")
     return frozenset(names)
 
 

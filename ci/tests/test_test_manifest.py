@@ -212,6 +212,22 @@ class TestManifestTests(unittest.TestCase):
             {"PKTHERE_ALLOW_RAW_ICMP": "1"},
         )
 
+    def test_workspace_selection_rejects_ambiguous_harness_owner(self) -> None:
+        section = "renamed::case: test\n1 test, 0 benchmarks\n"
+        listing = section + "0 tests, 0 benchmarks\n" + section
+        with self.assertRaisesRegex(RuntimeError, "renamed::case"):
+            listed_rust_tests(listing, require_unique={"renamed::case"})
+        with self.assertRaisesRegex(RuntimeError, "missing::case"):
+            listed_rust_tests(section, require_unique={"missing::case"})
+        # Unrelated names can legitimately recur in separate targets.
+        self.assertEqual(
+            listed_rust_tests(
+                listing + "other::case: test\n1 test, 0 benchmarks\n",
+                require_unique={"other::case"},
+            ),
+            {"renamed::case", "other::case"},
+        )
+
     def test_rust_test_discovery_fails_closed_for_zero_or_missing_selections(
         self,
     ) -> None:
