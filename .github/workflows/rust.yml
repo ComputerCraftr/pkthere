@@ -10,6 +10,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  selection:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: >-
+          python -B -m pip install --no-compile --no-deps --only-binary=:all:
+          --constraint verified_tooling/requirements-quality.txt PyYAML
+      - run: python -B -m ci.pkthere_ci.landing_source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: selection-${{ github.run_id }}-${{ github.run_attempt }}
+          path: selection.json
+          if-no-files-found: error
+          retention-days: 3
+
   quality:
     name: Formatting, Lints, and Types
     runs-on: ubuntu-latest
@@ -193,6 +217,9 @@ jobs:
           --log miri-boundaries.log
 
   test:
+    name: >-
+      test (${{ matrix.os }}, ${{ matrix.app_source }},
+      ${{ matrix.test_app }})
     strategy:
       fail-fast: false
       matrix:
