@@ -164,6 +164,7 @@ pub(crate) fn retry_due_upstream_negotiation(
     if context.flow_state.upstream_reply_id_acked() {
         let now = Instant::now();
         context.flow_state.maintain_upstream_session_pool_until(
+            sequence_state,
             expected_ack_destination_id,
             now,
             now + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
@@ -185,13 +186,15 @@ pub(crate) fn retry_due_upstream_negotiation(
         sequence_cache,
         lease.session_id,
     ) {
-        release_unsequenced_control_or_fatal(context, lease, stable_permit);
-        crate::net::icmp_sequence::install_outbound_request_session(
+        // Keep the transaction leased through installation. Otherwise maintenance
+        // can retire it in the gap and the late install resurrects a dead window.
+        let installed = crate::net::icmp_sequence::install_outbound_request_session(
             sequence_state,
             sequence_cache,
             missing.session_id,
-        )
-        .map_err(io::Error::other)?;
+        );
+        release_unsequenced_control_or_fatal(context, lease, stable_permit);
+        installed.map_err(io::Error::other)?;
         return Ok(true);
     }
     let prepared_session = match crate::net::icmp_sequence::claim_prepared_outbound_session(
@@ -320,6 +323,7 @@ pub(crate) fn retry_due_upstream_negotiation(
         observed_at,
     }) = deferred
         && !context.flow_state.accept_upstream_rollover_challenge(
+            sequence_state,
             reset,
             expected_ack_destination_id,
             observed_at,

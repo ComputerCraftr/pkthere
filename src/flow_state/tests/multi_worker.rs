@@ -364,6 +364,7 @@ fn maintenance_timeout_cannot_destroy_an_in_flight_recovery_lease() {
 
     state
         .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             2002,
             now + Duration::from_secs(2),
             now + Duration::from_secs(3),
@@ -430,6 +431,7 @@ fn pre_deadline_activation_observation_survives_concurrent_maintenance() {
         .expect("activation needs a control observation");
     state
         .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             2002,
             deadline + Duration::from_secs(1),
             deadline + Duration::from_secs(2),

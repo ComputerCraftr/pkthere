@@ -422,7 +422,12 @@ fn reserve_ack_deadline_uses_observation_time_without_removing_candidate() {
     let lease_time = Instant::now();
     let deadline = lease_time + Duration::from_millis(500);
     state
-        .maintain_upstream_session_pool_until(2002, lease_time, deadline)
+        .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
+            2002,
+            lease_time,
+            deadline,
+        )
         .expect("create reserve candidate");
     let lease = state
         .lease_due_upstream_reply_id_negotiation(lease_time)
@@ -463,6 +468,7 @@ fn reserve_ack_deadline_uses_observation_time_without_removing_candidate() {
         .expect("reserve ACK needs a control observation");
     state
         .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             2002,
             deadline + Duration::from_secs(1),
             deadline + Duration::from_secs(2),
@@ -758,4 +764,68 @@ fn pool_empty_handoff_retains_the_critical_buffer_path() {
         None
     );
     assert_eq!(state.session_pool_snapshot().metrics.pool_empty_stalls, 1);
+}
+
+#[test]
+fn repeated_reserve_timeouts_reclaim_only_the_expired_transmit_window() {
+    use crate::net::icmp_sequence::{SharedIcmpSequenceState, install_outbound_request_session};
+    let state = FlowRuntimeState::with_session_pool_size(2);
+    activate_upstream_session(&state, 17);
+    let active = state.upstream_session_id().unwrap();
+    let sequences = SharedIcmpSequenceState::new();
+    let mut cache = sequences.cache();
+    install_outbound_request_session(&sequences, &mut cache, active).unwrap();
+    let mut now = Instant::now();
+    let interval = Duration::from_secs(1);
+    state
+        .maintain_upstream_session_pool_until(&sequences, 2002, now, now + interval)
+        .unwrap();
+    let ready = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let ready_id = ready.session_id;
+    install_outbound_request_session(&sequences, &mut cache, ready_id).unwrap();
+    state
+        .record_upstream_negotiation_sequence(&ready, 1)
+        .unwrap();
+    state.complete_upstream_reply_id_negotiation_send(ready, 1, true, now);
+    assert!(matches!(
+        state.ack_upstream_reply_id_handshake(2002, ready_id.get(), 1, None),
+        ReplyIdHandshakeAck::ReserveReady { .. }
+    ));
+    state
+        .maintain_upstream_session_pool_until(&sequences, 2002, now, now + interval)
+        .unwrap();
+    for _ in 0..crate::cli::MAX_ICMP_SESSION_POOL_SIZE + 4 {
+        let lease = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+        let id = lease.session_id;
+        install_outbound_request_session(&sequences, &mut cache, id).unwrap();
+        now += interval;
+        assert_eq!(
+            state
+                .maintain_upstream_session_pool_until(&sequences, 2002, now, now + interval)
+                .unwrap(),
+            0
+        );
+        assert!(sequences.remaining_outbound_sequences([id]).is_some());
+        state
+            .release_unsequenced_upstream_negotiation(lease, now)
+            .unwrap();
+        assert_eq!(
+            state
+                .maintain_upstream_session_pool_until(&sequences, 2002, now, now + interval)
+                .unwrap(),
+            1
+        );
+        assert_eq!(sequences.remaining_outbound_sequences([id]), None);
+        assert!(
+            sequences
+                .remaining_outbound_sequences([active, ready_id])
+                .is_some()
+        );
+    }
+    assert_eq!(
+        state
+            .handoff_upstream_session(active, now + interval)
+            .unwrap(),
+        Some(ready_id)
+    );
 }

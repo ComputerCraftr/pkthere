@@ -741,10 +741,12 @@ pub(crate) fn perform_sync_session_transition(
                     upstream_side_cache,
                     next_session,
                 )?;
+                upstream_side_state.retire_outbound_sessions(&[old_session_id]);
                 let expected_ack_destination_id =
                     cache.expected_upstream_ack_destination_id(handles)?;
                 let now = Instant::now();
                 flow_state.maintain_upstream_session_pool_until(
+                    upstream_side_state,
                     expected_ack_destination_id,
                     now,
                     now + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs),
@@ -758,6 +760,7 @@ pub(crate) fn perform_sync_session_transition(
                 None => {
                     let now = Instant::now();
                     flow_state.maintain_upstream_session_pool_until(
+                        upstream_side_state,
                         expected_ack_destination_id,
                         now,
                         now + std::time::Duration::from_secs(

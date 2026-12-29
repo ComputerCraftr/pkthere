@@ -52,7 +52,12 @@ fn pre_deadline_generation_ack_survives_concurrent_expiry_maintenance() {
     let now = Instant::now();
     let deadline = now + Duration::from_millis(500);
     state
-        .maintain_upstream_session_pool_until(2002, now, deadline)
+        .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
+            2002,
+            now,
+            deadline,
+        )
         .expect("stage generation advance");
     let lease = state
         .lease_due_upstream_reply_id_negotiation(Instant::now())
@@ -85,6 +90,7 @@ fn pre_deadline_generation_ack_survives_concurrent_expiry_maintenance() {
         .expect("generation ACK needs a control observation");
     state
         .maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             2002,
             deadline + Duration::from_secs(1),
             deadline + Duration::from_secs(2),
@@ -169,6 +175,13 @@ fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
         ReplyIdControlSendCompletion::RetryScheduled
     );
 
+    let sequences = crate::net::icmp_sequence::SharedIcmpSequenceState::new();
+    crate::net::icmp_sequence::install_outbound_request_session(
+        &sequences,
+        &mut sequences.cache(),
+        conflicting_session_key.session_id(),
+    )
+    .unwrap();
     let challenge = NonZeroU64::new(91).expect("nonzero challenge");
     let reset = crate::net::framing_shim::ResetRequired::for_evidence(
         crate::net::framing_shim::RejectedFrameEvidence::Negotiate {
@@ -180,10 +193,20 @@ fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
     );
     assert!(
         state
-            .accept_upstream_rollover_challenge(reset, 2002, now, now + Duration::from_secs(3),)
+            .accept_upstream_rollover_challenge(
+                &sequences,
+                reset,
+                2002,
+                now,
+                now + Duration::from_secs(3),
+            )
             .expect("accept rollover challenge")
     );
     assert_eq!(state.maintain_upstream_session_pool(2002).unwrap(), 0);
+    assert_eq!(
+        sequences.remaining_outbound_sequences([conflicting_session_key.session_id()]),
+        None
+    );
     let challenged = state
         .lease_due_upstream_reply_id_negotiation(Instant::now())
         .expect("challenge-authorized lease");
@@ -233,4 +256,44 @@ fn conflicting_rollover_candidate_retries_with_receiver_challenge() {
     state
         .release_unsequenced_upstream_negotiation(following, Instant::now())
         .unwrap();
+}
+
+#[test]
+fn generation_ack_before_send_completion_cannot_mutate_the_recycled_control() {
+    let state = FlowRuntimeState::with_session_pool_size(1);
+    activate_upstream_session(&state, 17);
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .next_session_ordinal = u32::MAX;
+    state.maintain_upstream_session_pool(2002).unwrap();
+    let now = Instant::now();
+    let lease = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    let crate::net::framing_shim::IcmpTunnelControl::GenerationAdvance(advance) = lease.control
+    else {
+        panic!("expected generation advance");
+    };
+    state
+        .record_upstream_negotiation_sequence(&lease, 1)
+        .unwrap();
+    assert!(
+        state
+            .accept_upstream_generation_advance_ack(advance, 1, now, now + Duration::from_secs(1))
+            .unwrap()
+    );
+    let next = state.lease_due_upstream_reply_id_negotiation(now).unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(lease, 1, true, now),
+        ReplyIdControlSendCompletion::ResetWon
+    );
+    assert_eq!(next.session_key.generation(), advance.proposed_generation());
+    state
+        .record_upstream_negotiation_sequence(&next, 1)
+        .unwrap();
+    assert_eq!(
+        state.complete_upstream_reply_id_negotiation_send(next, 1, true, now),
+        ReplyIdControlSendCompletion::RetryScheduled
+    );
 }

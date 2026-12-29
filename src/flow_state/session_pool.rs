@@ -11,7 +11,7 @@ use std::time::Duration;
 use std::time::Instant;
 mod evidence;
 pub(super) use evidence::expire_receive_candidates;
-use evidence::{rollover_challenge_is_in_flight, rollover_challenge_matches};
+mod rollover;
 
 const ORDINAL_ROLLOVER_HEADROOM: u32 = super::MAX_RECEIVE_SESSION_CANDIDATES as u32;
 
@@ -232,6 +232,11 @@ impl FlowRuntimeState {
                 .upstream_generation_advance
                 .take()
                 .ok_or(ReplyIdHandshakeInvariantError)?;
+            // An ACK may win while the sender still owns the old attempt.
+            // Its completion must never mutate the recycled control.
+            if pending.control.in_flight() {
+                sessions.invalidate_control_leases();
+            }
             let mut control = pending.control;
             control.reset_for_new_transaction(now, candidate_deadline);
             sessions.upstream_pool.upstream_reserve_handshake = Some(ReserveReplyIdHandshake::new(
@@ -254,6 +259,7 @@ impl FlowRuntimeState {
     ) -> Result<usize, io::Error> {
         let now = Instant::now();
         self.maintain_upstream_session_pool_until(
+            &crate::net::icmp_sequence::SharedIcmpSequenceState::new(),
             expected_ack_destination_id,
             now,
             now + Duration::from_secs(3),
@@ -262,6 +268,7 @@ impl FlowRuntimeState {
 
     pub(crate) fn maintain_upstream_session_pool_until(
         &self,
+        sequences: &crate::net::icmp_sequence::SharedIcmpSequenceState,
         expected_ack_destination_id: u16,
         now: Instant,
         candidate_deadline: Instant,
@@ -270,6 +277,7 @@ impl FlowRuntimeState {
             return Ok(0);
         }
         let flow_epoch = self.flow_epoch();
+        let mut expired = None;
         let result = (|| {
             let mut sessions =
                 crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
@@ -382,6 +390,7 @@ impl FlowRuntimeState {
                 if retain {
                     return Ok((0, changed));
                 }
+                expired = Some(candidate.session_key.session_id());
                 sessions.upstream_pool.clear_reserve_handshakes();
                 sessions.metrics.candidate_expirations =
                     sessions.metrics.candidate_expirations.saturating_add(1);
@@ -499,6 +508,11 @@ impl FlowRuntimeState {
             }
             Ok((added, changed))
         })();
+        // Never nest the sequence lock inside the flow session lock.
+        // Reclaim even if creating the replacement failed.
+        if let Some(id) = expired {
+            sequences.retire_outbound_sessions(&[id]);
+        }
         match result {
             Ok((added, changed)) => {
                 if changed {
@@ -508,158 +522,6 @@ impl FlowRuntimeState {
             }
             Err(error) => Err(error),
         }
-    }
-
-    pub(crate) fn accept_upstream_rollover_challenge(
-        &self,
-        reset: crate::net::framing_shim::ResetRequired,
-        expected_ack_destination_id: u16,
-        now: Instant,
-        candidate_deadline: Instant,
-    ) -> io::Result<bool> {
-        if reset.rejected_kind() != crate::net::framing_shim::RejectedFrameKind::Negotiate {
-            return Ok(false);
-        }
-        {
-            let mut sessions =
-                crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
-            if !rollover_challenge_matches(&sessions, reset, expected_ack_destination_id, now) {
-                return Ok(false);
-            }
-            if rollover_challenge_is_in_flight(&sessions, reset, expected_ack_destination_id, now) {
-                let deferred = super::DeferredPeerControl::ResetRequired {
-                    control: reset,
-                    observed_at: now,
-                };
-                if !sessions.defer_peer_control(deferred) {
-                    return Ok(false);
-                }
-                return Ok(true);
-            }
-        }
-
-        let replacement = SessionKey::fresh_initial()?;
-        let mut sessions =
-            crate::runtime_support::lock_authority_or_shutdown(&self.sessions, "flow session");
-        if !rollover_challenge_matches(&sessions, reset, expected_ack_destination_id, now) {
-            return Ok(false);
-        }
-        if let Some(rejected_key) = sessions
-            .control
-            .upstream_pending_key
-            .filter(|key| key.session_id() == reset.rejected_session())
-        {
-            let previous = std::mem::replace(
-                &mut sessions.control.upstream_reply_id_handshake,
-                ReplyIdHandshake::NotRequired,
-            );
-            let ReplyIdHandshake::Pending {
-                expected_ack_destination_id: pending_destination,
-                started_s,
-                absolute_deadline,
-                payload,
-                mut control,
-                ..
-            } = previous
-            else {
-                sessions.control.upstream_reply_id_handshake = previous;
-                return Ok(false);
-            };
-            if pending_destination != expected_ack_destination_id
-                || !control.was_sent(reset.rejected_sequence())
-            {
-                control.restart(now).map_err(|_| {
-                    io::Error::other("cannot restart an in-flight handshake control")
-                })?;
-                sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Pending {
-                    expected_ack_destination_id: pending_destination,
-                    instance: reset.rejected_session().get(),
-                    started_s,
-                    absolute_deadline,
-                    payload,
-                    control,
-                };
-                return Ok(false);
-            }
-            let Some(challenge) = crate::net::framing_shim::ChallengeControl::new(
-                expected_ack_destination_id,
-                reset.challenge(),
-                reset.receiver_generation(),
-                crate::net::framing_shim::RejectedFrameEvidence::Negotiate {
-                    candidate: rejected_key,
-                    sequence: reset.rejected_sequence(),
-                },
-                replacement,
-            ) else {
-                control.restart(now).map_err(|_| {
-                    io::Error::other("cannot restart an in-flight handshake control")
-                })?;
-                sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Pending {
-                    expected_ack_destination_id: pending_destination,
-                    instance: rejected_key.session_id().get(),
-                    started_s,
-                    absolute_deadline,
-                    payload,
-                    control,
-                };
-                return Err(io::Error::other(
-                    "challenge negotiation requires nonzero reply ID",
-                ));
-            };
-            if !sessions.upstream_pool.upstream_ready_sessions.is_empty() {
-                sessions.upstream_pool.upstream_ready_sessions.clear();
-                sessions.publish_upstream_pool_change();
-            }
-            sessions.invalidate_control_leases();
-            sessions.upstream_pool.clear_reserve_handshakes();
-            sessions.upstream_pool.clear_generation_advance();
-            sessions.control.upstream_pending_key = Some(replacement);
-            sessions.control.upstream_pending_challenge = Some(challenge);
-            control.reset_for_new_transaction(now, absolute_deadline);
-            sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Pending {
-                expected_ack_destination_id,
-                instance: replacement.session_id().get(),
-                started_s,
-                absolute_deadline,
-                payload,
-                control,
-            };
-            sessions.reset_recovery.reset_responses_accepted = sessions
-                .reset_recovery
-                .reset_responses_accepted
-                .saturating_add(1);
-            return Ok(true);
-        }
-        let Some(candidate) = sessions
-            .upstream_pool
-            .upstream_reserve_handshake
-            .as_mut()
-            .filter(|candidate| {
-                candidate.session_key.session_id() == reset.rejected_session()
-                    && candidate.control.was_sent(reset.rejected_sequence())
-            })
-        else {
-            return Ok(false);
-        };
-        let rejected_key = candidate.session_key;
-        let challenge = crate::net::framing_shim::ChallengeControl::new(
-            expected_ack_destination_id,
-            reset.challenge(),
-            reset.receiver_generation(),
-            crate::net::framing_shim::RejectedFrameEvidence::Negotiate {
-                candidate: rejected_key,
-                sequence: reset.rejected_sequence(),
-            },
-            replacement,
-        )
-        .ok_or_else(|| io::Error::other("challenge negotiation requires nonzero reply ID"))?;
-        candidate
-            .control
-            .reset_for_new_transaction(now, candidate_deadline);
-        candidate.session_key = replacement;
-        candidate.started_at = now;
-        candidate.challenge = Some(challenge);
-        Ok(true)
     }
 
     pub(crate) fn handoff_upstream_session(

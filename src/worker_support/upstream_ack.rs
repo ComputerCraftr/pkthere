@@ -474,6 +474,7 @@ fn consume_session_pool_control(
     let candidate_deadline =
         received_at + std::time::Duration::from_secs(context.cfg.icmp_handshake_timeout_secs);
     let rollover_recovered = match context.flow_state.accept_upstream_rollover_challenge(
+        context.upstream_side_state,
         reset,
         expected_ack_destination_id,
         received_at,
