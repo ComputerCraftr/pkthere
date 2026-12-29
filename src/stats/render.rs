@@ -357,6 +357,14 @@ fn append_session_fields(
             audited_json!(sessions.metrics.candidate_negotiations_completed),
         ),
         (
+            "icmp_max_ready_publication_gap_ns",
+            audited_json!(sessions.metrics.max_ready_gap_ns),
+        ),
+        (
+            "icmp_max_replenishment_ns",
+            audited_json!(sessions.metrics.max_replenishment_ns),
+        ),
+        (
             "icmp_estimated_reserve_packets",
             audited_json!(estimated_reserve_packets),
         ),

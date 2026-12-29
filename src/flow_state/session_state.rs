@@ -67,6 +67,8 @@ pub(crate) struct SessionPoolMetricsSnapshot {
     pub(crate) candidate_expirations: u64,
     pub(crate) candidate_negotiation_latency_ns_total: u128,
     pub(crate) candidate_negotiations_completed: u64,
+    pub(crate) max_ready_gap_ns: u128,
+    pub(crate) max_replenishment_ns: u128,
     pub(crate) normal_handoffs: u64,
     pub(crate) pool_empty_stalls: u64,
     pub(crate) stale_session_evictions: u64,

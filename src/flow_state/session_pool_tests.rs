@@ -319,11 +319,30 @@ fn reserve_acks_preserve_issuance_order_for_normal_handoff() {
         ReplyIdHandshakeAck::ReserveReady { .. }
     ));
     let before = state.session_pool_snapshot();
+    assert_eq!(before.metrics.candidate_negotiations_completed, 2);
+    assert!(before.metrics.max_replenishment_ns >= before.metrics.max_ready_gap_ns);
+    let published = state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .last_ready_publication
+        .unwrap();
     assert!(matches!(
         state.ack_upstream_reply_id_handshake(2002, first_session_id.get(), 11, None),
         ReplyIdHandshakeAck::Ignored(_)
     ));
     assert_eq!(state.session_pool_snapshot(), before);
+    assert_eq!(
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .upstream_pool
+            .last_ready_publication,
+        Some(published)
+    );
+    let handoff_start = Instant::now();
     let promoted = state
         .handoff_upstream_session(active, Instant::now() + Duration::from_secs(3))
         .expect("atomic handoff")
@@ -332,6 +351,14 @@ fn reserve_acks_preserve_issuance_order_for_normal_handoff() {
         promoted, first_session_id,
         "late duplicate ACK must not reorder the ready queue"
     );
+    let due = state
+        .sessions
+        .lock()
+        .unwrap()
+        .upstream_pool
+        .replenishment_due
+        .unwrap();
+    assert!((handoff_start..=Instant::now()).contains(&due));
     assert_eq!(state.session_pool_snapshot().metrics.normal_handoffs, 1);
 }
 
@@ -442,6 +469,15 @@ fn reserve_ack_deadline_uses_observation_time_without_removing_candidate() {
         ReplyIdHandshakeAck::Ignored(ReplyIdHandshakeAckIgnored::Expired { .. })
     ));
     assert_eq!(state.session_pool_snapshot().pool.negotiating, 1);
+    assert_eq!(
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .upstream_pool
+            .last_ready_publication,
+        None
+    );
     let observation = state
         .reserve_control_observation(0, state.flow_epoch(), false)
         .expect("reserve pre-deadline reserve ACK")
@@ -489,6 +525,23 @@ fn reserve_ack_deadline_uses_observation_time_without_removing_candidate() {
         "a reserve ACK observed before its deadline remains valid when processed later"
     );
     drop(observation);
+    let sessions = state.sessions.lock().unwrap();
+    let pool = &sessions.upstream_pool;
+    let published = pool.last_ready_publication.unwrap();
+    assert!((lease_time..=Instant::now()).contains(&published));
+    assert_eq!(
+        pool.upstream_ready_sessions.front().unwrap().session_key,
+        session_key
+    );
+    assert!(
+        pool.replenishment_due.is_none(),
+        "a full pool has no pending obligation"
+    );
+    assert_eq!(sessions.metrics.candidate_negotiations_completed, 1);
+    assert_eq!(
+        sessions.metrics.candidate_negotiation_latency_ns_total,
+        499_999_999
+    );
 }
 
 #[test]

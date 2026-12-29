@@ -418,6 +418,8 @@ impl FlowRuntimeState {
             {
                 return Ok((0, changed));
             }
+            // An expired candidate does not restart the outstanding obligation.
+            sessions.upstream_pool.replenishment_due.get_or_insert(now);
             let mut added = 0;
             if sessions.upstream_pool.next_session_ordinal
                 > u32::MAX - (ORDINAL_ROLLOVER_HEADROOM - 1)
@@ -578,6 +580,10 @@ impl FlowRuntimeState {
             sessions.authority.upstream_leg.transmit = Some(next.session_key.session_id());
             sessions.authority.upstream_leg.receive = Some(next.session_key.response_session_id());
             sessions.upstream_pool.upstream_active_key = Some(next.session_key);
+            sessions
+                .upstream_pool
+                .replenishment_due
+                .get_or_insert_with(Instant::now);
             sessions.upstream_recovery.upstream_activation_confirmed = false;
             if next.session_key.generation() != exhausted_key.generation() {
                 let ready_before = sessions.upstream_pool.upstream_ready_sessions.len();
@@ -663,6 +669,8 @@ impl FlowRuntimeState {
                     .metrics
                     .candidate_negotiation_latency_ns_total,
                 candidate_negotiations_completed: sessions.metrics.candidate_negotiations_completed,
+                max_ready_gap_ns: sessions.metrics.max_ready_gap_ns,
+                max_replenishment_ns: sessions.metrics.max_replenishment_ns,
                 normal_handoffs: sessions.metrics.normal_handoffs,
                 pool_empty_stalls: sessions.metrics.pool_empty_stalls,
                 stale_session_evictions: sessions.metrics.stale_session_evictions,

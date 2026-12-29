@@ -397,6 +397,8 @@ impl FlowSessionState {
         self.control.upstream_pending_challenge = None;
         self.client_pool.client_active_key = None;
         self.client_pool.client_staged_generation = None;
+        self.upstream_pool.last_ready_publication = None;
+        self.upstream_pool.replenishment_due = None;
         self.upstream_pool.upstream_active_key = None;
         self.upstream_pool.upstream_pool_generation = None;
         self.client_pool.client_retired_ordinals = OrdinalRetirementWindow::default();

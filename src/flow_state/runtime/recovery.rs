@@ -675,6 +675,10 @@ impl FlowRuntimeState {
             sessions.authority.upstream_leg.transmit = Some(next.session_key.session_id());
             sessions.authority.upstream_leg.receive = Some(next.session_key.response_session_id());
             sessions.upstream_pool.upstream_active_key = Some(next.session_key);
+            sessions
+                .upstream_pool
+                .replenishment_due
+                .get_or_insert_with(Instant::now);
             sessions.upstream_recovery.upstream_activation_confirmed = false;
             sessions.control.upstream_reply_id_handshake = ReplyIdHandshake::Acked {
                 instance: next.session_key.session_id().get(),

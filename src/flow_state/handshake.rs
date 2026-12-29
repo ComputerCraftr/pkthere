@@ -17,6 +17,7 @@ mod commit_core_loom;
 #[cfg(all(test, loom, not(miri), not(target_env = "musl")))]
 mod control_send_core_loom;
 mod payload_send;
+mod ready_publication;
 mod sequence_record;
 
 pub(super) use payload_send::{
@@ -190,40 +191,7 @@ pub(super) fn ack_handshake(
                 trigger_trace,
             });
         }
-        let Some(candidate) = sessions.upstream_pool.upstream_reserve_handshake.take() else {
-            crate::runtime_support::fatal_invariant_or_shutdown(format_args!(
-                "validated reserve lost under session authority"
-            ));
-        };
-        let super::ReserveReplyIdHandshake {
-            expected_ack_destination_id,
-            session_key,
-            started_at,
-            control,
-            ..
-        } = candidate;
-        sessions.upstream_pool.recycle_control_send(control);
-        sessions.metrics.candidate_negotiation_latency_ns_total = sessions
-            .metrics
-            .candidate_negotiation_latency_ns_total
-            .saturating_add(observed_at.saturating_duration_since(started_at).as_nanos());
-        sessions.metrics.candidate_negotiations_completed = sessions
-            .metrics
-            .candidate_negotiations_completed
-            .saturating_add(1);
-        let ready = super::ReadySession { session_key };
-        // There is exactly one outstanding candidate. Ordinals are local to
-        // a generation, so sorting would promote the next generation's zero first.
-        sessions
-            .upstream_pool
-            .upstream_ready_sessions
-            .push_back(ready);
-        sessions.publish_upstream_pool_change();
-        return ReplyIdHandshakeAck::ReserveReady {
-            instance: session_key.session_id().get(),
-            expected_ack_destination_id,
-            trigger_trace,
-        };
+        return ready_publication::publish(&mut sessions, observed_at, trigger_trace);
     }
     if sessions
         .upstream_pool
@@ -404,6 +372,8 @@ impl commit_core::HandshakeSessionPublication for HandshakeSessionPublication<'_
             .upstream_pool
             .upstream_active_key
             .map(SessionKey::response_session_id);
+        self.sessions.upstream_pool.last_ready_publication = None;
+        self.sessions.upstream_pool.replenishment_due = Some(Instant::now());
         self.sessions.control.upstream_pending_challenge = None;
         self.sessions.upstream_pool.upstream_pool_generation = self
             .sessions
