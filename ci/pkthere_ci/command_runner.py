@@ -7,18 +7,19 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import time
 from collections import deque
+from contextlib import ExitStack
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
-from verified_tooling.process import reporting
+from verified_tooling.process import process_group, reporting
 
 from .timing import COMMAND_TERMINATION_GRACE_SECONDS
 
-WINDOWS_PROCESS_HOST = os.name == "nt"
 MAX_CONSOLE_OUTPUT_CHARACTERS = 12_000
 MAX_FAILURE_CONTEXT_LINES = 160
 MAX_FAILURE_MARKERS = 40
@@ -86,49 +87,59 @@ class CommandRunner:
             )
         argv = tuple(command)
         started = time.monotonic()
-        creation_flags = (
-            int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-            if WINDOWS_PROCESS_HOST
-            else 0
-        )
-        process = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE if capture_output else None,
-            stderr=subprocess.PIPE if capture_output else None,
-            start_new_session=not WINDOWS_PROCESS_HOST,
-            creationflags=creation_flags,
-        )
-        try:
-            stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as timeout:
-            partial_stdout = _text(timeout.stdout)
-            partial_stderr = _text(timeout.stderr)
-            timeout_stdout, timeout_stderr = self._stop_and_reap(process)
-            partial_stdout = _merge_output(partial_stdout, _text(timeout_stdout))
-            partial_stderr = _merge_output(partial_stderr, _text(timeout_stderr))
-            returncode = process.poll()
-            result = CommandResult(
-                argv=argv,
-                returncode=returncode if returncode is not None else -1,
-                stdout=partial_stdout,
-                stderr=partial_stderr,
-                duration_seconds=time.monotonic() - started,
+        with ExitStack() as stack:
+            stdout_file = (
+                stack.enter_context(tempfile.TemporaryFile())
+                if capture_output
+                else None
             )
-            raise CommandTimeoutError(result, timeout_seconds) from timeout
-        except BaseException:
-            self._stop_and_reap(process)
-            raise
+            stderr_file = (
+                stack.enter_context(tempfile.TemporaryFile())
+                if capture_output
+                else None
+            )
 
-        result = CommandResult(
-            argv=argv,
-            returncode=process.returncode,
-            stdout=_text(stdout),
-            stderr=_text(stderr),
-            duration_seconds=time.monotonic() - started,
-        )
+            def output(file: BinaryIO | None) -> str:
+                if file is None:
+                    return ""
+                file.seek(0)
+                return (
+                    file.read()
+                    .decode("utf-8", errors="replace")
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                )
+
+            try:
+                returncode = process_group.run_group(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    timeout=timeout_seconds,
+                    cleanup_seconds=COMMAND_TERMINATION_GRACE_SECONDS,
+                    stdout=stdout_file.fileno() if stdout_file else None,
+                    stderr=stderr_file.fileno() if stderr_file else None,
+                )
+            except process_group.GroupInterrupted as interrupted:
+                if interrupted.signum == signal.SIGINT:
+                    raise KeyboardInterrupt from interrupted
+                raise SystemExit(128 + interrupted.signum) from interrupted
+            except TimeoutError as timeout:
+                result = CommandResult(
+                    argv,
+                    -1,
+                    output(stdout_file),
+                    output(stderr_file),
+                    time.monotonic() - started,
+                )
+                raise CommandTimeoutError(result, timeout_seconds) from timeout
+            result = CommandResult(
+                argv,
+                returncode,
+                output(stdout_file),
+                output(stderr_file),
+                time.monotonic() - started,
+            )
         if check and result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode,
@@ -137,39 +148,6 @@ class CommandRunner:
                 stderr=result.stderr,
             )
         return result
-
-    def _stop_and_reap(
-        self, process: subprocess.Popen[str]
-    ) -> tuple[str | bytes | None, str | bytes | None]:
-        self._terminate_process_tree(process)
-        try:
-            return process.communicate(timeout=COMMAND_TERMINATION_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            self._kill_process_tree(process)
-            try:
-                return process.communicate(timeout=COMMAND_TERMINATION_GRACE_SECONDS)
-            except subprocess.TimeoutExpired as forced_timeout:
-                return forced_timeout.stdout, forced_timeout.stderr
-
-    @staticmethod
-    def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
-        if WINDOWS_PROCESS_HOST:
-            process.kill()
-            return
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-
-    @staticmethod
-    def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-        if WINDOWS_PROCESS_HOST:
-            process.kill()
-            return
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
 
 
 def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
@@ -354,19 +332,3 @@ def _bounded_command(arguments: tuple[str, ...]) -> str:
         return " ".join(arguments)
     shown = " ".join(arguments[:maximum_arguments])
     return f"{shown} … ({len(arguments) - maximum_arguments} more arguments)"
-
-
-def _text(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode(errors="replace")
-    return value
-
-
-def _merge_output(initial: str, final: str) -> str:
-    if final.startswith(initial):
-        return final
-    if initial.startswith(final):
-        return initial
-    return initial + final

@@ -6,6 +6,7 @@ import _thread
 import contextlib
 import io
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from verified_tooling.process import process_group
 
 from ci.pkthere_ci.command_runner import (
     CommandResult,
@@ -244,6 +247,59 @@ class CommandRunnerTests(unittest.TestCase):
             time.sleep(TEST_PROCESS_POLL_SECONDS)
         else:
             self.fail(f"timed-out descendant {descendant_pid} remained alive")
+
+    @unittest.skipUnless(hasattr(os, "fork"), "POSIX process-group regression")
+    def test_timeout_kills_term_ignoring_descendant_with_closed_pipes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "pid"
+            # On a regression the temporary directory disappears and releases
+            # the fixture. Never signal a numeric PID after its owner was reaped.
+            child = (
+                "import os,pathlib,signal,time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                f"marker = pathlib.Path({str(marker)!r})\n"
+                "marker.write_text(str(os.getpid()), encoding='utf-8')\n"
+                f"deadline = time.monotonic() + {TEST_LONG_SLEEP_SECONDS}\n"
+                "while marker.exists() and time.monotonic() < deadline:\n"
+                f"    time.sleep({TEST_PROCESS_POLL_SECONDS})"
+            )
+            parent = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
+                f"time.sleep({TEST_LONG_SLEEP_SECONDS})"
+            )
+            with self.assertRaises(CommandTimeoutError):
+                CommandRunner().run(
+                    [sys.executable, "-c", parent],
+                    timeout_seconds=TEST_PROCESS_START_TIMEOUT_SECONDS,
+                    capture_output=True,
+                )
+            pid = int(marker.read_text(encoding="utf-8"))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_capture_preserves_text_mode_newlines(self) -> None:
+        result = CommandRunner().run(
+            [sys.executable, "-c", r"import os; os.write(1, b'a\r\nb\rc\n')"],
+            timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
+            capture_output=True,
+        )
+        self.assertEqual(result.stdout, "a\nb\nc\n")
+
+    def test_termination_does_not_become_an_ordinary_command_failure(self) -> None:
+        with (
+            patch.object(
+                process_group,
+                "run_group",
+                side_effect=process_group.GroupInterrupted(signal.SIGTERM),
+            ),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            CommandRunner().run(
+                [sys.executable, "-V"], timeout_seconds=TEST_COMMAND_BOUND_SECONDS
+            )
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
 
     def test_nonzero_result_is_returned_when_check_is_disabled(self) -> None:
         result = CommandRunner().run(
