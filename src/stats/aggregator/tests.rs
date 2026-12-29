@@ -112,3 +112,42 @@ fn draining_a_stalled_queue_preserves_counts_and_missing_marker_evidence() {
     );
     assert!(stats.final_flush_incomplete());
 }
+
+#[test]
+fn supervisor_wakes_collector_even_if_worker_started_flush_before_shutdown() {
+    let (stats, shared, bootstrap) = enabled_stats(1);
+    let recorder = stats.recorder(0);
+    let generation = recorder.begin_final_flush();
+    let mut aggregator =
+        StatsAggregator::new(shared, bootstrap, Instant::now()).expect("start aggregator");
+    let deadline = Instant::now() + super::super::STATS_FINAL_FLUSH_DEADLINE;
+    assert_eq!(
+        recorder.seal_until(generation, deadline),
+        super::super::ProducerSealResult::Sealed
+    );
+    // The worker may finish while the process is still running. Consume all
+    // queued hints as a serving collector would before the supervisor arrives.
+    while aggregator
+        .control
+        .recv_timeout(std::time::Duration::ZERO)
+        .is_ok()
+    {
+        aggregator.drain_all().unwrap();
+    }
+    assert!(
+        aggregator
+            .shared
+            .all_live_producers_acknowledged(generation)
+            .unwrap()
+    );
+    stats.request_final_flush(deadline);
+    assert!(
+        matches!(
+            aggregator.control.recv_timeout(std::time::Duration::ZERO),
+            Ok(super::StatsControl::FlushRequested)
+        ),
+        "supervisor lost the shutdown wake for an existing flush generation"
+    );
+    assert_eq!(aggregator.shared.begin_final_flush(), generation);
+    assert!(!stats.final_flush_incomplete());
+}

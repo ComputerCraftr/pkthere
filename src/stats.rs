@@ -378,7 +378,7 @@ impl Stats {
         };
         #[cfg(test)]
         let mut test_last_sequences = vec![0; shared.producers.len()];
-        let generation = shared.begin_final_flush();
+        let generation = shared.request_shutdown_flush();
         while Instant::now() < deadline {
             #[cfg(test)]
             tests::drain_for_test(shared, &mut test_snapshot, &mut test_last_sequences);

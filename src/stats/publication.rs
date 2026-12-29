@@ -247,28 +247,42 @@ impl EnabledStats {
         }
     }
 
-    pub(super) fn begin_final_flush(&self) -> u64 {
-        loop {
-            let current = self.flush_generation.load(Ordering::Acquire);
-            if current != 0 {
-                return current;
-            }
-            match self
-                .flush_generation
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => {
-                    match self.control_sender.try_send(StatsControl::FlushRequested) {
-                        Ok(())
-                        | Err(TrySendError::Full(_))
-                        | Err(TrySendError::Disconnected(_)) => {}
-                    }
-                    return 1;
-                }
-                Err(observed) if observed != 0 => return observed,
-                Err(_) => {}
-            }
+    fn notify_flush(&self) {
+        // A full channel already has a wake pending. A disconnected collector
+        // cannot be woken and the supervisor still owns the flush deadline.
+        match self.control_sender.try_send(StatsControl::FlushRequested) {
+            Ok(()) | Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
         }
+    }
+
+    fn final_flush_generation(&self) -> (u64, bool) {
+        let current = self.flush_generation.load(Ordering::Acquire);
+        if current != 0 {
+            return (current, false);
+        }
+        match self
+            .flush_generation
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => (1, true),
+            Err(generation) => (generation, false),
+        }
+    }
+
+    pub(super) fn begin_final_flush(&self) -> u64 {
+        let (generation, started) = self.final_flush_generation();
+        if started {
+            self.notify_flush();
+        }
+        generation
+    }
+
+    pub(super) fn request_shutdown_flush(&self) -> u64 {
+        // A worker may have started this generation before shutdown. Its
+        // notification can already have been consumed by the serving loop.
+        let (generation, _) = self.final_flush_generation();
+        self.notify_flush();
+        generation
     }
 
     pub(super) fn all_live_producers_acknowledged(
