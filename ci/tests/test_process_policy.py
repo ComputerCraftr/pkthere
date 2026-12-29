@@ -203,9 +203,10 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
     def test_ci_module_does_not_swallow_runner_failure(self) -> None:
         from ci.pkthere_ci import __main__ as runner_module
 
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         arguments = argparse.Namespace(
             command="quality",
-            log=Path("quality.log"),
+            log=scratch / "quality.log",
             cpu_policy="portable",
             target=None,
             app_bin=None,

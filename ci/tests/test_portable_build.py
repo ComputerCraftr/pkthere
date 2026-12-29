@@ -269,6 +269,29 @@ class PortableArtifactInventoryTests(unittest.TestCase):
                 replace_directory(root / "source", root / "published")
             self.assertEqual(list(root.iterdir()), [])
 
+    def _isolate_build(self, temporary: Path) -> None:
+        # These tests mock compilation, but execute the real cache transaction,
+        # including source timestamp refresh. Never let it see the checkout.
+        root = temporary / "workspace"
+        root.mkdir()
+        (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+        self.enterContext(
+            patch.multiple(
+                portable_build,
+                ROOT=root,
+                X86_TARGET_DIR=root
+                / portable_build.X86_TARGET_DIR.relative_to(portable_build.ROOT),
+                AARCH64_NATIVE_TARGET_DIR=root
+                / portable_build.AARCH64_NATIVE_TARGET_DIR.relative_to(
+                    portable_build.ROOT
+                ),
+                AARCH64_CROSS_TARGET_DIR=root
+                / portable_build.AARCH64_CROSS_TARGET_DIR.relative_to(
+                    portable_build.ROOT
+                ),
+            )
+        )
+
     def test_aarch64_uses_shared_complete_alpine_artifact_pipeline(self) -> None:
         expected_artifacts = {
             "pkthere",
@@ -302,6 +325,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             ) as stage_executables,
         ):
             temporary = Path(temporary_directory)
+            self._isolate_build(temporary)
             output = temporary / "alpine"
             build_aarch64(
                 temporary / "evidence",
@@ -340,6 +364,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             ) as stage_executables,
         ):
             temporary = Path(temporary_directory)
+            self._isolate_build(temporary)
             output = temporary / "alpine"
             build_x86_64(
                 temporary / "evidence",
@@ -458,6 +483,7 @@ class PortableArtifactInventoryTests(unittest.TestCase):
             patch.object(portable_build, "_stage_alpine_executables"),
         ):
             temporary = Path(temporary_directory)
+            self._isolate_build(temporary)
             portable_build.build_aarch64_in_native_container(
                 temporary / "evidence",
                 temporary / "alpine",
