@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -19,6 +20,7 @@ from ci.pkthere_ci.command_runner import (
 from ci.pkthere_ci.source_cache import (
     commit_source_aware_target_cache,
     prepare_source_aware_target_cache,
+    target_cache_identity,
 )
 from docker.alpine import portable_build
 from docker.alpine.portable_build import (
@@ -34,6 +36,46 @@ from docker.alpine.portable_build import (
     sanitize_environment,
     verify_static_elf,
 )
+
+
+class CacheIdentityTests(unittest.TestCase):
+    def test_argument_boundaries_and_empty_arguments_are_unambiguous(self) -> None:
+        commands = (
+            ["cargo", "a\x1fb", "c"],
+            ["cargo", "a", "b\x1fc"],
+            ["cargo", ""],
+            ["cargo"],
+        )
+        identities = [
+            target_cache_identity(None, command, {})["cargo_command"]
+            for command in commands
+        ]
+        self.assertEqual(len(set(identities)), len(commands))
+        self.assertEqual(
+            target_cache_identity(None, commands[0], {}),
+            target_cache_identity(None, list(commands[0]), {}),
+        )
+
+    def test_target_and_corrupt_timestamp_cannot_reuse_cache(self) -> None:
+        self.assertNotEqual(
+            target_cache_identity(None, ["cargo"], {}),
+            target_cache_identity("host", ["cargo"], {}),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            state, inputs, _ = prepare_source_aware_target_cache(root, root / "target")
+            for timestamp in (True, -1, 0, 1 << 100):
+                with self.subTest(timestamp=timestamp):
+                    state.write_text(
+                        json.dumps({"inputs": inputs, "completed_at_ns": timestamp}),
+                        encoding="utf-8",
+                    )
+                    _, _, refresh = prepare_source_aware_target_cache(
+                        root, root / "target"
+                    )
+                    self.assertTrue(refresh["cold_cache"])
+                    self.assertEqual(refresh["touched_input_count"], len(inputs))
 
 
 class PortableEnvironmentTests(unittest.TestCase):

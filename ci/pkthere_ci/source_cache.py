@@ -50,7 +50,7 @@ def prepare_source_aware_target_cache(
                 raise ValueError("expected a cache state object")
             state = cast(dict[str, object], previous)
             completed = state.get("completed_at_ns")
-            if type(completed) is int:
+            if type(completed) is int and 0 < completed <= time.time_ns():
                 previous_inputs = _string_map(state.get("inputs"))
                 previous_cache_identity = _string_map(state.get("cache_identity", {}))
                 previous_completed_at_ns = completed
@@ -125,12 +125,12 @@ def target_cache_identity(
     rustflags = environment.get("RUSTFLAGS", "")
     encoded_rustflags = environment.get("CARGO_ENCODED_RUSTFLAGS", "")
     return {
-        "cargo_command": "\x1f".join(cargo_command),
+        "cargo_command": json.dumps(cargo_command, separators=(",", ":")),
         "host_machine": platform.machine().lower(),
         "host_system": platform.system().lower(),
         "rustflags_sha256": hashlib.sha256(rustflags.encode()).hexdigest(),
         "encoded_rustflags_sha256": hashlib.sha256(
             encoded_rustflags.encode()
         ).hexdigest(),
-        "target": target or "host",
+        "target": json.dumps(target),
     }
