@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from verified_tooling.ci_plan.workspace import run_workspace
+
+from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
+
 
 @dataclass(frozen=True)
 class MiriBoundarySelection:
@@ -18,35 +22,37 @@ class MiriBoundarySelection:
             return (self.target_flag,)
         return (self.target_flag, self.target_name)
 
-    def miri_listing_arguments(self, toolchain: str) -> tuple[str, ...]:
-        return (
-            "cargo",
-            f"+{toolchain}",
-            "miri",
-            "test",
-            "--locked",
-            "-p",
-            self.package,
-            *self.target_arguments(),
-            "--",
-            "--list",
-        )
 
-    def miri_arguments(self, toolchain: str) -> tuple[str, ...]:
-        return (
-            "cargo",
-            f"+{toolchain}",
-            "miri",
-            "test",
-            "--locked",
-            "-p",
-            self.package,
-            *self.target_arguments(),
-            self.test_name,
-            "--",
-            "--exact",
-            "--nocapture",
+def run_boundaries(selections: tuple[MiriBoundarySelection, ...]) -> None:
+    """Verify each exact case once, batching only identical Cargo targets."""
+    if not selections:
+        raise ValueError("empty Miri boundary plan")
+    batches: dict[tuple[str, ...], list[str]] = {}
+    for selection in selections:
+        target = (selection.package, *selection.target_arguments())
+        cases = batches.setdefault(target, [])
+        if not selection.test_name or selection.test_name in cases:
+            raise ValueError(f"invalid or duplicate Miri owner: {selection!r}")
+        cases.append(selection.test_name)
+
+    for target, cases in batches.items():
+        print(f"Miri target {target}: {cases}", flush=True)
+        passed = run_workspace(
+            [
+                "cargo",
+                "miri",
+                "test",
+                "--locked",
+                "-p",
+                *target,
+                "--",
+                "--exact",
+                *cases,
+            ],
+            timeout=int(ARTIFACT_BUILD_TIMEOUT_SECONDS),
         )
+        if passed != len(cases):
+            raise RuntimeError(f"Miri target {target} passed {passed} of {len(cases)}")
 
 
 MIRI_BOUNDARY_TESTS = (
@@ -93,3 +99,7 @@ MIRI_BOUNDARY_TESTS = (
         "packet_headers::kernels::kernels_tests::production_ipv6_parser_rejects_extension_chains_fragments_and_truncations",
     ),
 )
+
+
+if __name__ == "__main__":
+    run_boundaries(MIRI_BOUNDARY_TESTS)

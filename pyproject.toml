@@ -1,7 +1,7 @@
 [tool.pkthere.ci-tools]
 actionlint_image = "rhysd/actionlint:1.7.12"
 cross_revision = "1d07d3f9cc465c435256f1aabc1d18024517891a"
-miri_toolchain = "nightly-2026-07-28"
+miri_toolchain = "nightly-2026-12-28"
 prettier = "3.9.6"
 shfmt_image = "mvdan/shfmt:v3.13.1-alpine"
 taplo_cli = "0.10.0"

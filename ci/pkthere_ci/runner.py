@@ -55,7 +55,6 @@ from ci.pkthere_ci.macos_profile import (
     resolve_dwarf_payload,
     sha256_file,
 )
-from ci.pkthere_ci.miri_manifest import MIRI_BOUNDARY_TESTS
 from ci.pkthere_ci.platform_selection import (
     NativePlatform,
     native_platform,
@@ -72,7 +71,6 @@ from ci.pkthere_ci.provenance import (
 from ci.pkthere_ci.selection_arguments import ExecutionIsolation
 from ci.pkthere_ci.test_discovery import (
     listed_rust_tests,
-    require_exactly_one_listed_rust_test,
     require_listed_rust_test,
     require_nonempty_rust_tests,
 )
@@ -523,16 +521,11 @@ class TestRunner:
     def miri_boundaries(self) -> None:
         self._run_commands(miri_setup_commands(ROOT))
         miri_toolchain = load_ci_tool_versions(ROOT).miri_toolchain
-        for selection in MIRI_BOUNDARY_TESTS:
-            listing = self._run(
-                f"Discover exact Miri owner: {selection.label}",
-                selection.miri_listing_arguments(miri_toolchain),
-            )
-            require_exactly_one_listed_rust_test(listing.stdout, selection.test_name)
-            self._run(
-                f"Miri: {selection.label}",
-                selection.miri_arguments(miri_toolchain),
-            )
+        self._run(
+            "Verify exact Miri boundary executions",
+            (sys.executable, "-B", "-m", "ci.pkthere_ci.miri_manifest"),
+            environment_overrides={"RUSTUP_TOOLCHAIN": miri_toolchain},
+        )
 
     def macos_profile(
         self,
