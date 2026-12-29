@@ -130,12 +130,23 @@ class AuthorityProcessPolicyTests(unittest.TestCase):
             runner.platform_environment["CARGO_TARGET_DIR"] = str(
                 Path(temporary) / "ordinary"
             )
-            runner.authority_audit()
+            guest_target = Path(temporary) / "guest" / "authority-target"
+            runner.platform_environment["PKTHERE_AUTHORITY_TARGET_DIR"] = str(
+                guest_target
+            )
+            with patch.dict(
+                os.environ,
+                {"PKTHERE_AUTHORITY_TARGET_DIR": str(Path(temporary) / "inherited")},
+            ):
+                runner.authority_audit()
+            expected_root = guest_target / workspace_source_identity(ROOT)[:16]
             for call in mocked.run.call_args_list:
                 command = call.args[0]
                 target = Path(call.kwargs["env"]["CARGO_TARGET_DIR"])
                 model = command[1] == "test" and "--bin" in command
-                self.assertEqual(target.name, "model" if model else "runtime")
+                self.assertEqual(
+                    target, expected_root / ("model" if model else "runtime")
+                )
 
     def test_authority_audit_uses_the_feature_and_an_isolated_target(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)

@@ -424,12 +424,8 @@ class TestRunner:
         base_environment = os.environ.copy()
         base_environment.update(self.platform_environment)
         target_root = Path(
-            os.environ.get(
-                "PKTHERE_AUTHORITY_TARGET_DIR",
-                self.platform_environment.get(
-                    "PKTHERE_AUTHORITY_TARGET_DIR",
-                    str(ROOT / "target" / "authority-audit"),
-                ),
+            base_environment.get(
+                "PKTHERE_AUTHORITY_TARGET_DIR", str(ROOT / "target" / "authority-audit")
             )
         )
         target_root = target_root / workspace_source_identity(ROOT)[:16]
