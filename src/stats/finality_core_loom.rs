@@ -247,8 +247,66 @@ fn production_stats_core_queue_full_returns_owned_delta_for_exact_retry() {
     });
 }
 
+// Force the collector's last check between a full send and the sender's
+// recovery store. The weakened channel acknowledges but loses the retry.
+struct DrainOnFull<'a> {
+    hints: &'a StatsReadyHints<AtomicBool>,
+    slot: HintSlot,
+    lose_retry: bool,
+}
+
+impl ReadyHintChannel for DrainOnFull<'_> {
+    fn try_notify(&self, index: usize) -> Result<(), HintChannelFull> {
+        let mut slot = self.slot.0.lock().expect("collector hint");
+        if let Some(first) = slot.take() {
+            assert_eq!(first, 0);
+            assert!(!self.hints.claim_recovery());
+            return Err(HintChannelFull);
+        }
+        if !self.lose_retry {
+            *slot = Some(index);
+        }
+        Ok(())
+    }
+}
+
+fn assert_hint_retry_after_drain(lose_retry: bool) {
+    let core = core(1);
+    core.claim().expect("producer");
+    let hints = StatsReadyHints::new(AtomicBool::new(true));
+    let channel = DrainOnFull {
+        hints: &hints,
+        slot: HintSlot(Mutex::new(Some(0))),
+        lose_retry,
+    };
+    assert!(matches!(
+        core.queue_publication(StatsPublication::delta(1, TinyDelta(7))),
+        QueuedStatsPublication::Queued {
+            notify_required: true,
+            notification_generation_exhausted: false
+        }
+    ));
+    hints.notify(&channel, 1);
+    let wake = channel.slot.0.lock().expect("retried hint").take();
+    assert_eq!(wake, if lose_retry { None } else { Some(1) });
+    // Even a pending sweep cannot wake an already sleeping collector.
+    assert!(hints.claim_recovery());
+    assert!(!hints.claim_recovery());
+    let mut sequence = 0;
+    assert_eq!(
+        core.accept_next(&mut sequence),
+        Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(7))))
+    );
+    assert_eq!(sequence, 1);
+    assert_eq!(core.accept_next(&mut sequence), Ok(None));
+}
+
 #[test]
 fn production_stats_core_notification_clear_recheck_cannot_lose_publication() {
+    loom::model(|| {
+        assert_hint_retry_after_drain(false);
+        assert_hint_retry_after_drain(true);
+    });
     loom::model(|| {
         let core = Arc::new(core(2));
         core.claim().expect("claim producer");
