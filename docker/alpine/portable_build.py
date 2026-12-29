@@ -677,24 +677,32 @@ def replace_directory(source: Path, destination: Path) -> None:
     staging = destination.parent / f".{destination.name}.staging-{token}"
     backup = destination.parent / f".{destination.name}.backup-{token}"
     lock_path = destination.parent / f".{destination.name}.publish.lock"
-    shutil.copytree(source, staging)
     try:
+        shutil.copytree(source, staging)
         with _exclusive_file_lock(lock_path):
-            if destination.exists():
+            had_previous = destination.exists()
+            if had_previous:
                 os.replace(destination, backup)
             try:
                 os.replace(staging, destination)
-            except BaseException:
-                if backup.exists() and not destination.exists():
-                    os.replace(backup, destination)
+            except BaseException as failure:
+                if had_previous:
+                    try:
+                        if destination.exists():
+                            raise FileExistsError(destination)
+                        os.replace(backup, destination)
+                    except OSError as rollback:
+                        failure.add_note(
+                            f"Could not restore {destination}: {rollback}. "
+                            f"Previous artifacts retained at {backup}"
+                        )
                 raise
-            if backup.exists():
+            # Only a committed replacement makes the backup disposable.
+            if had_previous:
                 shutil.rmtree(backup)
     finally:
         if staging.exists():
             shutil.rmtree(staging)
-        if backup.exists():
-            shutil.rmtree(backup)
 
 
 @contextmanager

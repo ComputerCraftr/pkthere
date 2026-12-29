@@ -216,6 +216,59 @@ class PortableArtifactInventoryTests(unittest.TestCase):
                 )
             )
 
+    def test_failed_publication_preserves_last_good_artifacts(self) -> None:
+        real_replace = os.replace
+        for rollback_fails in (False, True):
+            with (
+                self.subTest(rollback_fails=rollback_fails),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                root = Path(folder)
+                source = root / "source"
+                destination = root / "published"
+                source.mkdir()
+                destination.mkdir()
+                (source / "new").touch()
+                (destination / "old").write_bytes(b"last good")
+
+                def fail_install(start: Path, end: Path) -> None:
+                    if start.name.startswith(".published.staging-"):
+                        raise OSError("install failed")
+                    if rollback_fails and start.name.startswith(".published.backup-"):
+                        raise OSError("restore failed")
+                    real_replace(start, end)
+
+                with (
+                    patch.object(os, "replace", side_effect=fail_install),
+                    self.assertRaises(OSError) as raised,
+                ):
+                    replace_directory(source, destination)
+                self.assertEqual(list(root.glob(".published.staging-*")), [])
+                backups = list(root.glob(".published.backup-*"))
+                self.assertEqual(len(backups), int(rollback_fails))
+                saved = backups[0] if rollback_fails else destination
+                self.assertEqual((saved / "old").read_bytes(), b"last good")
+                self.assertEqual(str(raised.exception), "install failed")
+                if rollback_fails:
+                    notes = " ".join(raised.exception.__notes__)
+                    self.assertIn(str(saved), notes)
+                    self.assertIn("restore failed", notes)
+
+    def test_failed_publication_copy_removes_partial_stage(self) -> None:
+        def fail_copy(_source: Path, stage: Path) -> None:
+            stage.mkdir()
+            (stage / "partial").touch()
+            raise OSError("copy failed")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with (
+                patch.object(shutil, "copytree", side_effect=fail_copy),
+                self.assertRaisesRegex(OSError, "copy failed"),
+            ):
+                replace_directory(root / "source", root / "published")
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_aarch64_uses_shared_complete_alpine_artifact_pipeline(self) -> None:
         expected_artifacts = {
             "pkthere",
