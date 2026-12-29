@@ -929,9 +929,10 @@ class TestRunner:
                 "use either a complete environment or environment overrides"
             )
         command_environment = (
-            os.environ.copy() if environment is None else dict(environment)
+            {**os.environ, **self.platform_environment}
+            if environment is None
+            else dict(environment)
         )
-        command_environment.update(self.platform_environment)
         if environment_overrides is not None:
             command_environment.update(environment_overrides)
         with reporting.group(label):

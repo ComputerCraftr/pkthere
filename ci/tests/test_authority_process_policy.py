@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -46,9 +47,12 @@ def authority_result_for(
                 executable = (
                     app_executable if command[1] == "build" else test_executable
                 )
-            stdout = (
-                f'{{"reason":"compiler-artifact","target":{{"name":"{target_name}"}},'
-                f'"executable":"{executable}"}}\n'
+            stdout = json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": target_name},
+                    "executable": executable,
+                }
             )
         elif command[:2] == ("cargo", "test") and "--bin" in command:
             stderr = f"    Running unittests src/main.rs ({test_executable})\n"
@@ -107,6 +111,32 @@ def authority_result_for(
 
 
 class AuthorityProcessPolicyTests(unittest.TestCase):
+    def test_freebsd_authority_listing_uses_the_compiled_model_directory(self) -> None:
+        def cargo(command: tuple[str, ...], **kwargs: object) -> CommandResult:
+            env = cast(dict[str, str], kwargs["env"])
+            target = Path(env["CARGO_TARGET_DIR"])
+            return authority_result_for(
+                str(target / "app"), str(target / "model-test"), "stress-test"
+            )(command)
+
+        mocked = Mock(spec=CommandRunner)
+        mocked.run.side_effect = cargo
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = TestRunner(
+                Path(temporary) / "runner.log",
+                runner=cast(CommandRunner, mocked),
+                platform=NativePlatform.FREEBSD,
+            )
+            runner.platform_environment["CARGO_TARGET_DIR"] = str(
+                Path(temporary) / "ordinary"
+            )
+            runner.authority_audit()
+            for call in mocked.run.call_args_list:
+                command = call.args[0]
+                target = Path(call.kwargs["env"]["CARGO_TARGET_DIR"])
+                model = command[1] == "test" and "--bin" in command
+                self.assertEqual(target.name, "model" if model else "runtime")
+
     def test_authority_audit_uses_the_feature_and_an_isolated_target(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)
         with tempfile.TemporaryDirectory() as temporary:
