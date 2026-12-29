@@ -60,7 +60,12 @@ fn rejects_duplicate_there() {
 fn rejects_duplicate_optional_flags() {
     let here = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 1));
     let there = default_test_upstream_arg("UDP", localhost_addr(Domain::IPV4, 53));
-    for option in ["--timeout-secs", "--icmp-handshake-timeout-secs"] {
+    for option in [
+        "--timeout-secs",
+        "--icmp-handshake-timeout-secs",
+        "--icmp-session-pool-size",
+        "--workers",
+    ] {
         assert_cli_rejects(
             &[
                 "--here", &here, "--there", &there, option, "5", option, "10",
