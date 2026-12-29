@@ -150,9 +150,9 @@ impl SocketManager {
     /// the consuming token returned by `Required`.
     pub(crate) fn begin_worker_state_transaction(
         &self,
-        installed: StateVersion,
+        installed: Option<StateVersion>,
     ) -> WorkerStateTransactionStart<'_> {
-        if self.version.current() == installed {
+        if Some(self.version.current()) == installed {
             WorkerStateTransactionStart::Current
         } else {
             WorkerStateTransactionStart::Required(WorkerStateCapture { manager: self })

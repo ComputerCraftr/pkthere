@@ -107,21 +107,17 @@ impl CachedClientState {
         Ok(())
     }
 
-    fn reconcile_pending_initial(
-        &mut self,
-        handles: &SocketHandles,
-    ) -> Result<(), crate::net::sock_mgr::ManagerError> {
-        if !self.initial_reconciliation_pending {
-            return Ok(());
-        }
-        self.reconcile_direction_cache(handles).map_err(|source| {
-            if !crate::net::managed_socket::descriptor_cache_reconcile_is_retryable(&source) {
-                crate::runtime_support::publish_process_fatal(format_args!(
-                    "initial worker descriptor reconciliation failed: {source}"
-                ));
-            }
-            crate::net::sock_mgr::ManagerError::io("reconcile initial worker descriptor", source)
-        })
+    fn reconcile_worker_cache(&mut self, handles: &SocketHandles) -> io::Result<()> {
+        self.reconcile_direction_cache(handles)
+            .inspect_err(|error| {
+                if self.initial_reconciliation_pending
+                    && !crate::net::managed_socket::descriptor_cache_reconcile_is_retryable(error)
+                {
+                    crate::runtime_support::publish_process_fatal(format_args!(
+                        "initial worker descriptor reconciliation failed: {error}"
+                    ));
+                }
+            })
     }
 
     /// Acquires the send lease for this cache's fixed direction. The cache
@@ -358,12 +354,16 @@ impl CachedClientState {
         flow_read: crate::flow_state::FlowTopologyReadLease<'flow>,
         mut auxiliary_cache: Option<&mut Self>,
     ) -> Result<WorkerStateOutcome<'flow>, crate::net::sock_mgr::ManagerError> {
-        let capture = match sock_mgr.begin_worker_state_transaction(handles.version) {
+        // A matching manager version is usable only after every descriptor
+        // registered. Retry via the cold transaction so refcount upgrades
+        // happen outside the flow read and the same epoch is reacquired.
+        let installed = (!self.initial_reconciliation_pending
+            && !auxiliary_cache
+                .as_ref()
+                .is_some_and(|cache| cache.initial_reconciliation_pending))
+        .then_some(handles.version);
+        let capture = match sock_mgr.begin_worker_state_transaction(installed) {
             crate::net::sock_mgr::WorkerStateTransactionStart::Current => {
-                self.reconcile_pending_initial(handles)?;
-                if let Some(auxiliary) = auxiliary_cache.as_mut() {
-                    auxiliary.reconcile_pending_initial(handles)?;
-                }
                 return Ok(WorkerStateOutcome::Current(flow_read));
             }
             crate::net::sock_mgr::WorkerStateTransactionStart::Required(capture) => capture,
@@ -376,7 +376,7 @@ impl CachedClientState {
                 .run_released(|| {
                     WorkerStateTransaction::run(|| {
                         let staged = capture.capture()?;
-                        if staged.version == previous_version {
+                        if Some(staged.version) == installed {
                             return Err(crate::net::sock_mgr::ManagerError::FlowTopology {
                                 operation: "capture changed worker state",
                                 cause: crate::flow_state::FlowTopologyError::Busy,
@@ -384,7 +384,7 @@ impl CachedClientState {
                         }
                         Ok(staged)
                     }, |staged| {
-                        self.reconcile_direction_cache(&staged).map_err(|source| {
+                        self.reconcile_worker_cache(&staged).map_err(|source| {
                                 crate::net::sock_mgr::ManagerError::io(
                                     "reconcile primary worker descriptor cache",
                                     source,
@@ -392,7 +392,7 @@ impl CachedClientState {
                             })?;
                             if let Some(auxiliary) = auxiliary_cache.as_mut() {
                                 (*auxiliary)
-                                    .reconcile_direction_cache(&staged)
+                                    .reconcile_worker_cache(&staged)
                                     .map_err(|source| {
                                         crate::net::sock_mgr::ManagerError::io(
                                             "reconcile auxiliary worker descriptor cache",

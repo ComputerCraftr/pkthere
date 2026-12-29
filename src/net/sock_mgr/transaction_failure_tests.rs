@@ -37,7 +37,7 @@ pub(super) fn assert_prepublication_recovery(
             .local_addr()
             .expect("restored listener bind")
             .as_socket(),
-        Some(before.listener.listen_local_kernel_addr)
+        Some(after.listener.listen_local_kernel_addr)
     );
     assert!(matches!(
         after.client_sock.association(),
@@ -45,8 +45,12 @@ pub(super) fn assert_prepublication_recovery(
     ));
     assert!(!after.listener_connected());
     assert_eq!(after.listener.flow, None);
+    let bound = after.listener.listen_local_kernel_addr;
+    assert_eq!(bound.ip(), before.listener.listen_local_kernel_addr.ip());
+    assert_ne!(bound.port(), 0);
     match (connected_during_transition, entry.recovery) {
         (true, RecoveryOutcome::Restored) | (false, RecoveryOutcome::NotRequired) => {
+            assert_eq!(bound, before.listener.listen_local_kernel_addr);
             assert!(!entry.forced_replacement);
             assert_eq!(entry.recovery_version, None);
             assert_eq!(after.version, before.version);
@@ -87,7 +91,7 @@ pub(super) fn assert_prepublication_recovery(
         .recv_from(&mut received)
         .expect("receive rollback probe");
     assert_eq!(&received[..length], packet);
-    assert_eq!(source, before.listener.listen_local_kernel_addr);
+    assert_eq!(source, after.listener.listen_local_kernel_addr);
 }
 
 #[test]

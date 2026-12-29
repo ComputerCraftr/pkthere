@@ -136,11 +136,17 @@ fn test_handles() -> SocketHandles {
 fn hold_descriptor_gate(
     socket: crate::net::managed_socket::ManagedSocket,
 ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let operation = match socket.association() {
+        crate::net::managed_socket::AssociationState::Connected { .. } => {
+            crate::net::managed_socket::AssociationOperation::Disconnect
+        }
+        _ => crate::net::managed_socket::AssociationOperation::Connect,
+    };
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let gate = socket
-            .reserve_topology(crate::net::managed_socket::AssociationOperation::Connect)
+            .reserve_topology(operation)
             .expect("close descriptor gate");
         ready_tx.send(()).unwrap();
         release_rx.recv().unwrap();
@@ -178,7 +184,7 @@ fn startup_descriptor_gate_defers_and_same_version_reconciles_both_caches() {
     let result = primary
         .ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary))
         .expect("same-version reconciliation after gate release");
-    assert!(matches!(result, WorkerStateOutcome::Current(_)));
+    assert!(matches!(result, WorkerStateOutcome::Reconciled(_)));
     drop(result);
     assert!(!primary.initial_reconciliation_pending);
     assert!(!auxiliary.initial_reconciliation_pending);
@@ -221,7 +227,7 @@ fn startup_auxiliary_descriptor_gate_defers_without_losing_primary() {
     let result = primary
         .ensure_worker_state(&manager, &mut handles, read, Some(&mut auxiliary))
         .expect("same-version auxiliary reconciliation after gate release");
-    assert!(matches!(result, WorkerStateOutcome::Current(_)));
+    assert!(matches!(result, WorkerStateOutcome::Reconciled(_)));
     drop(result);
     assert!(!auxiliary.initial_reconciliation_pending);
     drop(
