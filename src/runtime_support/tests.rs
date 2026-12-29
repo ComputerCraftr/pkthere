@@ -162,7 +162,7 @@ fn unknown_panic_payload_is_reported_before_terminal_notification() {
     }
     assert_eq!(
         shutdown.outcome(1),
-        Some(ThreadOutcome::Panicked(BoundedFailureMessage::from_static(
+        Some(ThreadOutcome::Panicked(BoundedFailureMessage::from_text(
             "thread panicked with a non-string payload"
         )))
     );
@@ -554,4 +554,26 @@ fn supervisor_checks_emergency_again_at_finalization() {
         supervisor.finish_with_emergency(Instant::now() + Duration::from_secs(1), &source)
     });
     assert_eq!(result, (true, 1));
+}
+
+#[test]
+fn panic_report_keeps_the_utf8_prefix_without_invoking_payload_formatters() {
+    const TEXT: &str = concat!(
+        "012345678901234567890123456789012345678901234567890123456789",
+        "01234567890123456789012345678901234567890123456789012345678",
+        "🌐tail"
+    );
+    let prefix = &TEXT[..119];
+    assert_eq!(BoundedFailureMessage::from_text(TEXT).as_str(), prefix);
+    assert_eq!(super::panic_report(&TEXT).as_str(), prefix);
+    assert_eq!(super::panic_report(&TEXT.to_owned()).as_str(), prefix);
+    let suffix = "ignored";
+    assert_eq!(
+        BoundedFailureMessage::new(format_args!("{TEXT}{suffix}")).as_str(),
+        prefix
+    );
+    assert_eq!(
+        super::panic_report(&42_u32).as_str(),
+        "thread panicked with a non-string payload"
+    );
 }

@@ -216,33 +216,29 @@ pub(crate) enum RuntimeFailureClass {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BoundedFailureMessage {
     bytes: [u8; 120],
-    len: u16,
+    len: u8,
+    truncated: bool,
 }
 
 impl BoundedFailureMessage {
-    pub(crate) const REPORTING_FAILED: Self = Self::from_static("panic reporting failed");
+    const EMPTY: Self = Self {
+        bytes: [0; 120],
+        len: 0,
+        truncated: false,
+    };
 
-    pub(crate) const fn from_static(message: &'static str) -> Self {
-        let bytes = message.as_bytes();
-        let mut output = [0_u8; 120];
-        let mut index = 0;
-        while index < bytes.len() && index < output.len() {
-            output[index] = bytes[index];
-            index += 1;
+    fn from_text(text: &str) -> Self {
+        let mut message = Self::EMPTY;
+        if message.write_str(text).is_err() {
+            return Self::EMPTY;
         }
-        Self {
-            bytes: output,
-            len: index as u16,
-        }
+        message
     }
 
     pub(crate) fn new(arguments: fmt::Arguments<'_>) -> Self {
-        let mut message = Self {
-            bytes: [0; 120],
-            len: 0,
-        };
+        let mut message = Self::EMPTY;
         if message.write_fmt(arguments).is_err() {
-            return Self::REPORTING_FAILED;
+            return Self::from_text("panic reporting failed");
         }
         message
     }
@@ -260,15 +256,19 @@ impl BoundedFailureMessage {
 
 impl fmt::Write for BoundedFailureMessage {
     fn write_str(&mut self, value: &str) -> fmt::Result {
+        if self.truncated {
+            return Ok(());
+        }
         let available = self.bytes.len().saturating_sub(usize::from(self.len));
-        let copy_len = available.min(value.len());
+        let copy_len = value.floor_char_boundary(available);
+        self.truncated = copy_len < value.len();
         let end = usize::from(self.len) + copy_len;
         if let Some(destination) = self.bytes.get_mut(usize::from(self.len)..end) {
             let Some(source) = value.as_bytes().get(..copy_len) else {
                 return Err(fmt::Error);
             };
             destination.copy_from_slice(source);
-            self.len = u16::try_from(end).map_err(|_| fmt::Error)?;
+            self.len = u8::try_from(end).map_err(|_| fmt::Error)?;
             Ok(())
         } else {
             Err(fmt::Error)
@@ -958,19 +958,13 @@ pub(crate) fn immediate_exit(status: i32) -> ! {
 }
 
 fn panic_report(payload: &(dyn Any + Send)) -> BoundedFailureMessage {
-    let rendered = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(message) = payload.downcast_ref::<&str>() {
-            BoundedFailureMessage::new(format_args!("{message}"))
-        } else if let Some(message) = payload.downcast_ref::<String>() {
-            BoundedFailureMessage::new(format_args!("{message}"))
-        } else {
-            BoundedFailureMessage::from_static("thread panicked with a non-string payload")
-        }
-    }));
-    match rendered {
-        Ok(report) => report,
-        Err(_) => BoundedFailureMessage::REPORTING_FAILED,
-    }
+    // Never dispatch to the payload's formatter or destructor on this path.
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("thread panicked with a non-string payload");
+    BoundedFailureMessage::from_text(message)
 }
 
 const fn encode_shutdown(kind: u64, value: u64) -> u64 {
