@@ -66,7 +66,7 @@ impl AuditThreadRecord {
         self.forbidden_refcount_rmws
     }
 
-    #[cfg(feature = "authority-audit")]
+    #[cfg(any(test, feature = "authority-audit"))]
     pub(crate) fn allocation_authority_mask(&self) -> u64 {
         self.allocation_violations_by_authority
             .iter()
@@ -155,9 +155,13 @@ impl AuditSlotPayload<WorkerAuditIdentity, AuditThreadRecord> for AuditWorkerPay
             .0
             .lock()
             .map_err(|_| "worker audit record lock was poisoned")?;
-        if payload.identity.is_none() || payload.record.replace(record).is_some() {
+        if payload.identity != Some(record.identity) {
+            return Err("worker audit record identity mismatch");
+        }
+        if payload.record.is_some() {
             return Err("worker audit record was published twice");
         }
+        payload.record = Some(record);
         Ok(())
     }
 
@@ -276,6 +280,16 @@ impl WorkerAuditRegistry {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "authority-audit"))]
+    pub(crate) fn sealed_record(&self, slot: usize) -> Result<AuditThreadRecord, &'static str> {
+        self.slots
+            .get(slot)
+            .ok_or("worker audit slot is missing")?
+            .publication
+            .terminal_record()?
+            .ok_or("worker audit slot has no terminal record")
+    }
+
     pub(crate) fn abandon(&self, slot: usize) {
         #[cfg(any(test, feature = "authority-audit"))]
         if let Some(target) = self.slots.get(slot) {
@@ -311,3 +325,6 @@ impl WorkerAuditRegistry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,6 +5,8 @@ use super::{
 use crate::shutdown_publication::EmergencyFailureSource;
 use crossbeam_channel::RecvTimeoutError;
 use std::io;
+#[cfg(any(test, feature = "authority-audit"))]
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -229,6 +231,17 @@ impl ThreadSupervisor {
             };
             let terminal = thread_shutdown.begin_worker_termination(slot, role, outcome);
             terminal.complete(&mut resource, cleanup);
+            // Publish the cause and retire cleanup before touching a possibly
+            // blocked sink. The supervisor still owns the deadline until join.
+            #[cfg(any(test, feature = "authority-audit"))]
+            if audit_identity.is_some()
+                && begin_error.is_none()
+                && let Err(error) = report_worker_audit(&thread_shutdown, slot)
+            {
+                thread_shutdown.request_current_fatal(RuntimeFailure::fatal(format_args!(
+                    "{role:?} worker audit output failed: {error}"
+                )));
+            }
             drop(run_panic);
         });
         match handle {
@@ -299,17 +312,12 @@ impl ThreadSupervisor {
                 #[cfg(any(test, feature = "authority-audit"))]
                 match self.shutdown.audit_worker_records() {
                     Ok(records) => {
-                        emit_worker_audit_records(&records);
                         if let Some((identity, error)) = records.iter().find_map(|record| {
                             record
                                 .validate()
                                 .err()
                                 .map(|error| (record.identity, error))
                         }) {
-                            eprintln!(
-                                "worker audit aggregation failed for worker={} direction={:?}: {error}",
-                                identity.worker, identity.direction
-                            );
                             self.shutdown.request_current_fatal(RuntimeFailure::fatal(
                                 format_args!(
                                     "worker audit aggregation failed for worker={} direction={:?}: {error}",
@@ -320,7 +328,6 @@ impl ThreadSupervisor {
                         }
                     }
                     Err(error) => {
-                        eprintln!("worker audit aggregation failed: {error}");
                         self.shutdown
                             .request_current_fatal(RuntimeFailure::fatal(format_args!(
                                 "worker audit aggregation failed: {error}"
@@ -369,29 +376,24 @@ impl ThreadSupervisor {
     }
 }
 
-#[cfg(feature = "authority-audit")]
-fn emit_worker_audit_records(records: &[crate::authority::AuditThreadRecord]) {
-    for record in records {
-        eprintln!(
-            "authority-worker-evidence worker={} direction={:?} receive={} send={} completed={} allocations={} allocation_authority_mask=0x{:x} payload_copies={} endpoint_normalizations={} forbidden_authorities={} forbidden_rmws={} refcount_rmws={} violation={}",
-            record.identity.worker,
-            record.identity.direction,
-            record.receive_stage_count(),
-            record.send_stage_count(),
-            record.completed_packet_count(),
-            record.allocations,
-            record.allocation_authority_mask(),
-            record.payload_copies,
-            record.endpoint_normalizations,
-            record.forbidden_authority_acquisition_count(),
-            record.forbidden_shared_rmw_count(),
-            record.refcount_operation_count(),
-            record.violation_code,
-        );
-    }
-}
-
-#[cfg(all(test, not(feature = "authority-audit")))]
-fn emit_worker_audit_records(records: &[crate::authority::AuditThreadRecord]) {
-    let _records = records;
+#[cfg(any(test, feature = "authority-audit"))]
+fn report_worker_audit(controller: &ShutdownController, slot: usize) -> Result<(), &'static str> {
+    let record = controller.audit_workers.sealed_record(slot)?;
+    writeln!(
+        io::stderr().lock(),
+        "authority-worker-evidence worker={} direction={:?} receive={} send={} completed={} allocations={} allocation_authority_mask=0x{:x} payload_copies={} endpoint_normalizations={} forbidden_authorities={} forbidden_rmws={} refcount_rmws={} violation={}",
+        record.identity.worker,
+        record.identity.direction,
+        record.receive_stage_count(),
+        record.send_stage_count(),
+        record.completed_packet_count(),
+        record.allocations,
+        record.allocation_authority_mask(),
+        record.payload_copies,
+        record.endpoint_normalizations,
+        record.forbidden_authority_acquisition_count(),
+        record.forbidden_shared_rmw_count(),
+        record.refcount_operation_count(),
+        record.violation_code,
+    ).map_err(|_| "could not write worker audit evidence")
 }

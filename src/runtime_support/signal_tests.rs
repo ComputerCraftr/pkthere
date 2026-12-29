@@ -36,6 +36,8 @@ fn unix_signal_status() {
             ("startup-error", 1),
             ("blocked", 1),
             ("blocked-error", 1),
+            ("blocked-audit", 1),
+            ("audit", 0),
             ("report", 0),
             ("watchdog-panic", 1),
         ] {
@@ -62,7 +64,16 @@ fn unix_signal_status() {
             if signal == "blocked" {
                 assert!(result.output.stderr_lossy().contains("deadline enforced"));
             }
-            if signal == "blocked-error" {
+            if signal == "audit" {
+                let stderr = result.output.stderr_lossy();
+                assert_eq!(
+                    stderr
+                        .matches("authority-worker-evidence worker=0 direction=ClientToUpstream ")
+                        .count(),
+                    1
+                );
+            }
+            if matches!(signal, "blocked-error" | "blocked-audit") {
                 assert!(result.output.stdout_lossy().contains("deadline enforced"));
             }
             if signal == "watchdog-panic" {
@@ -81,6 +92,14 @@ fn run_probe(case: &str) -> ! {
     let (signal, stats) = case.split_once(':').unwrap();
     let (stats, _consumer) = Stats::bootstrap(1, stats.parse().unwrap()).unwrap();
     let (shutdown, events) = ShutdownController::bootstrap(2, stats.shutdown_wake()).unwrap();
+    if matches!(signal, "audit" | "blocked-audit") {
+        run_audit_probe(
+            ThreadSupervisor::new(Arc::clone(&shutdown), events),
+            shutdown,
+            stats.try_recorder(0).unwrap(),
+            signal == "blocked-audit",
+        );
+    }
     if matches!(
         signal,
         "blocked" | "blocked-error" | "report" | "watchdog-panic"
@@ -179,5 +198,53 @@ fn run_probe(case: &str) -> ! {
         shutdown.terminal_outcome(1),
         Some(crate::runtime_support::ThreadOutcome::Completed)
     );
+    process::exit(status);
+}
+
+fn run_audit_probe(
+    mut supervisor: ThreadSupervisor,
+    shutdown: Arc<ShutdownController>,
+    recorder: crate::stats::StatsRecorder,
+    blocked: bool,
+) -> ! {
+    if blocked {
+        // A lock taken by the joining thread itself would be reentrant.
+        let (ready, locked) = std::sync::mpsc::sync_channel(0);
+        std::thread::spawn(move || {
+            let _stream = std::io::stderr().lock();
+            ready.send(()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        });
+        locked.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    shutdown.request_graceful(0);
+    supervisor
+        .spawn_forwarder_with_stats(
+            super::ThreadRole::ClientWorker,
+            "audit-probe".to_owned(),
+            crate::authority::WorkerAuditIdentity {
+                worker: 0,
+                direction: crate::authority::AuditDirection::ClientToUpstream,
+            },
+            recorder,
+            |_| Ok(()),
+        )
+        .unwrap();
+    let (joined, status) = shutdown
+        .begin_supervision()
+        .unwrap()
+        .complete(|| supervisor.finish(Instant::now() + Duration::from_secs(1)));
+    assert_eq!(joined, !blocked);
+    assert_eq!(
+        shutdown.terminal_outcome(1),
+        Some(super::ThreadOutcome::Completed)
+    );
+    if blocked {
+        assert!(shutdown.primary_fatal_outcome().is_some());
+        println!("deadline enforced");
+        super::immediate_exit(status);
+    }
     process::exit(status);
 }
