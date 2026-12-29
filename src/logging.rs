@@ -10,6 +10,21 @@ static STDOUT_BROKEN: crate::authority::AuthorityAtomic<
     crate::authority::AtomicProtocolId::DiagnosticCounter,
 );
 
+#[cfg(all(test, unix, not(loom), not(miri)))]
+thread_local! {
+    pub(crate) static STREAM_ATTEMPT: std::cell::OnceCell<std::sync::mpsc::SyncSender<&'static str>> =
+        const { std::cell::OnceCell::new() };
+}
+
+#[cfg(all(test, unix, not(loom), not(miri)))]
+fn observe_stream_attempt(stream: &'static str) {
+    STREAM_ATTEMPT.with(|observer| {
+        if let Some(sender) = observer.get() {
+            sender.send(stream).unwrap();
+        }
+    });
+}
+
 #[doc(hidden)]
 pub(crate) const fn log_dir_label(c2u: bool) -> &'static str {
     if c2u { "c2u" } else { "u2c" }
@@ -23,6 +38,8 @@ pub(crate) fn emit_stdout(args: fmt::Arguments<'_>) {
         return;
     }
 
+    #[cfg(all(test, unix, not(loom), not(miri)))]
+    observe_stream_attempt("stdout");
     let mut stdout = io::stdout().lock();
     if let Err(e) = writeln!(stdout, "{args}")
         && e.kind() == io::ErrorKind::BrokenPipe
@@ -33,6 +50,8 @@ pub(crate) fn emit_stdout(args: fmt::Arguments<'_>) {
 
 #[doc(hidden)]
 pub(crate) fn emit_stderr(args: fmt::Arguments<'_>) {
+    #[cfg(all(test, unix, not(loom), not(miri)))]
+    observe_stream_attempt("stderr");
     if writeln!(io::stderr().lock(), "{args}").is_err() {
         // Stderr diagnostics are best-effort and must not affect forwarding.
     }

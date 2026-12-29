@@ -55,6 +55,35 @@ impl ThreadSupervisor {
         self.spawn_with_cleanup(role, name, None, (), move |()| run(), |()| {})
     }
 
+    /// Keep potentially blocking output on an existing supervised thread.
+    /// The join owner must stay free to enforce the shutdown deadline even
+    /// when another writer holds a stream lock or its reader stops draining.
+    pub(crate) fn spawn_watchdog(
+        &mut self,
+        started: Instant,
+        run: impl FnOnce(&ShutdownController) + Send + 'static,
+    ) -> io::Result<()> {
+        let shutdown = Arc::clone(&self.shutdown);
+        // Cleanup runs after the worker publishes its cause, including when
+        // the watchdog itself panics, and before its terminal becomes ready.
+        self.spawn_with_cleanup(
+            ThreadRole::Watchdog,
+            "watchdog".to_owned(),
+            None,
+            shutdown,
+            move |controller| {
+                run(controller);
+                Ok(())
+            },
+            move |controller| {
+                if let Some(outcome) = controller.primary_fatal_outcome() {
+                    log_error!("Fatal shutdown cause: {outcome:?}");
+                }
+                log_info!("Exiting, uptime {} seconds", started.elapsed().as_secs());
+            },
+        )
+    }
+
     pub(crate) fn spawn_forwarder_with_stats(
         &mut self,
         role: ThreadRole,

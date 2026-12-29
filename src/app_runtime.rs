@@ -604,18 +604,16 @@ fn spawn_background_threads(
     let cfg = Arc::clone(&runtime.cfg);
     let managers = runtime.sock_mgrs.clone();
     let states = runtime.flow_states.clone();
-    let shutdown = Arc::clone(&runtime.shutdown);
     let claims = runtime.flow_claims.clone();
-    supervisor.spawn(ThreadRole::Watchdog, "watchdog".to_string(), move || {
+    supervisor.spawn_watchdog(t_start, move |shutdown| {
         run_watchdog_thread(
             t_start,
             &cfg,
             &managers,
             &states,
-            &shutdown,
+            shutdown,
             claims.as_deref(),
         );
-        Ok(())
     })?;
     if runtime.cfg.reresolve_secs != 0
         && (runtime.cfg.reresolve_mode.allow_upstream()
@@ -684,10 +682,6 @@ pub(super) fn wait(mut runtime: AppRuntime, mut threads: RuntimeThreads, t_start
     }
     loop {
         if let Some(shutdown_transaction) = runtime.shutdown.begin_supervision() {
-            if let Some(outcome) = runtime.shutdown.primary_fatal_outcome() {
-                log_error!("Fatal shutdown cause: {outcome:?}");
-            }
-            log_info!("Exiting, uptime {} seconds", t_start.elapsed().as_secs());
             for flow_state in &runtime.flow_states {
                 flow_state.invalidate_maintenance_schedule();
             }
