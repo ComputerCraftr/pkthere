@@ -14,7 +14,7 @@ const APPROVED_CI_ACTIONS: &[&str] = &[
     "docker/build-push-action@v7",
     "docker/setup-buildx-action@v4",
     "dtolnay/rust-toolchain@v1",
-    "vmactions/freebsd-vm@v1.5.2",
+    "vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b",
 ];
 
 fn active(step: &Value) -> bool {
@@ -94,7 +94,7 @@ pub(super) fn unauthorized_process_count(workflow: &Value) -> usize {
                     let command = command.trim();
                     !command.starts_with("python -m ci.pkthere_ci ")
                         && !command.starts_with("python3 -m ci.pkthere_ci ")
-                        && !command.starts_with("python3.13 -m ci.pkthere_ci ")
+                        && !command.starts_with("python3.13 -B -m ci.pkthere_ci ")
                 })
                 .count();
             let unauthorized_prepare = step
@@ -102,8 +102,9 @@ pub(super) fn unauthorized_process_count(workflow: &Value) -> usize {
                 .and_then(|configuration| configuration.get("prepare"))
                 .and_then(Value::as_str)
                 .is_some_and(|prepare| {
-                    step.get("uses").and_then(Value::as_str) != Some("vmactions/freebsd-vm@v1.5.2")
-                        || prepare != "/bin/sh .github/scripts/prepare_freebsd_ci.sh v1"
+                    step.get("uses").and_then(Value::as_str)
+                        != Some("vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b")
+                        || prepare != "pkg install -y bash git python313 rust"
                 });
             unauthorized_runs + usize::from(unauthorized_prepare)
         })
@@ -406,23 +407,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .collect::<Vec<_>>();
     assert_eq!(releases, ["14.4", "15.1"]);
 
-    let environment = freebsd
-        .get("env")
-        .and_then(Value::as_mapping)
-        .expect("FreeBSD Cargo cache environment");
-    for (name, suffix) in [
-        ("CARGO_HOME", "cargo-home"),
-        ("CARGO_TARGET_DIR", "target"),
-        ("PKTHERE_AUTHORITY_TARGET_DIR", "authority-target"),
-    ] {
-        let value = environment
-            .get(Value::from(name))
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("missing FreeBSD cache environment {name}"));
-        assert!(value.starts_with(".freebsd-cache/${{ matrix.release }}/"));
-        assert!(value.ends_with(suffix));
-    }
-
+    assert!(freebsd.get("env").is_none());
     let restore = named_step(workflow, "freebsd", "Restore FreeBSD Cargo cache");
     assert_eq!(
         restore.get("uses").and_then(Value::as_str),
@@ -435,7 +420,9 @@ fn assert_freebsd_workflow(workflow: &Value) {
     );
     assert_eq!(
         save.get("if").and_then(Value::as_str),
-        Some("always() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'")
+        Some(
+            "success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'"
+        )
     );
     for cache_step in [restore, save] {
         let cache = cache_step
@@ -444,15 +431,17 @@ fn assert_freebsd_workflow(workflow: &Value) {
             .expect("FreeBSD Cargo cache configuration");
         assert_eq!(
             cache.get(Value::from("path")).and_then(Value::as_str),
-            Some(".freebsd-cache/${{ matrix.release }}")
+            Some(".freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate")
         );
         let key = cache
             .get(Value::from("key"))
             .and_then(Value::as_str)
             .expect("FreeBSD Cargo cache key");
-        assert!(key.contains("freebsd-${{ matrix.release }}-rust-v1-"));
-        assert!(key.contains("hashFiles('Cargo.lock')"));
-        assert!(key.contains("github.sha"));
+        assert_eq!(
+            key,
+            "freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}"
+        );
+        assert!(!cache.contains_key(Value::from("restore-keys")));
     }
 
     let lifecycle = named_step(
@@ -462,7 +451,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     );
     assert_eq!(
         lifecycle.get("uses").and_then(Value::as_str),
-        Some("vmactions/freebsd-vm@v1.5.2")
+        Some("vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b")
     );
     let configuration = lifecycle
         .get("with")
@@ -482,21 +471,16 @@ fn assert_freebsd_workflow(workflow: &Value) {
     );
     assert_eq!(
         configuration
-            .get(Value::from("cache-after-prepare"))
+            .get(Value::from("disable-cache"))
             .and_then(Value::as_bool),
         Some(true)
     );
-    assert_eq!(
-        configuration
-            .get(Value::from("envs"))
-            .and_then(Value::as_str),
-        Some("CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR")
-    );
+    assert!(!configuration.contains_key(Value::from("envs")));
     let prepare = configuration
         .get(Value::from("prepare"))
         .and_then(Value::as_str)
         .expect("FreeBSD package preparation");
-    assert_eq!(prepare, "/bin/sh .github/scripts/prepare_freebsd_ci.sh v1");
+    assert_eq!(prepare, "pkg install -y bash git python313 rust");
     let command = configuration
         .get(Value::from("run"))
         .and_then(Value::as_str)
@@ -508,7 +492,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
     assert!(
         command
             .trim()
-            .starts_with("python3.13 -m ci.pkthere_ci platform-ci-vm")
+            .starts_with("python3.13 -B -m ci.pkthere_ci platform-ci-vm")
     );
     assert!(command.contains("--result freebsd-${{ matrix.release }}.result.json"));
     for forbidden in [
@@ -549,10 +533,23 @@ fn assert_freebsd_workflow(workflow: &Value) {
         verification.get("if").and_then(Value::as_str),
         Some("always()")
     );
+    let position = |item: &Value| {
+        steps(freebsd)
+            .iter()
+            .position(|step| step == item)
+            .expect("workflow step")
+    };
+    assert!(position(restore) < position(lifecycle));
+    assert!(position(lifecycle) < position(verification));
+    assert!(position(verification) < position(save));
+    assert!(command.contains("--guest-release ${{ matrix.release }}"));
     let verification_command = verification
         .get("run")
         .and_then(Value::as_str)
         .expect("FreeBSD result verification command");
+    for operation in [command, verification_command] {
+        assert!(operation.contains("--cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"));
+    }
     assert!(verification_command.contains("-m ci.pkthere_ci platform-ci-result"));
     assert!(verification_command.contains("--result freebsd-${{ matrix.release }}.result.json"));
 }

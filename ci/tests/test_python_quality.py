@@ -33,15 +33,26 @@ class SharedPythonQualityTests(unittest.TestCase):
             "tools/other.py",
             "manifest.toml",
             "build.yml",
-            "guest.zsh",
         )
-        with_stub = ("a/b/c/d/new stub.pyi", *paths, "extra.yaml", "nested.x.py.bak")
+        with_stub = (
+            "a/b/c/d/new stub.pyi",
+            *paths,
+            "guest.zsh",
+            "extra.yaml",
+            "nested.x.py.bak",
+        )
         inventory = QualityInventory.from_paths(with_stub)
         self.assertEqual(inventory.python, (with_stub[0], paths[1]))
         self.assertEqual(inventory.yaml, (paths[3], "extra.yaml"))
         self.assertEqual(inventory.rust, (paths[0],))
-        self.assertEqual(inventory.shell, (paths[4],))
+        self.assertEqual(inventory.shell, ("guest.zsh",))
         self.assertEqual(inventory.toml, (paths[2],))
+        no_shell = QualityInventory.from_paths(paths)
+        self.assertFalse(no_shell.shell)
+        planned = quality_commands(ROOT, no_shell, python=sys.executable)
+        self.assertFalse(any("shell" in command.label.lower() for command in planned))
+        with self.assertRaisesRegex(RuntimeError, "duplicate"):
+            QualityInventory.from_paths((*with_stub, "guest.zsh"))
         for path in paths:
             with self.subTest(path=path), self.assertRaisesRegex(RuntimeError, "empty"):
                 QualityInventory.from_paths(tuple(p for p in paths if p != path))

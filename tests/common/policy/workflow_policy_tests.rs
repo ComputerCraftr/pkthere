@@ -51,7 +51,7 @@ jobs:
           run: cargo test --workspace
       - uses: example/action@v1
         with:
-          run: python3.13 -m ci.pkthere_ci platform-ci-vm
+          run: python3.13 -B -m ci.pkthere_ci platform-ci-vm
       - uses: example/action@v1
         with:
           prepare: pkg install -y rust

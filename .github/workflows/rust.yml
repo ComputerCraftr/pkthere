@@ -405,10 +405,6 @@ jobs:
     name: FreeBSD ${{ matrix.release }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      CARGO_HOME: .freebsd-cache/${{ matrix.release }}/cargo-home
-      CARGO_TARGET_DIR: .freebsd-cache/${{ matrix.release }}/target
-      PKTHERE_AUTHORITY_TARGET_DIR: .freebsd-cache/${{ matrix.release }}/authority-target
     strategy:
       fail-fast: false
       matrix:
@@ -427,34 +423,24 @@ jobs:
         id: freebsd-cargo-cache
         uses: actions/cache/restore@v6
         with:
-          path: .freebsd-cache/${{ matrix.release }}
-          key: >-
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-
-            freebsd-${{ matrix.release }}-rust-v1-
+          path: .freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate
+          key: freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}
 
       - name: Run canonical FreeBSD platform lifecycle
-        uses: vmactions/freebsd-vm@v1.5.2
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
         with:
           release: ${{ matrix.release }}
           sync: rsync
           copyback: true
-          cache-after-prepare: true
-          envs: CARGO_HOME CARGO_TARGET_DIR PKTHERE_AUTHORITY_TARGET_DIR
-          prepare: /bin/sh .github/scripts/prepare_freebsd_ci.sh v1
+          disable-cache: true
+          # The base guest has pkg but no Python interpreter.
+          prepare: pkg install -y bash git python313 rust
           run: >-
-            python3.13 -m ci.pkthere_ci platform-ci-vm
+            python3.13 -B -m ci.pkthere_ci platform-ci-vm
+            --guest-release ${{ matrix.release }}
+            --cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
             --log freebsd-${{ matrix.release }}.log
             --result freebsd-${{ matrix.release }}.result.json
-
-      - name: Save FreeBSD Cargo cache
-        if: always() && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: .freebsd-cache/${{ matrix.release }}
-          key: >-
-            freebsd-${{ matrix.release }}-rust-v1-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
 
       - name: Upload FreeBSD socket reality evidence
         if: always()
@@ -470,5 +456,14 @@ jobs:
         if: always()
         run: >-
           python3 -m ci.pkthere_ci platform-ci-result
+          --guest-release ${{ matrix.release }}
+          --cache-state ${{ steps.freebsd-cargo-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
           --log freebsd-${{ matrix.release }}-result-check.log
           --result freebsd-${{ matrix.release }}.result.json
+
+      - name: Save FreeBSD Cargo cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .freebsd-cache/cargo/registry/cache/index.crates.io-*/*.crate
+          key: freebsd-${{ matrix.release }}-amd64-crates-v2-${{ hashFiles('Cargo.lock') }}

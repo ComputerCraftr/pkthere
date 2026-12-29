@@ -12,8 +12,9 @@ from verified_tooling.git_support import commit_policy
 from verified_tooling.process import python_process
 
 from .command_runner import exception_details, exception_exit_code
+from .freebsd_guest import guest_build, verify_copyback
 from .macos_profile import SUPPORTED_TARGETS
-from .runner import TestRunner
+from .runner import ROOT, TestRunner
 
 
 def parse_args() -> argparse.Namespace:
@@ -50,6 +51,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target", choices=sorted(SUPPORTED_TARGETS))
     parser.add_argument("--app-bin", type=Path)
     parser.add_argument("--privileged-app-bin", type=Path)
+    parser.add_argument("--guest-release")
+    parser.add_argument("--cache-state", choices=("hit", "miss"))
     parser.add_argument("--result", type=Path)
     parser.add_argument(
         "--evidence-dir",
@@ -111,15 +114,28 @@ def main() -> None:
     elif args.command == "platform-ci-vm":
         if args.result is None:
             raise RuntimeError("platform-ci-vm requires --result")
-        runner.platform_ci_vm(
-            args.result,
-            app_bin=args.app_bin,
-            privileged_app_bin=args.privileged_app_bin,
-        )
+        if not args.guest_release or not args.cache_state:
+            raise RuntimeError(
+                "platform-ci-vm requires --guest-release and --cache-state"
+            )
+        with guest_build(
+            ROOT, runner.runner, args.guest_release, cache_hit=args.cache_state == "hit"
+        ) as guest:
+            runner.platform_environment.update(guest.environment)
+            if runner.platform_ci_vm(
+                args.result,
+                app_bin=args.app_bin,
+                privileged_app_bin=args.privileged_app_bin,
+            ):
+                guest.collect()
     elif args.command == "platform-ci-result":
         if args.result is None:
             raise RuntimeError("platform-ci-result requires --result")
         runner.verify_platform_ci_result(args.result)
+        if args.cache_state == "miss":
+            if not args.guest_release:
+                raise RuntimeError("cache verification requires --guest-release")
+            verify_copyback(ROOT, args.guest_release)
     elif args.command == "native":
         runner.native()
     elif args.command == "authority-audit":

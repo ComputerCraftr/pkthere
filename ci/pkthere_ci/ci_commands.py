@@ -43,20 +43,24 @@ class QualityInventory:
     def from_paths(cls, paths: tuple[str, ...]) -> QualityInventory:
         """Partition one Git result while preserving the order of each tool's inputs."""
 
-        def required(label: str, *extensions: str) -> tuple[str, ...]:
+        def select(
+            label: str, *extensions: str, optional: bool = False
+        ) -> tuple[str, ...]:
             files = tuple(path for path in paths if path.endswith(extensions))
-            if not files:
+            if not files and not optional:
                 raise RuntimeError(f"candidate {label} inventory is empty")
             if len(set(files)) != len(files):
                 raise RuntimeError(f"duplicate candidate {label} input")
             return files
 
         return cls(
-            rust=required("Rust", ".rs"),
-            python=required("Python", ".py", ".pyi"),
-            toml=required("TOML", ".toml"),
-            yaml=required("YAML", ".yml", ".yaml"),
-            shell=required("shell", ".sh", ".bash", ".dash", ".ksh", ".zsh"),
+            rust=select("Rust", ".rs"),
+            python=select("Python", ".py", ".pyi"),
+            toml=select("TOML", ".toml"),
+            yaml=select("YAML", ".yml", ".yaml"),
+            shell=select(
+                "shell", ".sh", ".bash", ".dash", ".ksh", ".zsh", optional=True
+            ),
         )
 
 
@@ -305,6 +309,30 @@ def quality_commands(
                 ),
             )
         )
+    if inventory.shell:
+        commands.extend(
+            (
+                CommandSpec(
+                    "Check shell scripts", ("shellcheck", "-x", *inventory.shell)
+                ),
+                CommandSpec(
+                    "Check shell formatting",
+                    (
+                        "docker",
+                        "run",
+                        "--rm",
+                        "-v",
+                        f"{root}:/work",
+                        "-w",
+                        "/work",
+                        tools.shfmt_image,
+                        "-d",
+                        "-ci",
+                        *inventory.shell,
+                    ),
+                ),
+            )
+        )
     commands.extend(
         (
             CommandSpec(
@@ -331,23 +359,6 @@ def quality_commands(
                     "--check",
                     "--",
                     *inventory.yaml,
-                ),
-            ),
-            CommandSpec("Check shell scripts", ("shellcheck", "-x", *inventory.shell)),
-            CommandSpec(
-                "Check shell formatting",
-                (
-                    "docker",
-                    "run",
-                    "--rm",
-                    "-v",
-                    f"{root}:/work",
-                    "-w",
-                    "/work",
-                    tools.shfmt_image,
-                    "-d",
-                    "-ci",
-                    *inventory.shell,
                 ),
             ),
             CommandSpec(

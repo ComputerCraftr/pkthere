@@ -333,7 +333,7 @@ class TestRunner:
         *,
         app_bin: Path | None = None,
         privileged_app_bin: Path | None = None,
-    ) -> None:
+    ) -> bool:
         """Preserve expected VM suite failures for host-side verification."""
         payload: dict[str, object]
         try:
@@ -360,6 +360,7 @@ class TestRunner:
         result_file = _workspace_path(result_file)
         result_file.parent.mkdir(parents=True, exist_ok=True)
         result_file.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        return payload["success"] is True
 
     @staticmethod
     def verify_platform_ci_result(result_file: Path) -> None:
@@ -376,6 +377,15 @@ class TestRunner:
         if payload.get("schema") != PLATFORM_RESULT_SCHEMA:
             raise RuntimeError("platform CI result has an unsupported schema")
         if payload.get("success") is True:
+            if (
+                payload.get("failures") != []
+                or payload.get("message") != ""
+                or "failure_type" not in payload
+                or payload["failure_type"] is not None
+            ):
+                raise RuntimeError(
+                    "platform CI success has missing or conflicting evidence"
+                )
             return
         failure_type = payload.get("failure_type")
         message = payload.get("message")

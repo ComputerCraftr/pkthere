@@ -14,6 +14,7 @@ from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS, DOCKER_CONTROL_TIMEOUT_SECON
 WORKSPACE_SOURCE_EXCLUDED_PARTS = frozenset(
     {
         ".artifacts",
+        ".freebsd-cache",
         ".git",
         ".mypy_cache",
         ".ruff_cache",
