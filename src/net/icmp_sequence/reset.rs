@@ -6,15 +6,12 @@ use super::{
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-#[inline]
-pub(super) fn cache_from_windows(
-    transmit: &TransmitSequenceState,
-    reply_icmp_seq: u16,
-) -> IcmpSequenceCache {
-    IcmpSequenceCache {
-        generation: transmit.generation,
-        reply_icmp_seq,
-        transmit_session: None,
+impl IcmpSequenceCache {
+    pub(super) fn empty(reply_icmp_seq: u16) -> Self {
+        Self {
+            reply_icmp_seq,
+            transmit_session: None,
+        }
     }
 }
 
@@ -123,7 +120,7 @@ fn reset_locked_sequence_pair(
 ) -> io::Result<()> {
     preflight_sequence_generations([client.transmit.generation, upstream.transmit.generation])?;
 
-    let client_generation = reset_sequence_windows(
+    reset_sequence_windows(
         debug_packets,
         client.generation_authority,
         client.reply_sequence,
@@ -136,7 +133,6 @@ fn reset_locked_sequence_pair(
         client.reply_sequence,
         client.receive,
         client.cache,
-        client_generation,
         initial,
     )?;
     reset_sequence_windows(
@@ -171,7 +167,6 @@ pub(super) fn seed_receive_window(
     >,
     state: &mut ReceiveSequenceState,
     cache: &mut IcmpSequenceCache,
-    generation: u64,
     initial: Option<&IcmpPayloadMeta>,
 ) -> io::Result<()> {
     let Some(initial) = initial else {
@@ -191,7 +186,6 @@ pub(super) fn seed_receive_window(
     state.replay_bitmap = replay_bitmap;
     result?;
     reply_sequence.store(u32::from(initial.seq()), Ordering::Release);
-    cache.generation = generation;
     cache.reply_icmp_seq = initial.seq();
     Ok(())
 }
@@ -220,7 +214,6 @@ pub(super) fn reset_sequence_windows(
         session.retire();
     }
     transmit.transmit_sessions.clear();
-    receive.generation = generation;
     reply_sequence.store(0, Ordering::Release);
     receive.receive_session_id = None;
     receive.replay_highest = None;
@@ -229,7 +222,7 @@ pub(super) fn reset_sequence_windows(
     // Both directional authorities are fully reset before the generation is
     // released to worker caches.
     generation_authority.store(generation, Ordering::Release);
-    *cache = cache_from_windows(transmit, 0);
+    *cache = IcmpSequenceCache::empty(0);
 
     Ok(generation)
 }

@@ -1,23 +1,15 @@
 use super::{
     IcmpPayloadMeta, IcmpSequenceCache, OutboundRequestSequence, RekeyRequired,
-    SharedIcmpSequenceState, claim_prepared_outbound_session, install_outbound_request_session,
-    publish_outbound_request_seq,
+    SharedIcmpSequenceState, claim_prepared_outbound_session, installation::PendingInstallation,
+    lookup_outbound_request_session, publish_outbound_request_seq,
 };
 use crate::net::framing_shim::SessionId;
 use std::io;
-use std::sync::atomic::Ordering;
 
 impl IcmpSequenceCache {
     #[inline]
     pub(crate) fn replace_from_shared_snapshot(&mut self, shared: &SharedIcmpSequenceState) {
-        let transmit = crate::runtime_support::lock_authority_or_shutdown(
-            &shared.transmit,
-            "ICMP transmit sequence",
-        );
-        *self = super::reset::cache_from_windows(
-            &transmit,
-            shared.reply_icmp_seq.load(Ordering::Acquire) as u16,
-        );
+        *self = shared.cache();
     }
 }
 
@@ -94,10 +86,17 @@ pub(crate) fn reset_sequence_state_and_seed_receive(
         &shared.reply_icmp_seq,
         &mut receive,
         cache,
-        generation,
         initial,
     )?;
     Ok(generation)
+}
+
+pub(crate) fn install_outbound_request_session(
+    shared: &SharedIcmpSequenceState,
+    cache: &mut IcmpSequenceCache,
+    session_id: SessionId,
+) -> Result<(), RekeyRequired> {
+    lookup_outbound_request_session(shared, cache, session_id).or_else(PendingInstallation::install)
 }
 
 pub(crate) fn reserve_outbound_request_seq<'cache>(

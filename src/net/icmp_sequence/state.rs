@@ -2,7 +2,7 @@ use super::{
     DataSequenceEvidenceState, IcmpSequenceCache, MAX_TRACKED_RECEIVE_SESSIONS,
     MAX_TRACKED_TRANSMIT_SESSIONS, NEXT_SEQUENCE_AUTHORITY_ID, REPLAY_WINDOW_WORDS,
     ReceiveSequenceState, SequenceRejectionCounters, SessionId, SharedIcmpSequenceState,
-    TransmitSequenceState, cache_from_windows,
+    TransmitSequenceState,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -43,7 +43,6 @@ impl SharedIcmpSequenceState {
             ),
             receive: crate::authority::AuthorityMutex::new(
                 ReceiveSequenceState {
-                    generation: 1,
                     receive_session_id: None,
                     replay_highest: None,
                     replay_bitmap: [0; REPLAY_WINDOW_WORDS],
@@ -76,14 +75,7 @@ impl SharedIcmpSequenceState {
 
     #[inline]
     pub(crate) fn cache(&self) -> IcmpSequenceCache {
-        let transmit = crate::runtime_support::lock_authority_or_shutdown(
-            &self.transmit,
-            "ICMP transmit sequence",
-        );
-        cache_from_windows(
-            &transmit,
-            self.reply_icmp_seq.load(Ordering::Acquire) as u16,
-        )
+        IcmpSequenceCache::empty(self.reply_icmp_seq.load(Ordering::Acquire) as u16)
     }
 
     pub(crate) fn rejection_counters(&self) -> SequenceRejectionCounters {

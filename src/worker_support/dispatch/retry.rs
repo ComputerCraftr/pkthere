@@ -173,7 +173,7 @@ pub(crate) fn retry_due_upstream_negotiation(
     let Some(lease) = pending_lease else {
         return Ok(false);
     };
-    if let Err(missing) = crate::net::icmp_sequence::load_installed_outbound_session(
+    if let Err(missing) = crate::net::icmp_sequence::lookup_outbound_request_session(
         sequence_state,
         sequence_cache,
         lease.session_id,
@@ -181,11 +181,7 @@ pub(crate) fn retry_due_upstream_negotiation(
         // Keep the transaction leased through installation. Otherwise maintenance
         // can retire it in the gap and the late install resurrects a dead window.
         drop(stable_permit);
-        let installed = crate::net::icmp_sequence::install_outbound_request_session(
-            sequence_state,
-            sequence_cache,
-            missing.session_id,
-        );
+        let installed = missing.install();
         release_unsequenced_control_or_fatal(context, lease, sequence_state);
         installed.map_err(io::Error::other)?;
         return Ok(true);

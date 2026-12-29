@@ -36,8 +36,9 @@ pub(crate) use reservation::{
 mod test_support;
 #[cfg(test)]
 pub(crate) use test_support::{
-    publish_outbound_request_through, reserve_and_publish_outbound_request_seq,
-    reserve_outbound_request_seq, reset_sequence_state, reset_sequence_state_and_seed_receive,
+    install_outbound_request_session, publish_outbound_request_through,
+    reserve_and_publish_outbound_request_seq, reserve_outbound_request_seq, reset_sequence_state,
+    reset_sequence_state_and_seed_receive,
 };
 
 type ProductionCompletionCore = send_completion::SendCompletionCore<
@@ -48,6 +49,8 @@ type ProductionCompletionCore = send_completion::SendCompletionCore<
 >;
 
 struct TransmitSequenceWindow {
+    authority_id: u64,
+    generation: u64,
     session_id: SessionId,
     latest_published_seq:
         crate::authority::AuthorityAtomic<crate::authority::tags::ProtocolTransmit, AtomicU32>,
@@ -57,8 +60,10 @@ struct TransmitSequenceWindow {
 }
 
 impl TransmitSequenceWindow {
-    fn new(session_id: SessionId, authority_flow: u64) -> Self {
+    fn new(session_id: SessionId, authority_flow: u64, generation: u64) -> Self {
         Self {
+            authority_id: authority_flow,
+            generation,
             session_id,
             latest_published_seq: crate::authority::AuthorityAtomic::new_u32(
                 UNPUBLISHED_SEQUENCE,
@@ -76,6 +81,16 @@ impl TransmitSequenceWindow {
                 crate::authority::AtomicProtocolId::TransmitCompletion,
             ),
         }
+    }
+
+    // Exhaustion still owns the exact window. Reservation reports rekey
+    // through its normal typed error until the handoff retires the window.
+    fn installed(&self) -> bool {
+        matches!(
+            self.status(),
+            send_completion::TransmitSessionStatus::Active
+                | send_completion::TransmitSessionStatus::Exhausted
+        )
     }
 
     fn allocated(&self) -> u32 {
@@ -373,7 +388,6 @@ struct TransmitSequenceState {
 }
 
 struct ReceiveSequenceState {
-    generation: u64,
     receive_session_id: Option<SessionId>,
     replay_highest: Option<u64>,
     replay_bitmap: [u64; REPLAY_WINDOW_WORDS],
@@ -398,9 +412,30 @@ pub(crate) struct SharedIcmpSequenceState {
 }
 
 pub(crate) struct IcmpSequenceCache {
-    pub(crate) generation: u64,
     pub(crate) reply_icmp_seq: u16,
     transmit_session: Option<Arc<TransmitSequenceWindow>>,
+}
+
+impl IcmpSequenceCache {
+    // Receive-side observations never rebind a cached transmit window.
+    fn window_for(
+        &self,
+        shared: &SharedIcmpSequenceState,
+        id: SessionId,
+    ) -> Option<&TransmitSequenceWindow> {
+        self.transmit_session
+            .as_deref()
+            .filter(|window| window.authority_id == shared.authority_id && window.session_id == id)
+    }
+
+    fn current_window(
+        &self,
+        shared: &SharedIcmpSequenceState,
+        id: SessionId,
+    ) -> Option<&TransmitSequenceWindow> {
+        self.window_for(shared, id)
+            .filter(|window| window.generation == shared.generation.load(Ordering::Acquire))
+    }
 }
 
 #[must_use = "reserved ICMP sequence ownership must be transferred or cancelled"]
@@ -628,19 +663,13 @@ pub(crate) fn outbound_session_requires_rekey(
     cache: &IcmpSequenceCache,
     session_id: SessionId,
 ) -> bool {
-    if cache.generation == shared.generation.load(Ordering::Acquire)
-        && let Some(session) = cache
-            .transmit_session
-            .as_ref()
-            .filter(|session| session.session_id == session_id)
-    {
+    if let Some(session) = cache.current_window(shared, session_id) {
         return session.status() != send_completion::TransmitSessionStatus::Active;
     }
     shared.outbound_session_requires_rekey(session_id)
 }
 
 mod reset;
-use reset::cache_from_windows;
 #[cfg(test)]
 use reset::preflight_sequence_generations;
 pub(crate) use reset::reset_sequence_pair_for_client_lock;
@@ -717,85 +746,8 @@ impl std::fmt::Display for OutboundSessionNotInstalled {
 
 impl std::error::Error for OutboundSessionNotInstalled {}
 
-/// Refreshes the worker-owned transmit-session cache before a socket I/O lane
-/// is acquired. Session-window allocation is a cold publication path and must
-/// never occur while the destination socket authority is held.
-pub(crate) fn install_outbound_request_session(
-    shared: &SharedIcmpSequenceState,
-    cache: &mut IcmpSequenceCache,
-    session_id: SessionId,
-) -> Result<(), RekeyRequired> {
-    if cache.generation == shared.generation.load(Ordering::Acquire)
-        && cache
-            .transmit_session
-            .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
-    {
-        return Ok(());
-    }
-    let prepared_session = Arc::new(TransmitSequenceWindow::new(session_id, shared.authority_id));
-    let mut state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.transmit,
-        "ICMP transmit sequence",
-    );
-    let session = match state
-        .transmit_sessions
-        .iter()
-        .find(|session| session.session_id == session_id)
-        .cloned()
-    {
-        Some(session) => session,
-        None => {
-            if state.transmit_sessions.len() == MAX_TRACKED_TRANSMIT_SESSIONS {
-                if let Some(index) = state.transmit_sessions.iter().position(|session| {
-                    session.status() != send_completion::TransmitSessionStatus::Active
-                }) {
-                    state.transmit_sessions.swap_remove(index).retire();
-                } else {
-                    return Err(RekeyRequired { session_id });
-                }
-            }
-            let session = prepared_session;
-            state.transmit_sessions.push(Arc::clone(&session));
-            session
-        }
-    };
-    cache.generation = state.generation;
-    cache.transmit_session = Some(session);
-    Ok(())
-}
-
-/// Refreshes a worker cache from an already installed transmit session.
-/// This path never constructs protocol storage and is safe beneath a stable
-/// flow permit; session construction is owned by
-/// [`install_outbound_request_session`] before that permit is acquired.
-pub(crate) fn load_installed_outbound_session(
-    shared: &SharedIcmpSequenceState,
-    cache: &mut IcmpSequenceCache,
-    session_id: SessionId,
-) -> Result<(), OutboundSessionNotInstalled> {
-    if cache.generation == shared.generation.load(Ordering::Acquire)
-        && cache
-            .transmit_session
-            .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
-    {
-        return Ok(());
-    }
-    let state = crate::runtime_support::lock_authority_or_shutdown(
-        &shared.transmit,
-        "ICMP transmit sequence",
-    );
-    let session = state
-        .transmit_sessions
-        .iter()
-        .find(|session| session.session_id == session_id)
-        .cloned()
-        .ok_or(OutboundSessionNotInstalled { session_id })?;
-    cache.generation = state.generation;
-    cache.transmit_session = Some(session);
-    Ok(())
-}
+mod installation;
+pub(crate) use installation::{load_installed_outbound_session, lookup_outbound_request_session};
 
 /// Reserves from an already prepared worker cache. This is the only request
 /// allocator used while a destination socket lane is held.
@@ -804,22 +756,15 @@ pub(crate) fn claim_prepared_outbound_session<'cache>(
     cache: &'cache IcmpSequenceCache,
     session_id: SessionId,
 ) -> Result<PreparedOutboundSession<'cache>, OutboundSessionNotInstalled> {
-    let exact_session = cache
-        .transmit_session
-        .as_ref()
-        .filter(|session| session.session_id == session_id);
+    let session = cache
+        .window_for(shared, session_id)
+        .ok_or(OutboundSessionNotInstalled { session_id })?;
     let generation = crate::atomic_core::PreparedSessionGeneration::claim(
         &shared.generation,
-        cache.generation,
-        exact_session.is_some(),
+        session.generation,
+        session.installed(),
     )
     .ok_or(OutboundSessionNotInstalled { session_id })?;
-    let session = cache
-        .transmit_session
-        .as_ref()
-        .filter(|session| session.session_id == session_id)
-        .map(Arc::as_ref)
-        .ok_or(OutboundSessionNotInstalled { session_id })?;
     Ok(PreparedOutboundSession::new(
         shared, session, generation, session_id,
     ))
@@ -830,12 +775,9 @@ pub(crate) fn outbound_request_session_is_prepared(
     cache: &IcmpSequenceCache,
     session_id: SessionId,
 ) -> bool {
-    let generation = shared.generation.load(Ordering::Acquire);
-    cache.generation == generation
-        && cache
-            .transmit_session
-            .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
+    cache
+        .current_window(shared, session_id)
+        .is_some_and(TransmitSequenceWindow::installed)
 }
 
 pub(crate) fn publish_outbound_request_seq(
@@ -882,7 +824,6 @@ pub(crate) fn current_reply_seq(
     cache: &mut IcmpSequenceCache,
 ) -> u16 {
     let sequence = shared.reply_icmp_seq.load(Ordering::Acquire) as u16;
-    cache.generation = shared.generation.load(Ordering::Acquire);
     cache.reply_icmp_seq = sequence;
     sequence
 }

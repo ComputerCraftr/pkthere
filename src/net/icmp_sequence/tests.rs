@@ -346,7 +346,7 @@ fn negotiating_candidates_own_independent_sequence_spaces() {
 
 #[test]
 fn ordinary_data_completion_has_no_deferred_control_work() {
-    let window = TransmitSequenceWindow::new(SessionId::for_tests(), 0);
+    let window = TransmitSequenceWindow::new(SessionId::for_tests(), 0, 1);
     let sequence = window.reserve().expect("reserve sequence");
     window
         .reserve_data(sequence)
@@ -863,4 +863,92 @@ fn transactional_lock_initialization_preserves_the_first_data_replay_claim() {
     let next_data = IcmpPayloadMeta::new(1, 2, 38, session, None);
     admit_inbound_sequence(false, &state, &next_data, None)
         .expect("the next sequence remains admissible");
+}
+
+#[test]
+fn pool_binding_rejects_a_foreign_owner_with_identical_session_and_generation() {
+    let first = SharedIcmpSequenceState::new();
+    let second = SharedIcmpSequenceState::new();
+    let session = SessionId::for_tests();
+    let mut cache = first.cache();
+    install_outbound_request_session(&first, &mut cache, session).unwrap();
+    assert!(claim_prepared_outbound_session(&second, &cache, session).is_err());
+    assert!(!super::outbound_request_session_is_prepared(
+        &second, &cache, session
+    ));
+    assert!(super::load_installed_outbound_session(&second, &mut cache, session).is_err());
+    let mut other = second.cache();
+    install_outbound_request_session(&second, &mut other, session).unwrap();
+    super::load_installed_outbound_session(&second, &mut cache, session).unwrap();
+    let reserved = reserve_outbound_request_seq(&second, &mut cache, session).unwrap();
+    assert_eq!(reserved.sequence(), 0);
+    drop(reserved);
+    assert_eq!(
+        reserve_outbound_request_seq(&second, &mut other, session)
+            .unwrap()
+            .sequence(),
+        1
+    );
+    assert_eq!(
+        reserve_outbound_request_seq(&first, &mut cache, session)
+            .unwrap()
+            .sequence(),
+        0
+    );
+}
+
+#[test]
+fn pool_binding_receive_refresh_cannot_recertify_a_reset_transmit_window() {
+    let state = SharedIcmpSequenceState::new();
+    let session = SessionId::for_tests();
+    let mut stale = state.cache();
+    install_outbound_request_session(&state, &mut stale, session).unwrap();
+    let mut replacement = state.cache();
+    super::reset_sequence_state(false, &state, &mut replacement).unwrap();
+    install_outbound_request_session(&state, &mut replacement, session).unwrap();
+    let request = IcmpPayloadMeta::new(1, 2, 19, session, None);
+    remember_request_seq(&state, &mut stale, &request);
+    activate_receive_session(&state, &mut stale, session);
+    assert_eq!(current_reply_seq(&state, &mut stale), 19);
+    assert!(claim_prepared_outbound_session(&state, &stale, session).is_err());
+    super::load_installed_outbound_session(&state, &mut stale, session).unwrap();
+    assert_eq!(
+        reserve_outbound_request_seq(&state, &mut stale, session)
+            .unwrap()
+            .sequence(),
+        0
+    );
+}
+
+#[test]
+fn pool_binding_second_worker_reuses_installed_storage_without_allocating() {
+    let state = SharedIcmpSequenceState::new();
+    let session = SessionId::for_tests();
+    install_outbound_request_session(&state, &mut state.cache(), session).unwrap();
+    let mut worker = state.cache();
+    let (result, allocations) = crate::allocation_test_support::count_allocations(|| {
+        install_outbound_request_session(&state, &mut worker, session)
+    });
+    result.unwrap();
+    assert_eq!(
+        allocations, 0,
+        "a second worker must reuse the installed window"
+    );
+}
+
+#[test]
+fn pool_binding_reset_between_miss_and_install_rejects_the_old_permit() {
+    let state = SharedIcmpSequenceState::new();
+    let session = SessionId::for_tests();
+    let mut negotiating = state.cache();
+    let pending = super::lookup_outbound_request_session(&state, &mut negotiating, session)
+        .expect_err("fresh negotiation must own the installation");
+    let mut replacement = state.cache();
+    super::reset_sequence_state(false, &state, &mut replacement).unwrap();
+    let (result, allocations) =
+        crate::allocation_test_support::count_allocations(|| pending.install());
+    assert!(result.is_err());
+    assert_eq!(allocations, 0);
+    assert!(super::load_installed_outbound_session(&state, &mut replacement, session).is_err());
+    assert!(claim_prepared_outbound_session(&state, &negotiating, session).is_err());
 }

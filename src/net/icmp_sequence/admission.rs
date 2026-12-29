@@ -16,7 +16,6 @@ pub(crate) fn remember_request_seq(
         .reply_icmp_seq
         .store(u32::from(icmp.seq()), Ordering::Release);
     cache.reply_icmp_seq = icmp.seq();
-    cache.generation = shared.generation.load(Ordering::Acquire);
 }
 
 pub(crate) fn admit_inbound_sequence(
@@ -231,7 +230,6 @@ pub(crate) fn activate_receive_session(
         }
         state.receive_session_id = Some(session_id);
     }
-    cache.generation = state.generation;
     cache.reply_icmp_seq = shared.reply_icmp_seq.load(Ordering::Acquire) as u16;
 }
 
