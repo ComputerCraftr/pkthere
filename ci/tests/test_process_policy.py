@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import cast
 from unittest.mock import Mock, patch
 
+from ci.pkthere_ci import __main__ as cli
 from ci.pkthere_ci.ci_commands import (
     CommandSpec,
     aarch64_musl_commands,
@@ -52,6 +53,48 @@ def copy_artifact(source: Path, destination: Path) -> None:
 
 
 class ProcessBoundaryPolicyTests(unittest.TestCase):
+    def test_commit_range_requires_two_distinct_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            command = [
+                "pkthere-ci",
+                "commit-range",
+                "--log",
+                str(Path(scratch) / "range.log"),
+            ]
+            for bounds in ([], ["--before", "a"], ["--before", "a", "--after", "a"]):
+                with (
+                    patch.object(sys, "argv", [*command, *bounds]),
+                    self.assertRaisesRegex(RuntimeError, "distinct"),
+                ):
+                    cli.main()
+
+    def test_commit_range_propagates_shared_policy_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            process = Mock(spec=CommandRunner)
+            process.run.return_value = CommandResult(
+                ("python",), 1, "", "invalid history", 0.0
+            )
+            runner = TestRunner(
+                Path(scratch) / "range.log", runner=cast(CommandRunner, process)
+            )
+            with (
+                patch("ci.pkthere_ci.runner.report_failure"),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                runner.commit_range("old", "new")
+            self.assertEqual(
+                tuple(process.run.call_args.args[0]),
+                (
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "verified_tooling.git_support.commit_policy",
+                    "check",
+                    "old",
+                    "new",
+                ),
+            )
+
     def test_alpine_runtime_artifacts_remain_in_docker_context(self) -> None:
         dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
         self.assertIn(".artifacts/*", dockerignore)
@@ -789,6 +832,7 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
             "alpine-build",
             "alpine-runtime",
             "ci-tool-outputs",
+            "commit-range",
             "quality",
             "bootstrap-quality-tools",
             "msrv",

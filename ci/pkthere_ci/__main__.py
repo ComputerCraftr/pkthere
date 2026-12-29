@@ -22,6 +22,7 @@ def parse_args() -> argparse.Namespace:
             "alpine-runtime",
             "authority-audit",
             "ci-tool-outputs",
+            "commit-range",
             "macos-profile",
             "miri-boundaries",
             "msrv",
@@ -35,6 +36,8 @@ def parse_args() -> argparse.Namespace:
             "release-stress",
         ),
     )
+    parser.add_argument("--before")
+    parser.add_argument("--after")
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument(
         "--cpu-policy",
@@ -58,6 +61,10 @@ def main() -> None:
     runner = TestRunner(args.log.resolve())
     if args.command == "quality":
         runner.quality()
+    elif args.command == "commit-range":
+        if not args.before or not args.after or args.before == args.after:
+            raise RuntimeError("commit-range requires distinct --before and --after")
+        runner.commit_range(args.before, args.after)
     elif args.command == "ci-tool-outputs":
         runner.ci_tool_outputs()
     elif args.command == "aarch64-musl":
