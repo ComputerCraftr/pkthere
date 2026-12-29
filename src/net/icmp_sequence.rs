@@ -829,4 +829,6 @@ pub(crate) fn current_reply_seq(
 }
 
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
 mod tests;

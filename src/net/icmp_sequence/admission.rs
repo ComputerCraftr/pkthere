@@ -298,6 +298,3 @@ fn shift_replay_bitmap(bitmap: &mut [u64; REPLAY_WINDOW_WORDS], shift: usize) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
