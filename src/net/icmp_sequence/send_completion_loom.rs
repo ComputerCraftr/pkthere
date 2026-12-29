@@ -336,6 +336,48 @@ fn production_core_duplicate_control_retains_one_disposition_owner() {
             SendCompletionState::ConsumedSent
         );
     });
+
+    // Use one physical slot for two sequences. A duplicate that already saw
+    // the old deferred state can race both removal and immediate reuse.
+    focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
+        let core = Arc::new(LoomCompletionCore::new(2, 1, loom_store));
+        reserve_send(&core, 0).unwrap();
+        let first = TestControl {
+            identity: 7,
+            observed: 2,
+        };
+        let earlier = TestControl {
+            observed: 1,
+            ..first
+        };
+        let next = TestControl {
+            identity: 8,
+            observed: 3,
+        };
+        assert_eq!(
+            core.observe_peer_control(0, first).unwrap(),
+            ControlObservation::Deferred
+        );
+
+        let reader = Arc::clone(&core);
+        let duplicate = thread::spawn(move || reader.observe_peer_control(0, earlier));
+        let terminal = core.complete_send_success(0).unwrap();
+        reserve_send(&core, 1).unwrap();
+        assert_eq!(
+            core.observe_peer_control(1, next).unwrap(),
+            ControlObservation::Deferred
+        );
+        let winner = match duplicate.join().unwrap().unwrap() {
+            ControlObservation::Deferred => earlier,
+            ControlObservation::Stale => first,
+            other => panic!("duplicate claimed a second disposition: {other:?}"),
+        };
+        assert_eq!(terminal, CompletionDisposition::Apply(winner));
+        assert_eq!(
+            core.complete_send_failure(1).unwrap(),
+            CompletionDisposition::Reject(next)
+        );
+    });
 }
 
 #[test]

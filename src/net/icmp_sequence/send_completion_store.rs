@@ -57,16 +57,10 @@ where
     fn slot(
         &self,
         slot: DeferredSlotId,
-        sequence: u16,
     ) -> Result<&SequenceOwnedDeferredSlot<Owner, Cell>, SendCompletionError> {
-        let slot = self
-            .slots
+        self.slots
             .get(slot.index())
-            .ok_or(SendCompletionError::DeferredSlotMissing)?;
-        if slot.owner.load_acquire() != Self::owner(sequence) {
-            return Err(SendCompletionError::DeferredSlotMissing);
-        }
-        Ok(slot)
+            .ok_or(SendCompletionError::DeferredSlotMissing)
     }
 
     fn release(
@@ -141,8 +135,14 @@ where
         slot: DeferredSlotId,
         deferred: DeferredControl<Control>,
     ) -> Result<DeferredUpdate, SendCompletionError> {
-        let slot = self.slot(slot, deferred.sequence)?;
+        let slot = self.slot(slot)?;
         slot.control.with_mut(|control| {
+            // Completion may have released this slot after the caller read
+            // InFlightDeferred. Validate the owner under the same exclusion
+            // as install and take, before touching a successor's control.
+            if slot.owner.load_acquire() != Self::owner(deferred.sequence) {
+                return Ok(DeferredUpdate::Displaced);
+            }
             let existing = control
                 .as_mut()
                 .filter(|existing| existing.sequence == deferred.sequence)
@@ -156,14 +156,18 @@ where
     }
 
     fn take(&self, slot: DeferredSlotId, sequence: u16) -> Result<Control, SendCompletionError> {
-        let slot = self.slot(slot, sequence)?;
+        let slot = self.slot(slot)?;
         slot.control.with_mut(|stored| {
+            if slot.owner.load_acquire() != Self::owner(sequence) {
+                return Err(SendCompletionError::DeferredSlotMissing);
+            }
             let control = stored
-                .take()
+                .as_ref()
                 .filter(|deferred| deferred.sequence == sequence)
                 .map(|deferred| deferred.control)
                 .ok_or(SendCompletionError::DeferredSlotMissing)?;
             Self::release(slot, sequence)?;
+            *stored = None;
             Ok(control)
         })
     }

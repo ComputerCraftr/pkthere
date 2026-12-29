@@ -1,3 +1,7 @@
+use super::send_completion::{
+    DeferredControl, DeferredInstall, DeferredUpdate, SendCompletionError, SendCompletionStore,
+};
+use super::send_completion_store::production_deferred_store;
 use super::{
     SharedIcmpSequenceState, TransmitSequenceWindow, activate_receive_session,
     admit_inbound_sequence, claim_prepared_outbound_session, current_reply_seq,
@@ -6,11 +10,12 @@ use super::{
     reset_sequence_pair_for_client_lock, reset_sequence_state_and_seed_receive,
     retain_admitted_receive_sessions, unregister_receive_candidate,
 };
-use crate::flow_state::SessionAdmissionSnapshot;
+use crate::flow_state::{DeferredPeerControl, SessionAdmissionSnapshot};
 use crate::net::framing_shim::{SessionActivated, SessionId, SessionKey};
 use crate::net::payload::IcmpPayloadMeta;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 #[test]
 fn outbound_reservation_requires_an_exact_prepared_cache_capability() {
@@ -385,9 +390,9 @@ fn send_completion_returns_deferred_control_without_a_flow_writer() {
         .arm_data_evidence()
         .expect("reserve in-flight data evidence");
     let key = SessionKey::new(1, 0, session_id).expect("session key");
-    let deferred = crate::flow_state::DeferredPeerControl::SessionActivated {
+    let deferred = DeferredPeerControl::SessionActivated {
         control: SessionActivated::new(key, sequence),
-        observed_at: std::time::Instant::now(),
+        observed_at: Instant::now(),
     };
     assert_eq!(
         state.defer_outbound_data_control(session_id, deferred),
@@ -443,9 +448,9 @@ fn dropping_armed_data_evidence_rejects_deferred_control_exactly_once() {
         .arm_data_evidence()
         .expect("arm production data evidence");
     let key = SessionKey::new(1, 0, session_id).expect("session key");
-    let control = crate::flow_state::DeferredPeerControl::SessionActivated {
+    let control = DeferredPeerControl::SessionActivated {
         control: SessionActivated::new(key, sequence),
-        observed_at: std::time::Instant::now(),
+        observed_at: Instant::now(),
     };
     assert_eq!(
         state.defer_outbound_data_control(session_id, control),
@@ -489,9 +494,9 @@ fn control_arriving_after_success_is_returned_to_the_control_owner() {
             .is_none()
     );
     let key = SessionKey::new(1, 0, session_id).expect("session key");
-    let control = crate::flow_state::DeferredPeerControl::SessionActivated {
+    let control = DeferredPeerControl::SessionActivated {
         control: SessionActivated::new(key, sequence),
-        observed_at: std::time::Instant::now(),
+        observed_at: Instant::now(),
     };
     assert_eq!(
         state.defer_outbound_data_control(session_id, control),
@@ -517,9 +522,9 @@ fn control_arriving_after_failed_send_is_rejected_by_the_completion_core() {
             .is_none()
     );
     let key = SessionKey::new(1, 0, session_id).expect("session key");
-    let control = crate::flow_state::DeferredPeerControl::SessionActivated {
+    let control = DeferredPeerControl::SessionActivated {
         control: SessionActivated::new(key, sequence),
-        observed_at: std::time::Instant::now(),
+        observed_at: Instant::now(),
     };
     assert_eq!(
         state.defer_outbound_data_control(session_id, control),
@@ -951,4 +956,38 @@ fn pool_binding_reset_between_miss_and_install_rejects_the_old_permit() {
     assert_eq!(allocations, 0);
     assert!(super::load_installed_outbound_session(&state, &mut replacement, session).is_err());
     assert!(claim_prepared_outbound_session(&state, &negotiating, session).is_err());
+}
+
+#[test]
+fn delayed_control_cannot_update_or_take_a_reused_deferred_slot() {
+    let store = production_deferred_store(1, 0);
+    let key = SessionKey::new(1, 0, SessionId::for_tests()).expect("session key");
+    let observation = |sequence| DeferredControl {
+        sequence,
+        control: DeferredPeerControl::SessionActivated {
+            control: SessionActivated::new(key, sequence),
+            observed_at: Instant::now(),
+        },
+    };
+    let first = observation(0);
+    let successor = observation(1);
+    let DeferredInstall::Published(slot) = store.install(first, |_| Ok(true)).unwrap() else {
+        panic!("first control must publish");
+    };
+    assert_eq!(store.take(slot, 0), Ok(first.control));
+    assert_eq!(store.update(slot, first), Ok(DeferredUpdate::Displaced));
+    assert_eq!(
+        store.install(successor, |_| Ok(true)),
+        Ok(DeferredInstall::Published(slot))
+    );
+    assert_eq!(store.update(slot, first), Ok(DeferredUpdate::Displaced));
+    assert_eq!(
+        store.take(slot, 0),
+        Err(SendCompletionError::DeferredSlotMissing)
+    );
+    assert_eq!(store.take(slot, 1), Ok(successor.control));
+    assert_eq!(
+        store.take(slot, 1),
+        Err(SendCompletionError::DeferredSlotMissing)
+    );
 }

@@ -151,6 +151,7 @@ impl DeferredSlotId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DeferredUpdate {
+    Displaced,
     Retained,
     Conflict,
 }
@@ -438,6 +439,18 @@ where
                             .deferred
                             .update(slot, DeferredControl { sequence, control })?
                         {
+                            DeferredUpdate::Displaced => {
+                                // A real completion changes phase before taking
+                                // the slot. A missing live binding is still fatal.
+                                if matches!(
+                                    SendCompletionState::decode(state.load())?,
+                                    SendCompletionState::InFlightDeferred
+                                        | SendCompletionState::RetirementPendingDeferred
+                                ) {
+                                    return Err(SendCompletionError::DeferredSlotMissing);
+                                }
+                                ControlObservation::Stale
+                            }
                             DeferredUpdate::Retained => ControlObservation::Deferred,
                             DeferredUpdate::Conflict => ControlObservation::Conflict,
                         },
