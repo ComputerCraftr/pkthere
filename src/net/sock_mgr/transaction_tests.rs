@@ -583,6 +583,9 @@ fn shared_flow_failure_publishes_only_required_recovery() {
     let ManagerError::TransactionFailed { journal, .. } = error else {
         panic!("clean rollback must return a transaction journal");
     };
+    flow_transaction
+        .rollback()
+        .expect("release flow reservation before the kernel probe");
     assert_prepublication_recovery(
         &journal[0],
         &first_before,

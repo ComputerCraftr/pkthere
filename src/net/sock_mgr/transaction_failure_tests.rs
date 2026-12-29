@@ -133,6 +133,9 @@ fn shared_flow_prepublication_failure_rolls_back_without_publishing_lock_or_meta
     assert_eq!(journal.len(), 2);
     let first_after = first.test_handle_snapshot();
     let second_after = second.test_handle_snapshot();
+    flow_transaction
+        .rollback()
+        .expect("release flow reservation before the kernel probe");
     assert_prepublication_recovery(
         &journal[0],
         &first_before,
@@ -190,6 +193,9 @@ fn shared_flow_topology_reservation_rejects_competing_socket_mutation() {
     assert_eq!(journal.len(), 2);
     let first_after = first.test_handle_snapshot();
     let second_after = second.test_handle_snapshot();
+    flow_transaction
+        .rollback()
+        .expect("release flow reservation before the kernel probe");
     assert_prepublication_recovery(
         &journal[0],
         &first_before,
