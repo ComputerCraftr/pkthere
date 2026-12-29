@@ -187,6 +187,17 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         "Rust workflow executable processes must delegate to the canonical runner"
     );
     assert_approved_action_tags(&workflow);
+    for (name, definition) in jobs(&workflow) {
+        if let Some(strategy) = definition.get("strategy")
+            && strategy.get("matrix").is_some()
+        {
+            assert_eq!(
+                strategy.get("fail-fast").and_then(Value::as_bool),
+                Some(false),
+                "a failure in {name:?} must not cancel evidence from another platform"
+            );
+        }
+    }
 
     for (name, timeout) in [
         ("quality", 30),
@@ -369,13 +380,6 @@ fn assert_freebsd_workflow(workflow: &Value) {
         freebsd.get("timeout-minutes").and_then(Value::as_u64),
         Some(60),
         "FreeBSD native and authority suites require a bounded VM allowance"
-    );
-    assert_eq!(
-        freebsd
-            .get("strategy")
-            .and_then(|strategy| strategy.get("fail-fast"))
-            .and_then(Value::as_bool),
-        Some(false)
     );
     let releases = freebsd
         .get("strategy")
