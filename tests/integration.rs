@@ -1,8 +1,7 @@
 use pkthere_test_support::fixtures::{
     FORWARD_ERROR_PAYLOAD_A, FORWARD_ERROR_PAYLOAD_B, LEGIT_PAYLOAD_1, LEGIT_PAYLOAD_2,
     QUICK_STATS_TIMEOUT_SECS, RELOCK_PAYLOAD_A, RELOCK_PAYLOAD_B, SINGLE_CLIENT_PAYLOAD_V4,
-    SINGLE_CLIENT_PAYLOAD_V6, WRONG_CLIENT_PEER_PAYLOAD, WRONG_PEER_LEGIT_PORT_ID,
-    WRONG_PEER_STRAY_PORT_ID, WRONG_PEER_TARGET_PORT_ID, WRONG_UPSTREAM_PEER_PAYLOAD,
+    SINGLE_CLIENT_PAYLOAD_V6, WRONG_CLIENT_PEER_PAYLOAD, WRONG_UPSTREAM_PEER_PAYLOAD,
     udp_loopback_arg,
 };
 use pkthere_test_support::forwarder::{
@@ -14,8 +13,8 @@ use pkthere_test_support::matrix::{
     bind_client_or_skip, run_matrix_cases, spawn_echo_or_skip, spawn_upstream_echo_or_skip,
 };
 use pkthere_test_support::network::{
-    bind_udp_client, bind_udp_client_with_port, localhost_addr, random_unprivileged_port,
-    render_canonical_ip_id, udp_listen_arg,
+    bind_udp_client, localhost_addr, random_unprivileged_port, render_canonical_ip_id,
+    udp_listen_arg,
 };
 use pkthere_test_support::packet_diagnostics::{DiagnosticLogIndex, trace_key};
 use pkthere_test_support::raw_icmp::acquire_icmp_dgram_session_lock;
@@ -744,22 +743,20 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
         .expect("acquire ICMP DGRAM session lock")
     });
     let case_desc = describe_unconnected_wrong_peer_case(role, case);
-    let client_primary = bind_udp_client_with_port(case.family, WRONG_PEER_LEGIT_PORT_ID)
-        .expect("primary client loopback not available");
-    let client_secondary = bind_udp_client_with_port(case.family, WRONG_PEER_STRAY_PORT_ID)
-        .expect("secondary client/stray loopback not available");
+    let client_primary =
+        bind_udp_client(case.family).expect("primary client loopback not available");
+    let client_secondary =
+        bind_udp_client(case.family).expect("secondary client/stray loopback not available");
     let Some((there_arg, _up_addr, _upstream_echo)) =
         spawn_upstream_echo_or_skip(case.family, case.proto.to_str())
     else {
         return;
     };
 
-    let here = match role {
-        UnconnectedWrongPeerRole::ClientSide => {
-            udp_loopback_arg(case.family, WRONG_PEER_TARGET_PORT_ID)
-        }
-        UnconnectedWrongPeerRole::UpstreamSide => udp_listen_arg(localhost_addr(case.family, 0)),
-    };
+    let here = udp_listen_arg(localhost_addr(case.family, 0));
+    let stray_addr = client_secondary
+        .local_addr()
+        .expect("bound stray client address");
 
     let mut session = launch_forwarder_without_worker_wait(ForwarderConfig {
         debug_client_unconnected: case.client_connection.debug_force_unconnected(),
@@ -833,7 +830,6 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
                     );
                 }
             }
-            let stray_addr = localhost_addr(case.family, WRONG_PEER_STRAY_PORT_ID);
             let expected_drop =
                 format!("dropping packet from unexpected client peer {}", stray_addr);
             wait_for_drop_log(&mut session, &expected_drop, &case_desc);
@@ -858,7 +854,6 @@ fn unconnected_udp_wrong_peer_case(role: UnconnectedWrongPeerRole, case: MatrixC
                 .send_to(WRONG_UPSTREAM_PEER_PAYLOAD, upstream_local)
                 .unwrap_or_else(|e| panic!("{case_desc}: send stray upstream packet: {e}"));
 
-            let stray_addr = localhost_addr(case.family, WRONG_PEER_STRAY_PORT_ID);
             let expected_drop = format!(
                 "dropping packet from unexpected upstream peer {}",
                 stray_addr
