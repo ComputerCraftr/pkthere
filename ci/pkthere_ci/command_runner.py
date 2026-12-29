@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections import deque
 from contextlib import ExitStack
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -205,31 +205,36 @@ def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
     )
 
 
+def _failure_leaves(error: BaseException) -> Iterator[BaseException]:
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, BaseExceptionGroup):
+            group = cast(BaseExceptionGroup[BaseException], current)
+            pending.extend(reversed(group.exceptions))
+        else:
+            yield current
+
+
 def exception_details(error: BaseException) -> list[str]:
-    if isinstance(error, BaseExceptionGroup):
-        group = cast(BaseExceptionGroup[BaseException], error)
-        details = [
-            detail
-            for nested in group.exceptions
-            for detail in exception_details(nested)
-        ]
-        return details or [f"{type(group).__name__}: {group}"]
+    return [_failure_detail(leaf) for leaf in _failure_leaves(error)]
+
+
+def _failure_detail(error: BaseException) -> str:
     if isinstance(error, subprocess.CalledProcessError):
         command = _bounded_command(tuple(str(argument) for argument in error.cmd))
-        return [f"CalledProcessError exit={error.returncode} command={command}"]
+        return f"CalledProcessError exit={error.returncode} command={command}"
     if isinstance(error, CommandTimeoutError):
         command = _bounded_command(error.result.argv)
-        return [
-            f"CommandTimeoutError deadline={error.timeout_seconds:.3f}s command={command}"
-        ]
-    return [f"{type(error).__name__}: {error}"]
+        return f"CommandTimeoutError deadline={error.timeout_seconds:.3f}s command={command}"
+    return f"{type(error).__name__}: {error}"
 
 
 def exception_exit_code(error: BaseException) -> int:
-    if isinstance(error, BaseExceptionGroup):
-        group = cast(BaseExceptionGroup[BaseException], error)
-        codes = [exception_exit_code(nested) for nested in group.exceptions]
-        return max(codes, default=1)
+    return max((_failure_code(leaf) for leaf in _failure_leaves(error)), default=1)
+
+
+def _failure_code(error: BaseException) -> int:
     if isinstance(error, subprocess.CalledProcessError):
         return error.returncode if error.returncode > 0 else 1
     if isinstance(error, CommandTimeoutError):
@@ -252,7 +257,13 @@ def _bounded_success_output(output: str) -> str:
     return f"{rendered}\n{suffix}" if rendered else suffix
 
 
+def _diagnostic_text(output: str) -> str:
+    # Cargo can color individual tokens. Preserve the original stream in the log.
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
+
+
 def _failure_excerpt(output: str) -> str:
+    output = _diagnostic_text(output)
     if not output:
         return output
     matches = list(
@@ -340,11 +351,12 @@ def _bounded_console_line(line: str) -> str:
 
 
 def failure_headline(completed: CommandResult) -> str:
+    streams = (_diagnostic_text(completed.stderr), _diagnostic_text(completed.stdout))
     for pattern in (
         _PRIMARY_FAILURE_MARKER_PATTERN,
         _SECONDARY_FAILURE_MARKER_PATTERN,
     ):
-        for output in (completed.stderr, completed.stdout):
+        for output in streams:
             if match := pattern.search(output):
                 return _bounded_console_line(match.group(0).strip())
     return f"command exited with status {completed.returncode}"

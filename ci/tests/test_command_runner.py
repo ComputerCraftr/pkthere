@@ -25,6 +25,7 @@ from ci.pkthere_ci.command_runner import (
     console_output,
     exception_details,
     exception_exit_code,
+    failure_headline,
     report_failure,
     run_with_build_evidence,
 )
@@ -194,6 +195,34 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertNotIn("::warning::", text)
         self.assertNotIn("##[error]", text)
         self.assertIn("fake", text)
+
+    def test_colored_clippy_failure_survives_a_long_tail(self) -> None:
+        raw = "\x1b[1m\x1b[91merror\x1b[0m: invalid ownership\n" + "context\n" * 300
+        result = CommandResult(("cargo", "clippy"), 101, "", raw, 0.1)
+        _, stderr = console_output("Clippy", result)
+        self.assertIn("error: invalid ownership", stderr)
+        self.assertEqual(failure_headline(result), "error: invalid ownership")
+        self.assertEqual(result.stderr, raw)
+
+    def test_deep_command_failure_preserves_order_and_status(self) -> None:
+        error: BaseException = subprocess.CalledProcessError(37, ["example"])
+        for _ in range(2000):
+            error = BaseExceptionGroup[BaseException]("parent", [error])
+        self.assertEqual(exception_exit_code(error), 37)
+        self.assertEqual(
+            exception_details(error), ["CalledProcessError exit=37 command=example"]
+        )
+        timeout = CommandTimeoutError(CommandResult(("late",), -1, "", "", 3.0), 3.0)
+        group = BaseExceptionGroup("suite", [RuntimeError("first"), error, timeout])
+        self.assertEqual(exception_exit_code(group), 124)
+        self.assertEqual(
+            exception_details(group),
+            [
+                "RuntimeError: first",
+                "CalledProcessError exit=37 command=example",
+                "CommandTimeoutError deadline=3.000s command=late",
+            ],
+        )
 
     def test_exception_detail_bounds_large_file_inventories(self) -> None:
         command = ("ruff", "check", *(f"source-{index}.py" for index in range(100)))
