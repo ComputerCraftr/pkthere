@@ -500,7 +500,10 @@ fn claimed_but_unstarted_recorder_is_abandoned_and_final_flush_is_incomplete() {
     let super::StatsRuntime::Enabled(shared) = &stats.runtime else {
         panic!("test requested enabled stats");
     };
-    assert_eq!(shared.abandoned_producers.load(Ordering::Acquire), 1);
+    assert_eq!(
+        shared.producers[0].lifecycle().unwrap(),
+        super::finality_core::ProducerLifecycle::Abandoned
+    );
 }
 
 #[test]

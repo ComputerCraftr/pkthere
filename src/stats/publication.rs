@@ -151,8 +151,6 @@ pub(super) struct EnabledStats {
     // even when another observer subsequently sees every marker.
     pub(super) final_flush_incomplete:
         crate::authority::AuthorityAtomic<crate::authority::tags::StatsPublication, AtomicBool>,
-    pub(super) abandoned_producers:
-        crate::authority::AuthorityAtomic<crate::authority::tags::DiagnosticCounter, AtomicU64>,
     pub(super) control_sender: crate::authority::AuthorityChannelSender<
         crate::authority::tags::StatsPublication,
         StatsControl,
@@ -198,10 +196,6 @@ impl EnabledStats {
             final_flush_incomplete: crate::authority::AuthorityAtomic::new_bool(
                 false,
                 crate::authority::AtomicProtocolId::StatsFinality,
-            ),
-            abandoned_producers: crate::authority::AuthorityAtomic::new_u64(
-                0,
-                crate::authority::AtomicProtocolId::DiagnosticCounter,
             ),
             control_sender,
             start: crate::authority::AuthorityOnceLock::new(),

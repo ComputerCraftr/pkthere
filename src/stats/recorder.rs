@@ -253,15 +253,29 @@ impl StatsSealingOwner for ProductionStatsSealing<'_> {
     }
 
     fn finish_sealing(&self, generation: u64) -> Result<(), Self::Error> {
-        self.enabled.producer.finish_sealing(generation)
+        self.enabled.producer.finish_sealing(generation)?;
+        // The collector can drain and rearm the marker while still observing
+        // Sealing. The terminal transition needs its own nonblocking wake.
+        self.enabled
+            .shared
+            .notify_producer_ready(self.enabled.producer_index, true);
+        Ok(())
     }
 
     fn abandon_sealing(&self) {
-        self.enabled
-            .shared
+        self.enabled.abandon();
+    }
+}
+
+impl EnabledRecorder {
+    fn abandon(&self) {
+        // Publish the incomplete result before observers acquire Abandoned.
+        self.shared
             .final_flush_incomplete
             .store(true, AtomOrdering::Release);
-        let _abandoned = self.enabled.producer.abandon();
+        if self.producer.abandon() {
+            self.shared.notify_producer_ready(self.producer_index, true);
+        }
     }
 }
 
@@ -279,25 +293,7 @@ impl Drop for StatsRecorder {
             enabled.producer.lifecycle(),
             Ok(ProducerLifecycle::Running | ProducerLifecycle::Sealing)
         ) {
-            // Observers may stop waiting as soon as they acquire Abandoned.
-            // Publish incompleteness before that terminal release.
-            enabled
-                .shared
-                .final_flush_incomplete
-                .store(true, AtomOrdering::Release);
-            if enabled.producer.abandon()
-                && enabled
-                    .shared
-                    .abandoned_producers
-                    .try_update(AtomOrdering::Release, AtomOrdering::Relaxed, |value| {
-                        value.checked_add(1)
-                    })
-                    .is_err()
-            {
-                crate::runtime_support::publish_process_fatal(format_args!(
-                    "stats abandoned-producer counter exhausted"
-                ));
-            }
+            enabled.abandon();
         }
     }
 }
@@ -437,3 +433,6 @@ impl StatsSink for StatsRecorder {
         self.update(|snapshot| record_handshake_snapshot(snapshot, false));
     }
 }
+
+#[cfg(test)]
+mod tests;
