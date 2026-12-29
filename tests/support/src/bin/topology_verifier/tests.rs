@@ -1,5 +1,6 @@
 use super::{
-    TopologyExpectations, read_diagnostics, require_worker_state, verify_four_id, verify_timeout,
+    TopologyExpectations, read_diagnostics, require_matching_session_ids, require_worker_state,
+    verify_four_id, verify_timeout,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -59,7 +60,7 @@ fn four_id_verifier_requires_correlated_packets_and_exact_flow_tuples() {
         handshake_line("ack-ignored", json!({"reason": "no-pending"})),
     ]
     .join("\n");
-    fs::write(dir.join("node-a.err"), node_a).expect("write node A");
+    fs::write(dir.join("node-a.err"), &node_a).expect("write node A");
 
     fs::write(dir.join("node-b.err"), socket_evidence_line("listener")).expect("write node B");
     fs::write(
@@ -89,6 +90,19 @@ fn four_id_verifier_requires_correlated_packets_and_exact_flow_tuples() {
         verify_four_id(&dir, expectations()).expect("verify four-ID")["ok"],
         true
     );
+    for invalid in [
+        r#""buffered_packet_id":null"#,
+        r#""buffered_packet_id":"1""#,
+        r#""unrelated":1"#,
+    ] {
+        let malformed = node_a.replace(r#""buffered_packet_id":1"#, invalid);
+        assert_ne!(node_a, malformed);
+        fs::write(dir.join("node-a.err"), malformed).expect("write malformed packet evidence");
+        assert!(
+            verify_four_id(&dir, expectations()).is_err(),
+            "accepted {invalid}"
+        );
+    }
     fs::remove_dir_all(dir).expect("remove fixture");
 }
 
@@ -145,10 +159,13 @@ fn handshake_line(transition: &str, extra: Value) -> String {
         "worker": 0,
         "direction": "c2u",
     }));
+    let Value::Object(fields) = extra else {
+        panic!("extra object");
+    };
     value
         .as_object_mut()
         .expect("handshake object")
-        .extend(extra.as_object().expect("extra object").clone());
+        .extend(fields);
     format!("handshake-trace {value}")
 }
 
@@ -271,5 +288,26 @@ fn expectations() -> TopologyExpectations {
         node_a_workers: 3,
         node_b_workers: 3,
         timeout_payload_len: 25,
+    }
+}
+
+#[test]
+fn session_evidence_preserves_full_width_and_rejects_aliases() {
+    let record = |id: Value| json!({"worker_flows": [{"locked": true, "id": id}]});
+    for id in [1_u64, 1 << 32, (1 << 53) + 1, u64::MAX] {
+        let value = record(json!(id));
+        let decoded = serde_json::from_str(&value.to_string()).unwrap();
+        assert_eq!(
+            require_matching_session_ids(&value, "id", &decoded, "id").unwrap(),
+            id
+        );
+        let different = record(json!(id ^ (1_u64 << 48)));
+        assert!(require_matching_session_ids(&value, "id", &different, "id").is_err());
+    }
+    let disagree = json!({"worker_flows": [{"locked": true, "id": 1}, {"locked": true, "id": 4294967297_u64}]});
+    assert!(require_matching_session_ids(&disagree, "id", &disagree, "id").is_err());
+    for invalid in [json!(0), json!(-1), json!(1.5), json!("1"), Value::Null] {
+        let value = record(invalid);
+        assert!(require_matching_session_ids(&value, "id", &value, "id").is_err());
     }
 }

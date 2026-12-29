@@ -122,9 +122,10 @@ fn verify_four_id(log_dir: &Path, expected: TopologyExpectations) -> Result<Valu
     matched.value["sequence"]
         .as_u64()
         .ok_or("matched ACK lacks its echoed sequence")?;
-    if begin.value["buffered_packet_id"] != matched.value["buffered_packet_id"] {
-        return Err("begin and ack-matched refer to different buffered packets".into());
-    }
+    let packet_id = begin.value["buffered_packet_id"]
+        .as_u64()
+        .ok_or("handshake begin lacks buffered_packet_id")?;
+    require_u64(&matched.value, "buffered_packet_id", packet_id)?;
 
     require_counter_at_least(stats_b, "malformed_packets", 5)?;
     require_counter_at_least(stats_b, "wrong_peer_drops", 1)?;
@@ -276,23 +277,27 @@ fn require_matching_session_ids(
 }
 
 fn unique_locked_flow_value(stats: &Value, field: &str) -> Result<u64> {
-    let values = stats["worker_flows"]
+    let mut observed = None;
+    for flow in stats["worker_flows"]
         .as_array()
         .ok_or("stats worker_flows is not an array")?
         .iter()
         .filter(|flow| flow["locked"].as_bool() == Some(true))
-        .map(|flow| {
-            flow[field]
-                .as_u64()
-                .filter(|value| *value != 0)
-                .ok_or_else(|| format!("locked worker flow lacks nonzero {field}"))
-        })
-        .collect::<std::result::Result<HashSet<_>, _>>()?;
-    if values.len() == 1 {
-        Ok(*values.iter().next().expect("one value"))
-    } else {
-        Err(format!("locked worker flows disagree on {field}: {values:?}").into())
+    {
+        let id = flow[field]
+            .as_u64()
+            .filter(|value| *value != 0)
+            .ok_or_else(|| format!("locked worker flow lacks nonzero {field}"))?;
+        if let Some(previous) = observed
+            && previous != id
+        {
+            return Err(
+                format!("locked worker flows disagree on {field}: {previous} and {id}").into(),
+            );
+        }
+        observed = Some(id);
     }
+    observed.ok_or_else(|| format!("no locked worker flow for {field}").into())
 }
 
 fn require_stats_kernel_evidence(
