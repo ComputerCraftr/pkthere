@@ -13,8 +13,13 @@ pub(crate) const fn auxiliary_descriptor_cache_lane(
     worker_pairs: usize,
     worker_id: usize,
 ) -> Option<usize> {
-    match worker_pairs.checked_mul(2) {
-        Some(forwarding_threads) => forwarding_threads.checked_add(worker_id / 2),
+    // Only the odd (upstream) worker owns the extra lane for its pair.
+    let pair = worker_id / 2;
+    if worker_id.is_multiple_of(2) || pair >= worker_pairs {
+        return None;
+    }
+    match descriptor_cache_lane_count(worker_pairs) {
+        Some(capacity) => Some(capacity - worker_pairs + pair),
         None => None,
     }
 }
