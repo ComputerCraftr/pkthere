@@ -1,5 +1,6 @@
 #![cfg(all(test, not(miri)))]
 
+use super::icmp_pipeline_fixture as fixture;
 use super::upstream::{
     UpstreamForwardOutcome, UpstreamWorkerContext, process_admitted_upstream_event,
 };
@@ -703,16 +704,16 @@ fn configure_icmp_pipeline(
         &mut upstream_sequences.cache(),
         upstream_receive_session,
     );
-    super::icmp_pipeline_fixture::assert_admitted(
+    fixture::assert_admitted(
         true,
         &cfg,
         &handles,
         &admission_snapshot,
-        &super::icmp_pipeline_fixture::receive_packet(
+        &fixture::receive_packet(
             handles.listener.parser,
             Ipv4Addr::LOCALHOST,
             Ipv4Addr::LOCALHOST,
-            super::icmp_pipeline_fixture::packet(
+            fixture::packet(
                 handles.listener.listen_local_filter.id(),
                 client_endpoint.id(),
                 1,
@@ -723,16 +724,16 @@ fn configure_icmp_pipeline(
         ),
         client_address,
     );
-    super::icmp_pipeline_fixture::assert_admitted(
+    fixture::assert_admitted(
         false,
         &cfg,
         &handles,
         &admission_snapshot,
-        &super::icmp_pipeline_fixture::receive_packet(
+        &fixture::receive_packet(
             handles.upstream.parser,
             Ipv4Addr::LOCALHOST,
             Ipv4Addr::LOCALHOST,
-            super::icmp_pipeline_fixture::packet(
+            fixture::packet(
                 handles.upstream.upstream_local_filter.id(),
                 handles.upstream.upstream_remote_filter.id(),
                 2,
@@ -825,7 +826,12 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
             });
             drop(token_guard);
         });
+        let hold_upstream = paused_c2u && stage == PipelineStage::ReceiveCompleted;
+        let (ready, start) = std::sync::mpsc::channel();
         let u2c = scope.spawn(move || {
+            if hold_upstream && start.recv().is_err() {
+                return;
+            }
             let token_guard = (!paused_c2u).then(|| TestPipelineThreadToken::install(token));
             run_upstream_to_client_thread(UpstreamWorkerContext {
                 t_start: Instant::now(),
@@ -849,11 +855,11 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
             b"paused-icmp-u2c".as_slice()
         };
         let paused_packet = if paused_c2u {
-            super::icmp_pipeline_fixture::receive_packet(
+            fixture::receive_packet(
                 handles.listener.parser,
                 Ipv4Addr::LOCALHOST,
                 Ipv4Addr::LOCALHOST,
-                super::icmp_pipeline_fixture::packet(
+                fixture::packet(
                     handles.listener.listen_local_filter.id(),
                     client_endpoint.id(),
                     10,
@@ -863,11 +869,11 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
                 ),
             )
         } else {
-            super::icmp_pipeline_fixture::receive_packet(
+            fixture::receive_packet(
                 handles.upstream.parser,
                 Ipv4Addr::LOCALHOST,
                 Ipv4Addr::LOCALHOST,
-                super::icmp_pipeline_fixture::packet(
+                fixture::packet(
                     handles.upstream.upstream_local_filter.id(),
                     handles.upstream.upstream_remote_filter.id(),
                     11,
@@ -886,6 +892,7 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
             .send_to(&paused_packet, paused_destination)
             .expect("send paused ICMP pipeline packet");
         if !pause.wait_until_arrived(PIPELINE_TIMEOUT) {
+            drop(ready);
             pause.release();
             shutdown_ref.request_graceful(0);
             c2u.join().expect("join stalled ICMP pipeline C2U worker");
@@ -893,12 +900,22 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
             panic!("paused ICMP direction did not reach {stage:?}");
         }
 
+        // A reserve retry belongs to C2U. Keep it due while that worker
+        // is paused: U2C still has to poll the socket and forward the reply.
+        if hold_upstream {
+            if !fixture::reserve_retry_due(&flow_state, &upstream_sequences, &handles) {
+                pause.release();
+                shutdown_ref.request_graceful(0);
+                panic!("reserve retry was not due at the paused receive checkpoint");
+            }
+            ready.send(()).unwrap();
+        }
         let progressed = if paused_c2u {
-            let packet = super::icmp_pipeline_fixture::receive_packet(
+            let packet = fixture::receive_packet(
                 handles.upstream.parser,
                 Ipv4Addr::LOCALHOST,
                 Ipv4Addr::LOCALHOST,
-                super::icmp_pipeline_fixture::packet(
+                fixture::packet(
                     handles.upstream.upstream_local_filter.id(),
                     handles.upstream.upstream_remote_filter.id(),
                     12,
@@ -912,11 +929,11 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
                 .expect("send progressing ICMP U2C packet");
             receive_icmp_payload(&client, b"progress-icmp-u2c")
         } else {
-            let packet = super::icmp_pipeline_fixture::receive_packet(
+            let packet = fixture::receive_packet(
                 handles.listener.parser,
                 Ipv4Addr::LOCALHOST,
                 Ipv4Addr::LOCALHOST,
-                super::icmp_pipeline_fixture::packet(
+                fixture::packet(
                     handles.listener.listen_local_filter.id(),
                     client_endpoint.id(),
                     13,
@@ -942,12 +959,12 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
         u2c.join().expect("join complete ICMP pipeline U2C worker");
         assert!(
             matches!(progressed, Ok(true)),
-            "opposite ICMP direction did not forward at {stage:?}: {progressed:?}; fatal={:?}",
+            "opposite ICMP direction did not forward at {stage:?} (paused_c2u={paused_c2u}): {progressed:?}; fatal={:?}",
             shutdown_ref.primary_fatal_outcome()
         );
         assert!(
             matches!(paused_completed, Ok(true)),
-            "paused ICMP direction did not complete at {stage:?}: {paused_completed:?}; fatal={:?}",
+            "paused ICMP direction did not complete at {stage:?} (paused_c2u={paused_c2u}): {paused_completed:?}; fatal={:?}",
             shutdown_ref.primary_fatal_outcome()
         );
     });

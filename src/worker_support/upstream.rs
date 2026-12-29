@@ -1,4 +1,4 @@
-use super::upstream_ack::{consume_reply_id_ack, retry_due_reply_id_payload};
+use super::upstream_ack::{consume_reply_id_ack, flush_reply_id_payload};
 use super::{
     CachedClientState, PacketContext, PacketReceiver, RECEIVE_ERROR_BACKOFF, ReceivePacketContext,
     SocketLeg, UPSTREAM_TO_CLIENT as C2U, UserPayloadRoute, record_user_payload_route,
@@ -303,39 +303,42 @@ fn prepare_upstream_iteration<'flow>(
     if !topology_read.is_current() {
         return UpstreamIteration::Continue;
     }
-    if context.flow_state.maintenance_due(Instant::now()) {
+    // The earliest deadline is shared with the client worker. A due
+    // reserve negotiation must not keep this worker from receiving its ACK.
+    let now = Instant::now();
+    if context.flow_state.maintenance_due(now)
+        && let Some(lease) = context.flow_state.lease_due_upstream_reply_id_payload(now)
+    {
         drop(topology_read);
-        let (retry_attempted, deferred_control) = retry_due_reply_id_payload(
+        let deferred_control = flush_reply_id_payload(
             context,
+            lease,
             handles,
             c2u_cache,
             client_side_cache,
             upstream_side_cache,
         );
-        if retry_attempted {
-            if let Some(control) = deferred_control
-                && let Err(error) = super::dispatch::apply_deferred_upstream_control(
-                    &mut PacketContext::new(
-                        context.worker_id,
-                        context.t_start,
-                        Instant::now(),
-                        context.cfg,
-                        context.stats,
-                        context.flow_state,
-                    ),
-                    handles,
-                    c2u_cache,
-                    context.upstream_side_state,
-                    control,
-                )
-            {
-                crate::runtime_support::publish_process_fatal(format_args!(
-                    "deferred buffered-send ICMP control failed: {error}"
-                ));
-                context.stats.invariant_failure(C2U);
-                return UpstreamIteration::Exit;
-            }
-            return UpstreamIteration::Continue;
+        if let Some(control) = deferred_control
+            && let Err(error) = super::dispatch::apply_deferred_upstream_control(
+                &mut PacketContext::new(
+                    context.worker_id,
+                    context.t_start,
+                    Instant::now(),
+                    context.cfg,
+                    context.stats,
+                    context.flow_state,
+                ),
+                handles,
+                c2u_cache,
+                context.upstream_side_state,
+                control,
+            )
+        {
+            crate::runtime_support::publish_process_fatal(format_args!(
+                "deferred buffered-send ICMP control failed: {error}"
+            ));
+            context.stats.invariant_failure(C2U);
+            return UpstreamIteration::Exit;
         }
         return UpstreamIteration::Continue;
     }

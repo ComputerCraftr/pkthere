@@ -59,7 +59,7 @@ fn commit_after_topology_update(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flush_reply_id_payload(
+pub(super) fn flush_reply_id_payload(
     context: &mut UpstreamWorkerContext<'_>,
     lease: crate::flow_state::ReplyIdPayloadSendLease,
     handles: &SocketHandles,
@@ -253,30 +253,6 @@ fn flush_reply_id_payload(
             None
         }
     }
-}
-
-pub(super) fn retry_due_reply_id_payload(
-    context: &mut UpstreamWorkerContext<'_>,
-    handles: &SocketHandles,
-    c2u_cache: &mut CachedClientState,
-    client_side_cache: &mut IcmpSequenceCache,
-    upstream_side_cache: &mut IcmpSequenceCache,
-) -> (bool, Option<crate::flow_state::DeferredPeerControl>) {
-    let Some(lease) = context
-        .flow_state
-        .lease_due_upstream_reply_id_payload(Instant::now())
-    else {
-        return (false, None);
-    };
-    let deferred = flush_reply_id_payload(
-        context,
-        lease,
-        handles,
-        c2u_cache,
-        client_side_cache,
-        upstream_side_cache,
-    );
-    (true, deferred)
 }
 
 fn update_upstream_peer_ids(

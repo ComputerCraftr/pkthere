@@ -1,10 +1,11 @@
 #![cfg(all(test, not(miri)))]
 
 use crate::cli::RuntimeConfig;
-use crate::flow_state::FlowAdmissionSnapshot;
+use crate::flow_state::{FlowAdmissionSnapshot, FlowRuntimeState};
 use crate::net::framing_shim::{
     ICMP_TUNNEL_SHIM_MAX_LEN, IcmpTunnelFrameKind, SessionId, encode_icmp_tunnel_prefix_with_source,
 };
+use crate::net::icmp_sequence::SharedIcmpSequenceState;
 use crate::net::packet_headers::ReceiveParserKernel;
 use crate::net::sock_mgr::SocketHandles;
 use crate::worker_support::packet_admission::{
@@ -13,6 +14,7 @@ use crate::worker_support::packet_admission::{
 };
 use pkthere_wire::packet_headers::ReceiveHeaderMode;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::{Duration, Instant};
 
 pub(super) fn packet(
     destination_id: u16,
@@ -92,4 +94,21 @@ pub(super) fn assert_admitted(
         wire.is_ok(),
         "production ICMP pipeline framing was rejected: {wire:?}"
     );
+}
+
+pub(super) fn reserve_retry_due(
+    flow: &FlowRuntimeState,
+    sequences: &SharedIcmpSequenceState,
+    handles: &SocketHandles,
+) -> bool {
+    let now = Instant::now();
+    flow.maintain_upstream_session_pool_until(
+        sequences,
+        handles.upstream.upstream_local_filter.id(),
+        now,
+        now + Duration::from_secs(3),
+    )
+    .is_ok()
+        && flow.repair_maintenance_schedule().is_ok()
+        && flow.maintenance_due(Instant::now())
 }
