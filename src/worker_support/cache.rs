@@ -369,7 +369,6 @@ impl CachedClientState {
             crate::net::sock_mgr::WorkerStateTransactionStart::Required(capture) => capture,
         };
         let previous_version = handles.version;
-        let mut auxiliary_cache = auxiliary_cache;
         let log_handles = self.log_handles;
         let worker_id = self.worker_id;
         let c2u = self.c2u;
