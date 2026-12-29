@@ -3,7 +3,8 @@
 use super::finality_core::{
     AcceptedStatsPublication, HintChannelFull, ProducerLifecycle, QueuedStatsPublication,
     ReadyHintChannel, StatsFinalityCore, StatsFinalityError, StatsPublication,
-    StatsPublicationQueue, StatsReadyHints, StatsSealingOwner, StatsSealingTransaction,
+    StatsPublicationQueue, StatsReadyHints, StatsSealingOwner, StatsSealingResult,
+    StatsSealingTransaction,
 };
 use crate::atomic_core::StatsPublicationOrderError;
 use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
@@ -29,6 +30,7 @@ impl ReadyHintChannel for HintSlot {
 
 struct ModeledQueue {
     capacity: usize,
+    reverse_delivery: bool,
     values: Mutex<VecDeque<StatsPublication<TinyDelta>>>,
 }
 
@@ -36,6 +38,7 @@ impl ModeledQueue {
     fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            reverse_delivery: false,
             values: Mutex::new(VecDeque::new()),
         }
     }
@@ -55,7 +58,12 @@ impl StatsPublicationQueue<TinyDelta> for ModeledQueue {
     }
 
     fn pop_publication(&self) -> Option<StatsPublication<TinyDelta>> {
-        self.values.lock().expect("modeled queue pop").pop_front()
+        let mut queue = self.values.lock().expect("modeled queue pop");
+        if self.reverse_delivery {
+            queue.pop_back()
+        } else {
+            queue.pop_front()
+        }
     }
 
     fn queue_is_empty(&self) -> bool {
@@ -131,6 +139,10 @@ impl StatsSealingOwner for LoomSealingOwner {
 }
 
 fn core(capacity: usize) -> LoomFinality {
+    core_with_queue(ModeledQueue::new(capacity))
+}
+
+fn core_with_queue(queue: ModeledQueue) -> LoomFinality {
     StatsFinalityCore::new(
         AtomicU8::new(ProducerLifecycle::Unclaimed as u8),
         AtomicU64::new(0),
@@ -138,7 +150,7 @@ fn core(capacity: usize) -> LoomFinality {
         AtomicU64::new(0),
         AtomicBool::new(false),
         AtomicU64::new(0),
-        ModeledQueue::new(capacity),
+        queue,
     )
 }
 
@@ -175,7 +187,7 @@ fn production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta() {
 
         assert_eq!(
             producer.join().expect("producer actor"),
-            Ok(super::finality_core::StatsSealingResult::Sealed)
+            Ok(StatsSealingResult::Sealed)
         );
         let (first, second, last_sequence) = aggregator.join().expect("aggregator actor");
         assert!(matches!(
@@ -248,34 +260,60 @@ fn production_stats_core_notification_clear_recheck_cannot_lose_publication() {
             }
         ));
 
+        // The first ready hint was consumed. Race a second publication
+        // against clearing the pending bit after one bounded collector turn.
+        let hints = Arc::new(StatsReadyHints::new(AtomicBool::new(true)));
+        let channel = Arc::new(HintSlot(Mutex::new(None)));
+        let collector_hints = Arc::clone(&hints);
+        let collector_channel = Arc::clone(&channel);
         let aggregator_core = Arc::clone(&core);
         let aggregator = thread::spawn(move || {
             let observed_generation = aggregator_core.ready_generation();
             let mut last_sequence = 0;
-            let _ = aggregator_core
-                .accept_next(&mut last_sequence)
-                .expect("drain first publication");
-            aggregator_core.rearm_notification(observed_generation)
+            let first = aggregator_core.accept_next(&mut last_sequence);
+            if aggregator_core.rearm_notification(observed_generation) {
+                collector_hints.notify(&*collector_channel, 0);
+            }
+            (first, last_sequence)
         });
 
         let producer_core = Arc::clone(&core);
+        let producer_channel = Arc::clone(&channel);
         let producer = thread::spawn(move || {
-            producer_core.queue_publication(StatsPublication::delta(2, TinyDelta(2)))
+            let second = producer_core.queue_publication(StatsPublication::delta(2, TinyDelta(2)));
+            if matches!(
+                second,
+                QueuedStatsPublication::Queued {
+                    notify_required: true,
+                    ..
+                }
+            ) {
+                hints.notify(&*producer_channel, 0);
+            }
+            second
         });
 
-        let rearmed = aggregator.join().expect("aggregator actor");
+        let (first, mut last_sequence) = aggregator.join().expect("aggregator actor");
         let second = producer.join().expect("producer actor");
-        let producer_notified = matches!(
+        assert_eq!(
+            first,
+            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(1))))
+        );
+        assert_eq!(last_sequence, 1);
+        assert!(matches!(
             second,
             QueuedStatsPublication::Queued {
-                notify_required: true,
                 notification_generation_exhausted: false,
+                ..
             }
+        ));
+        assert_eq!(channel.0.lock().expect("collector hint").take(), Some(0));
+        assert_eq!(
+            core.accept_next(&mut last_sequence),
+            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(2))))
         );
-        assert!(
-            rearmed || producer_notified,
-            "a queued publication must remain represented by pending state or a producer hint"
-        );
+        assert_eq!(last_sequence, 2);
+        assert_eq!(core.accept_next(&mut last_sequence), Ok(None));
     });
 
     // One slot initially contains a different producer's ready hint.
@@ -310,34 +348,81 @@ fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
         let abandon_core = Arc::clone(&core);
         let abandon = thread::spawn(move || abandon_core.abandon());
 
-        let sealed = sealing.join().expect("sealing actor").is_ok();
+        let result = sealing.join().expect("sealing actor");
         let abandoned = abandon
             .join()
             .expect("abandon actor")
             .expect("valid lifecycle");
-        assert!(!(sealed && abandoned));
-        assert!(matches!(
-            core.lifecycle().expect("terminal lifecycle"),
-            ProducerLifecycle::Sealed | ProducerLifecycle::Abandoned
-        ));
+        let lifecycle = core.lifecycle().expect("terminal lifecycle");
+        if abandoned {
+            assert_eq!(lifecycle, ProducerLifecycle::Abandoned);
+            assert_eq!(
+                result,
+                Err(StatsFinalityError::InvalidLifecycle(
+                    ProducerLifecycle::Abandoned
+                ))
+            );
+        } else {
+            assert_eq!(lifecycle, ProducerLifecycle::Sealed);
+            assert_eq!(result, Ok(StatsSealingResult::Sealed));
+        }
     });
 }
 
 #[test]
 fn weakened_marker_before_delta_is_rejected_by_the_production_consumer() {
     loom::model(|| {
-        let core = core(2);
+        // Weaken only the modeled backend. The publication and consumer
+        // both use the same methods as the positive FIFO control.
+        let mut queue = ModeledQueue::new(2);
+        queue.reverse_delivery = true;
+        let core = Arc::new(core_with_queue(queue));
         core.claim().expect("claim producer");
-        core.begin_sealing(8).expect("begin sealing");
+        assert!(matches!(
+            core.queue_publication(StatsPublication::delta(1, TinyDelta(7))),
+            QueuedStatsPublication::Queued { .. }
+        ));
+        let owner = LoomSealingOwner::marker(Arc::clone(&core), 8, 1);
+        let sealing = StatsSealingTransaction::begin(owner, 8).expect("begin sealing");
+        assert_eq!(sealing.seal(), Ok(StatsSealingResult::Sealed));
         let mut last_sequence = 0;
         assert_eq!(
-            core.accept_publication(
-                StatsPublication::<TinyDelta>::flush_marker(8, 1),
-                &mut last_sequence,
-            ),
+            core.accept_next(&mut last_sequence),
             Err(StatsFinalityError::PublicationOrder(
                 StatsPublicationOrderError::MarkerBeforeDelta
             ))
         );
+        assert_eq!(last_sequence, 0);
+        assert_eq!(core.acknowledged(8), Ok(false));
+        assert_eq!(
+            core.accept_next(&mut last_sequence),
+            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(7))))
+        );
+        assert_eq!(last_sequence, 1);
+        assert_eq!(core.acknowledged(8), Ok(false));
+    });
+}
+
+#[test]
+fn full_queue_sealing_deadline_abandons_without_losing_the_prior_delta() {
+    loom::model(|| {
+        let core = Arc::new(core(1));
+        core.claim().expect("claim producer");
+        assert!(matches!(
+            core.queue_publication(StatsPublication::delta(1, TinyDelta(7))),
+            QueuedStatsPublication::Queued { .. }
+        ));
+        let mut owner = LoomSealingOwner::marker(Arc::clone(&core), 4, 1);
+        owner.deadline_reached = true;
+        let sealing = StatsSealingTransaction::begin(owner, 4).expect("begin sealing");
+        assert_eq!(sealing.seal(), Ok(StatsSealingResult::DeadlineExceeded));
+        assert_eq!(core.lifecycle(), Ok(ProducerLifecycle::Abandoned));
+        let mut last_sequence = 0;
+        assert_eq!(
+            core.accept_next(&mut last_sequence),
+            Ok(Some(AcceptedStatsPublication::Delta(TinyDelta(7))))
+        );
+        assert_eq!(last_sequence, 1);
+        assert_eq!(core.accept_next(&mut last_sequence), Ok(None));
     });
 }

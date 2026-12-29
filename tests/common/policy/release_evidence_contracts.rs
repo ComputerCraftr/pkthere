@@ -442,6 +442,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "queue_publication",
             "ready_generation",
             "rearm_notification",
+            "notify",
+            "accept_next",
         ],
     ),
     TestContract::new(
@@ -645,7 +647,11 @@ pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
         "weakened_marker_before_delta_is_rejected_by_the_production_consumer",
         &[
             "StatsFinalityCore",
-            "accept_publication",
+            "queue_publication",
+            "StatsSealingTransaction",
+            "seal",
+            "accept_next",
+            "acknowledged",
             "MarkerBeforeDelta",
         ],
     ),
