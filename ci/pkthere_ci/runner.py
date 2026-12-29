@@ -91,6 +91,7 @@ from ci.pkthere_ci.timing import (
     ARTIFACT_BUILD_TIMEOUT_SECONDS,
     DOCKER_CONTROL_TIMEOUT_SECONDS,
 )
+from verified_tooling.build_policy import rust_quality
 from verified_tooling.ci_plan.workspace import (
     cargo_harness,
     validate_workspace,
@@ -138,6 +139,7 @@ class TestRunner:
         }
 
     def quality(self) -> None:
+        rust_quality.check_environment({**os.environ, **self.platform_environment})
         paths = candidate_file_paths(
             ROOT,
             ("*",),

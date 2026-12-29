@@ -225,6 +225,35 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
         ):
             runner_module.main()
 
+    def test_quality_rejects_lint_overrides_before_discovery(self) -> None:
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        commands = Mock(spec=CommandRunner)
+        runner = TestRunner(
+            scratch / "quality.log", runner=cast(CommandRunner, commands)
+        )
+        with patch(
+            "ci.pkthere_ci.runner.candidate_file_paths",
+            side_effect=AssertionError("discovery ran before lint validation"),
+        ) as discover:
+            for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER"):
+                with (
+                    self.subTest(key=key),
+                    patch.dict(os.environ, {key: "--cap-lints=allow"}, clear=True),
+                    self.assertRaisesRegex(
+                        ValueError, f"unreviewed inherited Rust lint override: {key}"
+                    ),
+                ):
+                    runner.quality()
+            target = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch.dict(runner.platform_environment, {target: "--cap-lints=allow"}),
+                self.assertRaisesRegex(ValueError, target),
+            ):
+                runner.quality()
+        discover.assert_not_called()
+        commands.run.assert_not_called()
+
     def test_ci_runner_rejects_a_failed_selected_test_command(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)
         mocked_runner.run.return_value = CommandResult(
