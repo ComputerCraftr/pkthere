@@ -10,15 +10,85 @@ use crate::net::managed_socket::test_support::ProductionIoTestExt;
 use crate::net::managed_socket::{AssociationOperation, AssociationState};
 use crate::net::sock_mgr::state::SocketUpdateKind;
 use crate::net::sock_mgr::{
-    ClientFlowUpdate, ManagerError, ReceiverRole, RecoveryOutcome, SocketManager, StateVersion,
-    TransactionJournalEntry, TransactionLeg,
+    ClientFlowUpdate, ManagerError, ReceiverRole, RecoveryOutcome, SocketHandles, SocketManager,
+    StateVersion, TransactionJournalEntry, TransactionLeg,
 };
 use crate::worker_support::CachedClientState;
+use socket2::SockAddr;
+use std::io::IoSlice;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+pub(super) fn assert_prepublication_recovery(
+    entry: &TransactionJournalEntry,
+    before: &SocketHandles,
+    after: &SocketHandles,
+    connected_during_transition: bool,
+    attempted_peer: SocketAddr,
+) {
+    assert_eq!(entry.transition_attempted, connected_during_transition);
+    assert_eq!(entry.transition_completed, connected_during_transition);
+    assert_eq!(
+        after
+            .client_sock
+            .local_addr()
+            .expect("restored listener bind")
+            .as_socket(),
+        Some(before.listener.listen_local_kernel_addr)
+    );
+    assert!(matches!(
+        after.client_sock.association(),
+        AssociationState::Unconnected { .. }
+    ));
+    assert!(!after.listener_connected());
+    assert_eq!(after.listener.flow, None);
+    match (connected_during_transition, entry.recovery) {
+        (true, RecoveryOutcome::Restored) | (false, RecoveryOutcome::NotRequired) => {
+            assert!(!entry.forced_replacement);
+            assert_eq!(entry.recovery_version, None);
+            assert_eq!(after.version, before.version);
+            assert_eq!(after.listener.evidence_key, before.listener.evidence_key);
+            assert!(after.client_sock.same_descriptor(&before.client_sock));
+        }
+        (true, RecoveryOutcome::Replaced) => {
+            assert!(entry.forced_replacement);
+            assert!(after.version > before.version);
+            assert_eq!(entry.recovery_version, Some(after.version));
+            assert_eq!(
+                after.listener.evidence_key.generation,
+                before.listener.evidence_key.generation + 1
+            );
+            assert!(!after.client_sock.same_descriptor(&before.client_sock));
+        }
+        actual => panic!("unexpected listener rollback disposition: {actual:?}"),
+    }
+
+    // A successful send to a different live peer checks the realized kernel
+    // association, not just the managed socket's published metadata.
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind rollback probe peer");
+    assert_ne!(peer.local_addr().expect("probe address"), attempted_peer);
+    peer.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("bound rollback probe deadline");
+    let packet = b"rollback-probe";
+    let sent = after
+        .client_sock
+        .send_packet(
+            &[IoSlice::new(packet)],
+            &SockAddr::from(peer.local_addr().unwrap()),
+        )
+        .expect("send to a different peer after rollback");
+    assert!(sent.used_unconnected_send());
+    assert_eq!(sent.length, packet.len());
+    let mut received = [0; 32];
+    let (length, source) = peer
+        .recv_from(&mut received)
+        .expect("receive rollback probe");
+    assert_eq!(&received[..length], packet);
+    assert_eq!(source, before.listener.listen_local_kernel_addr);
+}
 
 #[test]
 fn shared_flow_prepublication_failure_rolls_back_without_publishing_lock_or_metadata() {
@@ -28,7 +98,8 @@ fn shared_flow_prepublication_failure_rolls_back_without_publishing_lock_or_meta
     let first_before = first.test_handle_snapshot();
     let second_before = second.test_handle_snapshot();
     let flow_state = FlowRuntimeState::new();
-    let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54007));
+    let attempted = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind attempted peer");
+    let client = attempted.local_addr().expect("attempted peer address");
     let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
     let prepared = SocketManager::prepare_client_flow_group(
         &[&first, &second],
@@ -48,30 +119,24 @@ fn shared_flow_prepublication_failure_rolls_back_without_publishing_lock_or_meta
     let result = transition.abort("injected protocol-state initialization failure".to_string());
 
     let journal = match result {
-        Err(ManagerError::TransactionFailed { journal, .. }) => journal,
+        Err(ManagerError::TransactionFailed { cause, journal, .. }) => {
+            assert_eq!(cause, "injected protocol-state initialization failure");
+            journal
+        }
         Ok(_) => panic!("protocol-state initialization failure must reject the transaction"),
         Err(error) => panic!("unexpected prepublication failure: {error}"),
     };
-    assert_eq!(
-        journal[0].recovery,
-        if first_transitioned {
-            RecoveryOutcome::Replaced
-        } else {
-            RecoveryOutcome::NotRequired
-        }
+    assert_eq!(journal.len(), 2);
+    let first_after = first.test_handle_snapshot();
+    let second_after = second.test_handle_snapshot();
+    assert_prepublication_recovery(
+        &journal[0],
+        &first_before,
+        &first_after,
+        first_transitioned,
+        client,
     );
-    assert_eq!(journal[0].forced_replacement, first_transitioned);
-    assert_eq!(journal[0].recovery_version.is_some(), first_transitioned);
-    if first_transitioned {
-        assert!(first.test_handle_snapshot().version > first_before.version);
-    } else {
-        assert_eq!(first.test_handle_snapshot().version, first_before.version);
-    }
-    assert_eq!(second.test_handle_snapshot().version, second_before.version);
-    assert_eq!(first.test_handle_snapshot().listener.flow, None);
-    assert_eq!(second.test_handle_snapshot().listener.flow, None);
-    assert!(!first.test_handle_snapshot().listener_connected());
-    assert!(!second.test_handle_snapshot().listener_connected());
+    assert_prepublication_recovery(&journal[1], &second_before, &second_after, false, client);
     assert!(!flow_state.is_locked());
 }
 
@@ -84,7 +149,8 @@ fn shared_flow_topology_reservation_rejects_competing_socket_mutation() {
     let second_before = second.test_handle_snapshot();
     let first_socket = first_before.client_sock.clone();
     let flow_state = FlowRuntimeState::new();
-    let client = SocketAddr::from((Ipv4Addr::LOCALHOST, 54004));
+    let attempted = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind attempted peer");
+    let client = attempted.local_addr().expect("attempted peer address");
     let flow = ClientFlowKey::Udp(LogicalEndpoint::from_socket_addr(client));
 
     let mutation_rejected = AtomicBool::new(false);
@@ -112,35 +178,22 @@ fn shared_flow_topology_reservation_rejects_competing_socket_mutation() {
         Err(error) => error,
     };
 
-    let ManagerError::TransactionFailed { journal, .. } = error else {
+    let ManagerError::TransactionFailed { cause, journal, .. } = error else {
         panic!("clean rollback must return a transaction journal");
     };
+    assert_eq!(cause, "injected protocol-state publication rejection");
     assert!(mutation_rejected.load(Ordering::Acquire));
-    assert_eq!(
-        journal[0].recovery,
-        if first_transitioned {
-            RecoveryOutcome::Replaced
-        } else {
-            RecoveryOutcome::NotRequired
-        }
-    );
-    assert_eq!(journal[0].forced_replacement, first_transitioned);
-    assert_eq!(journal[0].recovery_version.is_some(), first_transitioned);
-    assert_eq!(journal[1].recovery, RecoveryOutcome::NotRequired);
+    assert_eq!(journal.len(), 2);
     let first_after = first.test_handle_snapshot();
     let second_after = second.test_handle_snapshot();
-    if first_transitioned {
-        assert!(first_after.version > first_before.version);
-    } else {
-        assert_eq!(first_after.version, first_before.version);
-    }
-    assert_eq!(second_after.version, second_before.version);
-    assert_eq!(
-        first_after.listener.evidence_key.generation,
-        if first_transitioned { 2 } else { 1 }
+    assert_prepublication_recovery(
+        &journal[0],
+        &first_before,
+        &first_after,
+        first_transitioned,
+        client,
     );
-    assert_eq!(first_after.listener.flow, None);
-    assert_eq!(second_after.listener.flow, None);
+    assert_prepublication_recovery(&journal[1], &second_before, &second_after, false, client);
     assert!(!flow_state.is_locked());
 }
 

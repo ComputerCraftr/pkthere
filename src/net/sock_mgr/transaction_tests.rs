@@ -3,6 +3,7 @@ use super::tests::{
     establish_prepared_client_flow, listener_policy_connects_after_lock, make_mgr,
     make_mgr_with_slot, set_test_upstream_peer_ids,
 };
+use super::transaction_failure_tests::assert_prepublication_recovery;
 use crate::endpoint::LogicalEndpoint;
 use crate::flow_key::{ClientFlowKey, SocketLegFlow};
 use crate::flow_state::FlowRuntimeState;
@@ -581,22 +582,14 @@ fn shared_flow_failure_publishes_only_required_recovery() {
     let ManagerError::TransactionFailed { journal, .. } = error else {
         panic!("clean rollback must return a transaction journal");
     };
-    assert_eq!(
-        journal[0].recovery,
-        if first_transitioned {
-            RecoveryOutcome::Replaced
-        } else {
-            RecoveryOutcome::NotRequired
-        }
+    assert_prepublication_recovery(
+        &journal[0],
+        &first_before,
+        &first.test_handle_snapshot(),
+        first_transitioned,
+        client,
     );
-    assert_eq!(journal[0].forced_replacement, first_transitioned);
-    assert_eq!(journal[0].recovery_version.is_some(), first_transitioned);
     assert_eq!(journal[1].recovery, RecoveryOutcome::NotRequired);
-    if first_transitioned {
-        assert!(first.test_handle_snapshot().version > first_before.version);
-    } else {
-        assert_eq!(first.test_handle_snapshot().version, first_before.version);
-    }
     assert_eq!(second.test_handle_snapshot().version, second_before.version);
     assert!(!first.test_handle_snapshot().listener_connected());
     assert!(!second.test_handle_snapshot().listener_connected());
