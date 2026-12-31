@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ci.pkthere_ci.evidence_types import (
     PRIVILEGED_RAW_SOCKET_PLATFORMS,
@@ -405,10 +406,44 @@ class TestManifestTests(unittest.TestCase):
         )
 
     def test_native_platform_names_match_ci_runners(self) -> None:
-        self.assertIs(native_platform("linux"), NativePlatform.LINUX)
-        self.assertIs(native_platform("win32"), NativePlatform.WINDOWS)
-        self.assertIs(native_platform("darwin"), NativePlatform.MACOS)
-        self.assertIs(native_platform("freebsd14"), NativePlatform.FREEBSD)
+        for name, expected in (
+            ("linux", NativePlatform.LINUX),
+            ("linux2", NativePlatform.LINUX),
+            ("win32", NativePlatform.WINDOWS),
+            ("cygwin", NativePlatform.WINDOWS),
+            ("darwin", NativePlatform.MACOS),
+            ("freebsd", NativePlatform.FREEBSD),
+            ("freebsd14", NativePlatform.FREEBSD),
+            ("freebsd15.1", NativePlatform.FREEBSD),
+        ):
+            with self.subTest(name=name), patch("sys.platform", name):
+                self.assertIs(native_platform(), expected)
+                self.assertIs(native_platform(name), expected)
+                windows = expected is NativePlatform.WINDOWS
+                self.assertEqual(
+                    expected.executable_name("tool"), "tool.exe" if windows else "tool"
+                )
+                self.assertEqual(expected.requires_raw_capability_grant, not windows)
+
+    def test_native_platform_rejects_runner_and_target_labels(self) -> None:
+        for name in (
+            "linux-gnu",
+            "linux2junk",
+            "freebsd-14.5",
+            "freebsd14x",
+            "ubuntu-latest",
+            "windows-2025",
+            "macos-latest",
+            "x86_64-unknown-linux-musl",
+            "Linux",
+            "linux ",
+            "",
+        ):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(RuntimeError, "unsupported native CI platform"),
+            ):
+                native_platform(name)
 
 
 if __name__ == "__main__":

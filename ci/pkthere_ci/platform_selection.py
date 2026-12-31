@@ -32,16 +32,14 @@ class NativePlatform(StrEnum):
 
 
 def native_platform(sys_platform: str | None = None) -> NativePlatform:
+    # The Alpine manifest reader imports selections without native host tooling.
+    from verified_tooling.host_lease.platforms import native_python_os
+
     candidate = sys.platform if sys_platform is None else sys_platform
-    if candidate.startswith("linux"):
-        return NativePlatform.LINUX
-    if candidate in {"win32", "cygwin"}:
-        return NativePlatform.WINDOWS
-    if candidate == "darwin":
-        return NativePlatform.MACOS
-    if candidate.startswith("freebsd"):
-        return NativePlatform.FREEBSD
-    raise RuntimeError(f"unsupported native CI platform: {candidate}")
+    platform = native_python_os(candidate)
+    if platform == "unknown":
+        raise RuntimeError(f"unsupported native CI platform: {candidate}")
+    return NativePlatform(platform)
 
 
 def selections_for_platform[Selection: PlatformSelection](
