@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -38,19 +39,30 @@ def workspace_input_hashes(
     root: Path,
     excluded_parts: frozenset[str],
 ) -> dict[str, str]:
+    """Hash mutable checkout bytes, pruning outputs before opening directories."""
     inputs: dict[str, str] = {}
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if any(part in excluded_parts for part in relative.parts):
-            continue
-        if path.is_symlink():
-            digest = hashlib.sha256(os.readlink(path).encode("utf-8")).hexdigest()
-        elif path.is_file():
-            digest = sha256_file(path)
-        else:
-            continue
-        inputs[relative.as_posix()] = digest
-    return inputs
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.name in excluded_parts:
+                    continue
+                path = Path(entry.path)
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    if os.name == "nt" and path.is_junction():
+                        raise ValueError(
+                            f"workspace input is a directory junction: {path}"
+                        )
+                    pending.append(path)
+                elif stat.S_ISLNK(mode):
+                    link = os.readlink(path).encode("utf-8")
+                    inputs[path.relative_to(root).as_posix()] = hashlib.sha256(
+                        link
+                    ).hexdigest()
+                elif stat.S_ISREG(mode):
+                    inputs[path.relative_to(root).as_posix()] = sha256_file(path)
+    return dict(sorted(inputs.items()))
 
 
 def workspace_input_sha256(inputs: Mapping[str, str]) -> str:

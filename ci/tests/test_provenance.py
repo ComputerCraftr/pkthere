@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ci.pkthere_ci.command_runner import CommandRunner
 from ci.pkthere_ci.provenance import record_source_provenance
@@ -18,6 +21,55 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SourceProvenanceTests(unittest.TestCase):
+    def test_cache_prunes_outputs_before_scan_and_hashes_raw_inputs(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "target"
+        source = root / "nested"
+        source.mkdir()
+        hidden = source / ".artifacts"
+        hidden.mkdir()
+        for name in ("targeted", "verified_tooling"):
+            (root / name).mkdir()
+            (root / name / "input").write_bytes(b"untracked\r\n")
+        path = source / "dirty.txt"
+        path.write_bytes(b"one\r\n")
+        with patch.object(os, "scandir", wraps=os.scandir) as scan:
+            _, inputs, _ = prepare_source_aware_target_cache(root, target)
+        visited = {Path(call.args[0]) for call in scan.call_args_list}
+        self.assertEqual(
+            visited, {root, source, root / "targeted", root / "verified_tooling"}
+        )
+        self.assertEqual(
+            set(inputs),
+            {"nested/dirty.txt", "targeted/input", "verified_tooling/input"},
+        )
+        self.assertEqual(
+            inputs["nested/dirty.txt"], hashlib.sha256(b"one\r\n").hexdigest()
+        )
+        path.write_bytes(b"one\n")
+        _, changed, _ = prepare_source_aware_target_cache(root, target)
+        self.assertNotEqual(inputs["nested/dirty.txt"], changed["nested/dirty.txt"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory symlink")
+    def test_cache_hashes_link_text_without_descending_into_target(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "target"
+        target.mkdir()
+        (target / "output").write_bytes(b"excluded")
+        (root / "alias").symlink_to("target", target_is_directory=True)
+        _, inputs, _ = prepare_source_aware_target_cache(root, target)
+        self.assertEqual(inputs, {"alias": hashlib.sha256(b"target").hexdigest()})
+
+    def test_cache_rejects_an_incomplete_source_scan(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "target"
+        with (
+            patch.object(os, "scandir", side_effect=PermissionError("denied")),
+            self.assertRaises(PermissionError),
+        ):
+            prepare_source_aware_target_cache(root, target)
+        self.assertFalse((target / SOURCE_CACHE_STATE_NAME).exists())
+
     def test_malformed_target_cache_never_reuses_untyped_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
