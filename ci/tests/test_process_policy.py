@@ -491,6 +491,26 @@ class ProcessBoundaryPolicyTests(unittest.TestCase):
                     ],
                 )
 
+    def test_incomplete_inventory_prevents_even_the_first_execution(self) -> None:
+        selected = tuple(
+            item
+            for item in UNPRIVILEGED_SOCKET_REALITY_TESTS
+            if "windows" in item.platforms
+        )
+        self.assertGreater(len(selected), 1)
+        partial = f"{selected[0].test_name}: test\n1 test, 0 benchmarks\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = TestRunner(
+                Path(tmp) / "probe.log", platform=NativePlatform.WINDOWS
+            )
+            listing = CommandResult(("probe", "--list"), 0, partial, "", 0.1)
+            with patch.object(runner, "_run_unprivileged", return_value=listing) as run:
+                with self.assertRaisesRegex(ValueError, selected[1].test_name):
+                    runner.unprivileged_reality(
+                        test_app_bin=Path("app"), executable=Path("probe")
+                    )
+                run.assert_called_once()
+
     def test_windows_unprivileged_reality_uses_restricted_child_token(self) -> None:
         mocked_runner = Mock(spec=CommandRunner)
         with tempfile.TemporaryDirectory() as temporary:

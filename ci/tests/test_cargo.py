@@ -7,9 +7,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ci.pkthere_ci.cargo import (
+    bind_selected_inventory,
     cargo_executables,
     cargo_messages,
     resolve_test_executable,
@@ -22,9 +23,36 @@ from ci.pkthere_ci.command_runner import (
     exception_exit_code,
 )
 from ci.pkthere_ci.selection_arguments import platform_reality_test
+from ci.pkthere_ci.test_manifest import UNPRIVILEGED_SOCKET_REALITY_TESTS
+from verified_tooling.ci_plan.libtest import libtest_inventory
 
 
 class SelectedExecutionTests(unittest.TestCase):
+    def test_multiple_owners_share_one_verified_inventory(self) -> None:
+        owners = UNPRIVILEGED_SOCKET_REALITY_TESTS
+        self.assertGreater(len(owners), 1)
+        text = "".join(f"{item.test_name}: test\n" for item in owners)
+        text += f"{len(owners)} tests, 0 benchmarks\n"
+        listing = CommandResult(("fixture", "--list"), 0, text, "", 0.1)
+        with patch(
+            "ci.pkthere_ci.cargo.libtest_inventory", wraps=libtest_inventory
+        ) as parse:
+            bindings = bind_selected_inventory(Path("fixture"), listing, owners)
+            parse.assert_called_once_with(text)
+        self.assertEqual(
+            [item.test_name for item in bindings],
+            [item.test_name for item in owners],
+        )
+        for invalid in ((), (*owners, owners[0])):
+            with self.assertRaisesRegex(ValueError, "empty or duplicate"):
+                bind_selected_inventory(Path("fixture"), listing, invalid)
+        unknown = CommandResult((), 0, "foreign: test\n1 test, 0 benchmarks\n", "", 0.1)
+        with self.assertRaisesRegex(ValueError, "ignored tests missing"):
+            bind_selected_inventory(Path("fixture"), listing, owners, ignored=unknown)
+        failed = CommandResult((), 1, text, "", 0.1)
+        with self.assertRaisesRegex(ValueError, "failed executable inventory"):
+            bind_selected_inventory(Path("fixture"), failed, owners)
+
     def test_platform_execution_requires_the_exact_nonempty_terminal(self) -> None:
         selection = platform_reality_test("synthetic-owner", "nested::case")
         header = "    Running tests/fixture.rs (target/debug/deps/fixture-abc)\n"

@@ -184,6 +184,27 @@ def verify_selected_execution(
         ) from error
 
 
+def bind_selected_inventory(
+    executable: Path,
+    listing: CommandResult,
+    owners: tuple[CargoTestSelection, ...],
+    *,
+    ignored: CommandResult | None = None,
+) -> tuple[DiscoveredTestEvidence, ...]:
+    """Bind every required owner before recording evidence or starting a case."""
+    if not owners or len({owner.test_name for owner in owners}) != len(owners):
+        raise ValueError("empty or duplicate executable test owners")
+    if listing.returncode or (ignored is not None and ignored.returncode):
+        raise ValueError("failed executable inventory")
+    runnable = libtest_inventory(listing.stdout)
+    if ignored is not None:
+        excluded = libtest_inventory(ignored.stdout)
+        if not excluded <= runnable:
+            raise ValueError("ignored tests missing from inventory")
+        runnable -= excluded
+    return tuple(owner.bind_inventory(runnable, str(executable)) for owner in owners)
+
+
 def bind_authority_inventory(
     root: Path,
     executable: Path,
@@ -193,13 +214,10 @@ def bind_authority_inventory(
     negative: tuple[CargoTestSelection, ...],
 ) -> tuple[str, str, tuple[DiscoveredTestEvidence, ...]]:
     """Require distinct positive and negative owners in the exact built harness."""
-    owners = (*positive, *negative)
-    names = {owner.test_name for owner in owners}
-    if not positive or not negative or len(names) != len(owners):
-        raise ValueError("missing or duplicate authority owners")
-    runnable = libtest_inventory(listing.stdout) - libtest_inventory(ignored.stdout)
-    bindings = tuple(
-        owner.bind_inventory(runnable, str(executable)) for owner in owners
+    if not positive or not negative:
+        raise ValueError("missing authority owners")
+    bindings = bind_selected_inventory(
+        executable, listing, (*positive, *negative), ignored=ignored
     )
     inventory = cargo_harness(listing.stdout, listing.stderr, listing.returncode)
     header = inventory.splitlines()[0]

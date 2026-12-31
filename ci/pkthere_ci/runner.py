@@ -15,6 +15,7 @@ from typing import cast
 
 from ci.pkthere_ci.cargo import (
     bind_authority_inventory,
+    bind_selected_inventory,
     cargo_executables,
     resolve_test_executable,
     verify_selected_execution,
@@ -63,6 +64,7 @@ from ci.pkthere_ci.platform_selection import (
     copy_privileged_artifact,
     native_platform,
     privilege_commands,
+    selections_for_platform,
     privileged_command,
     validate_privileged_paths,
 )
@@ -479,17 +481,10 @@ class TestRunner:
             (str(stress_executable), "--list", "--ignored"),
             environment=runtime_environment,
         )
-        stress_bindings = tuple(
-            selection.bind_discovered_test(
-                stress_listing.stdout, str(stress_executable)
-            )
-            for selection in stress_selections
+        stress_bindings = bind_selected_inventory(
+            stress_executable, stress_listing, stress_selections
         )
         self._record_bindings("optimized authority stress", stress_bindings)
-        if len({item.test_name for item in stress_selections}) != len(
-            stress_selections
-        ):
-            raise ValueError("duplicate stress execution owner")
         for selection in stress_selections:
             stress_result = self._run(
                 f"Optimized authority stress: {selection.evidence_id}",
@@ -799,11 +794,12 @@ class TestRunner:
             (str(executable), "--list"),
             timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
         )
+        selections = selections_for_platform(
+            UNPRIVILEGED_SOCKET_REALITY_TESTS, self.platform
+        )
+        bind_selected_inventory(executable, listing, selections)
         environment = {"TEST_APP_BIN": str(test_app_bin)}
-        for selection in UNPRIVILEGED_SOCKET_REALITY_TESTS:
-            if self.platform.value not in selection.platforms:
-                continue
-            selection.bind_discovered_test(listing.stdout, str(executable))
+        for selection in selections:
             result = self._run_unprivileged(
                 f"Unprivileged socket reality: {selection.evidence_id}",
                 selection.executable_arguments(str(executable)),
