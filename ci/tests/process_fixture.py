@@ -47,6 +47,7 @@ def main() -> None:
             return
     elif args.scenario == "newlines":
         os.write(1, b"a\r\nb\rc\n")
+        os.write(2, b"diagnostic:\xff\r\n")
         return
     elif args.scenario == "exit":
         raise SystemExit(7)

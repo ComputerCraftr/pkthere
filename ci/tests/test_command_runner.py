@@ -25,7 +25,6 @@ from ci.pkthere_ci.command_runner import (
     console_output,
     exception_details,
     exception_exit_code,
-    failure_headline,
     report_failure,
     run_with_build_evidence,
 )
@@ -234,8 +233,31 @@ class CommandRunnerTests(unittest.TestCase):
         result = CommandResult(("cargo", "clippy"), 101, "", raw, 0.1)
         _, stderr = console_output("Clippy", result)
         self.assertIn("error: invalid ownership", stderr)
-        self.assertEqual(failure_headline(result), "error: invalid ownership")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch.dict(os.environ, {}, clear=True):
+            report_failure("Clippy", result)
+        self.assertIn(
+            "::error title=Clippy::error: invalid ownership", output.getvalue()
+        )
         self.assertEqual(result.stderr, raw)
+
+    def test_failure_priority_precedes_stream_preference(self) -> None:
+        for stderr, expected in (
+            ("error: stderr", "error: stderr"),
+            ("thread panicked at line 7", "error: stdout"),
+        ):
+            result = CommandResult(("check",), 1, "error: stdout", stderr, 0.1)
+            output = io.StringIO()
+            with (
+                contextlib.redirect_stdout(output),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                report_failure("check", result)
+            self.assertEqual(
+                output.getvalue().splitlines()[0], f"::error title=check::{expected}"
+            )
+            self.assertIn(stderr, output.getvalue())
+            self.assertIn("error: stdout", output.getvalue())
 
     def test_deep_command_failure_preserves_order_and_status(self) -> None:
         error: BaseException = subprocess.CalledProcessError(37, ["example"])
@@ -411,6 +433,26 @@ class CommandRunnerTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertEqual(result.stdout, "a\nb\nc\n")
+        self.assertEqual(result.stderr, "diagnostic:\ufffd\n")
+
+    def test_inherited_streams_keep_explicit_empty_environment(self) -> None:
+        command = fixture_command("exit")
+        with patch.object(process_group, "run_group", return_value=7) as launch:
+            result = CommandRunner().run(
+                command,
+                timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
+                cwd=Path.cwd(),
+                env={},
+                check=False,
+            )
+        self.assertEqual(result.argv, tuple(command))
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (7, "", ""))
+        self.assertEqual(launch.call_count, 1)
+        options = launch.call_args.kwargs
+        self.assertEqual(options["cwd"], Path.cwd())
+        self.assertEqual(options["env"], {})
+        self.assertIsNone(options["stdout"])
+        self.assertIsNone(options["stderr"])
 
     def test_termination_does_not_become_an_ordinary_command_failure(self) -> None:
         with (

@@ -7,22 +7,16 @@ import os
 import re
 import signal
 import subprocess
-import tempfile
-import time
-from collections import deque
-from contextlib import ExitStack
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import cast
 
-from verified_tooling.process import process_group, reporting
+from verified_tooling.process import capture, process_group, reporting
 
 from .timing import COMMAND_TERMINATION_GRACE_SECONDS
 
 MAX_CONSOLE_OUTPUT_CHARACTERS = 12_000
-MAX_FAILURE_CONTEXT_LINES = 160
-MAX_FAILURE_MARKERS = 40
 _SUCCESS_SUMMARY_PATTERN = re.compile(
     r"(?m)^[ \t]*(?:All checks passed!|Discovered |Finished |OK(?:$| )|Ran |Success:|running |test result:)[^\r\n]*"
 )
@@ -86,60 +80,27 @@ class CommandRunner:
                 capture_output=capture_output,
             )
         argv = tuple(command)
-        started = time.monotonic()
-        with ExitStack() as stack:
-            stdout_file = (
-                stack.enter_context(tempfile.TemporaryFile())
-                if capture_output
-                else None
-            )
-            stderr_file = (
-                stack.enter_context(tempfile.TemporaryFile())
-                if capture_output
-                else None
-            )
-
-            def output(file: BinaryIO | None) -> str:
-                if file is None:
-                    return ""
-                file.seek(0)
-                return (
-                    file.read()
-                    .decode("utf-8", errors="replace")
-                    .replace("\r\n", "\n")
-                    .replace("\r", "\n")
-                )
-
-            try:
-                returncode = process_group.run_group(
-                    argv,
-                    cwd=cwd,
-                    env=env,
-                    timeout=timeout_seconds,
-                    cleanup_seconds=COMMAND_TERMINATION_GRACE_SECONDS,
-                    stdout=stdout_file.fileno() if stdout_file else None,
-                    stderr=stderr_file.fileno() if stderr_file else None,
-                )
-            except process_group.GroupInterrupted as interrupted:
-                if interrupted.signum == signal.SIGINT:
-                    raise KeyboardInterrupt from interrupted
-                raise SystemExit(128 + interrupted.signum) from interrupted
-            except TimeoutError as timeout:
-                result = CommandResult(
-                    argv,
-                    -1,
-                    output(stdout_file),
-                    output(stderr_file),
-                    time.monotonic() - started,
-                )
-                raise CommandTimeoutError(result, timeout_seconds) from timeout
-            result = CommandResult(
+        try:
+            text = capture.run_text(
                 argv,
-                returncode,
-                output(stdout_file),
-                output(stderr_file),
-                time.monotonic() - started,
+                cwd=cwd,
+                env=env,
+                timeout=timeout_seconds,
+                cleanup_seconds=COMMAND_TERMINATION_GRACE_SECONDS,
+                capture_output=capture_output,
             )
+        except process_group.GroupInterrupted as interrupted:
+            if interrupted.signum == signal.SIGINT:
+                raise KeyboardInterrupt from interrupted
+            raise SystemExit(128 + interrupted.signum) from interrupted
+        except capture.CaptureTimeout as timeout:
+            result = CommandResult(
+                argv, -1, timeout.stdout or "", timeout.stderr or "", timeout.duration
+            )
+            raise CommandTimeoutError(result, timeout_seconds) from timeout
+        result = CommandResult(
+            argv, text.returncode, text.stdout or "", text.stderr or "", text.duration
+        )
         if check and result.returncode != 0:
             raise subprocess.CalledProcessError(
                 result.returncode,
@@ -199,10 +160,8 @@ def console_output(label: str, completed: CommandResult) -> tuple[str, str]:
             _bounded_success_output(completed.stdout),
             _bounded_success_output(completed.stderr),
         )
-    return (
-        _failure_excerpt(completed.stdout),
-        _failure_excerpt(completed.stderr),
-    )
+    stdout, stderr, _ = _failure_output(completed)
+    return stdout, stderr
 
 
 def _failure_leaves(error: BaseException) -> Iterator[BaseException]:
@@ -222,7 +181,7 @@ def exception_details(error: BaseException) -> list[str]:
         details.append(_failure_detail(leaf))
         for note in getattr(leaf, "__notes__", ()):
             if isinstance(note, str) and note.startswith("Could not write "):
-                details.append(_bounded_console_line(ascii(note)[1:-1]))
+                details.append(ascii(note[:256])[1:-1])
     return details
 
 
@@ -254,118 +213,30 @@ def _bounded_success_output(output: str) -> str:
     )
     if len(output) <= MAX_CONSOLE_OUTPUT_CHARACTERS and test_detail_count < 5:
         return output
-    summaries = deque(
-        (match.group(0).strip() for match in _SUCCESS_SUMMARY_PATTERN.finditer(output)),
-        maxlen=20,
-    )
+    summaries = reporting.success_summaries(output, _SUCCESS_SUMMARY_PATTERN)
     rendered = "\n".join(summaries)
     suffix = "\n[successful output compacted; full output retained in the CI log]\n"
     return f"{rendered}\n{suffix}" if rendered else suffix
 
 
-def _diagnostic_text(output: str) -> str:
-    # Cargo can color individual tokens. Preserve the original stream in the log.
-    return re.sub(r"\x1b\[[0-9;]*m", "", output)
+def _failure_output(completed: CommandResult) -> tuple[str, str, str]:
+    markers = (_PRIMARY_FAILURE_MARKER_PATTERN, _SECONDARY_FAILURE_MARKER_PATTERN)
+    stderr = reporting.failure_context(completed.stderr, markers)
+    stdout = reporting.failure_context(completed.stdout, markers)
+    headline = f"command exited with status {completed.returncode}"
+    for priority in range(len(markers)):
+        for stream in (stderr, stdout):
+            if stream.priority == priority and stream.headline:
+                return _render(stdout), _render(stderr), stream.headline
+    return _render(stdout), _render(stderr), headline
 
 
-def _failure_excerpt(output: str) -> str:
-    output = _diagnostic_text(output)
-    if not output:
-        return output
-    matches = list(
-        zip(
-            _PRIMARY_FAILURE_MARKER_PATTERN.finditer(output),
-            range(MAX_FAILURE_MARKERS),
-            strict=False,
-        )
+def _render(selection: reporting.ConsoleSelection) -> str:
+    if not selection.lines:
+        return ""
+    return (
+        "\n".join(selection.lines) + "\n[full failure output retained in the CI log]\n"
     )
-    if not matches:
-        matches = list(
-            zip(
-                _SECONDARY_FAILURE_MARKER_PATTERN.finditer(output),
-                range(MAX_FAILURE_MARKERS),
-                strict=False,
-            )
-        )
-    ranges = [
-        _line_context_range(output, match.start(), match.end(), before=6, after=8)
-        for match, _ in matches
-    ]
-    if not ranges:
-        ranges = [(_tail_start(output, 40), len(output))]
-    rendered_lines: list[str] = []
-    for start, end in _merge_ranges(ranges):
-        for line in output[start:end].splitlines():
-            rendered_lines.append(_bounded_console_line(line))
-            if len(rendered_lines) == MAX_FAILURE_CONTEXT_LINES:
-                break
-        if len(rendered_lines) == MAX_FAILURE_CONTEXT_LINES:
-            break
-    rendered = "\n".join(rendered_lines)
-    return f"{rendered}\n[full failure output retained in the CI log]\n"
-
-
-def _line_context_range(
-    output: str,
-    match_start: int,
-    match_end: int,
-    *,
-    before: int,
-    after: int,
-) -> tuple[int, int]:
-    start = match_start
-    for _ in range(before + 1):
-        previous = output.rfind("\n", 0, max(0, start - 1))
-        if previous < 0:
-            start = 0
-            break
-        start = previous + 1
-    end = match_end
-    for _ in range(after + 1):
-        following = output.find("\n", end)
-        if following < 0:
-            end = len(output)
-            break
-        end = following + 1
-    return start, end
-
-
-def _tail_start(output: str, lines: int) -> int:
-    start = len(output)
-    for _ in range(lines):
-        previous = output.rfind("\n", 0, max(0, start - 1))
-        if previous < 0:
-            return 0
-        start = previous + 1
-    return start
-
-
-def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(ranges):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _bounded_console_line(line: str) -> str:
-    if len(line) <= 2_000:
-        return line
-    return f"{line[:2_000]}… [line truncated in console]"
-
-
-def failure_headline(completed: CommandResult) -> str:
-    streams = (_diagnostic_text(completed.stderr), _diagnostic_text(completed.stdout))
-    for pattern in (
-        _PRIMARY_FAILURE_MARKER_PATTERN,
-        _SECONDARY_FAILURE_MARKER_PATTERN,
-    ):
-        for output in streams:
-            if match := pattern.search(output):
-                return _bounded_console_line(match.group(0).strip())
-    return f"command exited with status {completed.returncode}"
 
 
 def record_failure(
@@ -383,10 +254,8 @@ def record_failure(
 
 
 def report_failure(label: str, completed: CommandResult) -> None:
-    console_stdout, console_stderr = console_output(label, completed)
-    excerpt = "".join((console_stdout, console_stderr)).strip()
-    excerpt = excerpt.replace("\x00", "\ufffd")
-    headline = failure_headline(completed).replace("\x00", "\ufffd")
+    console_stdout, console_stderr, headline = _failure_output(completed)
+    excerpt = (console_stdout + console_stderr).strip()
     reporting.error(label, headline)
     reporting.excerpt(f"=== {label} FAILED (exit {completed.returncode}) ===")
     reporting.excerpt(excerpt)
