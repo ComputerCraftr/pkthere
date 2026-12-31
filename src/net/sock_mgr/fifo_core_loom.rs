@@ -92,6 +92,7 @@ fn production_fifo_lease_drop_releases_exact_ticket() {
     });
 }
 
+#[doc = "evidence: fifo-bounded-uniqueness"]
 #[test]
 fn production_fifo_core_allocates_unique_bounded_tickets() {
     loom::model(|| {
@@ -118,6 +119,7 @@ fn production_fifo_core_allocates_unique_bounded_tickets() {
     });
 }
 
+#[doc = "evidence: fifo-cancellation-release"]
 #[test]
 fn production_fifo_core_cancellation_and_release_cannot_strand_successor() {
     loom::model(|| {
@@ -177,6 +179,7 @@ fn production_fifo_allocation_cannot_observe_a_false_exhaustion_during_progress(
     });
 }
 
+#[doc = "evidence: fifo-foreign-release"]
 #[test]
 fn production_fifo_core_wrong_owner_cannot_release_current_ticket() {
     loom::model(|| {
@@ -191,6 +194,7 @@ fn production_fifo_core_wrong_owner_cannot_release_current_ticket() {
     });
 }
 
+#[doc = "evidence: fifo-contiguous-cancellation"]
 #[test]
 fn production_fifo_core_current_cancellation_drains_cancelled_successor() {
     loom::model(|| {
@@ -207,6 +211,7 @@ fn production_fifo_core_current_cancellation_drains_cancelled_successor() {
     });
 }
 
+#[doc = "evidence: fifo-wake-generation"]
 #[test]
 fn production_fifo_reservation_wake_generation_closes_last_owner_race() {
     loom::model(|| {
@@ -244,6 +249,7 @@ fn production_fifo_reservation_wake_generation_closes_last_owner_race() {
     });
 }
 
+#[doc = "evidence: fifo-shutdown-cancellation"]
 #[test]
 fn production_fifo_reservation_shutdown_prevents_new_ownership() {
     loom::model(|| {

@@ -306,6 +306,7 @@ fn primitive_core_allocates_unique_bounded_tickets() {
     });
 }
 
+#[doc = "evidence: flow-snapshot"]
 #[test]
 fn production_flow_snapshot_core_installs_snapshot_before_visibility() {
     loom::model(|| {
@@ -358,6 +359,7 @@ fn primitive_core_rejects_stale_version_publication() {
     });
 }
 
+#[doc = "evidence: atomic-publication-weakened-release"]
 #[test]
 #[should_panic(expected = "weakened publication exposed stale data")]
 fn production_core_model_detects_weakened_release_publication() {
@@ -435,6 +437,7 @@ fn primitive_lane_handshake_never_hides_an_admitted_reader_from_a_closed_gate() 
     });
 }
 
+#[doc = "evidence: lane-admission-weakened-store-scan"]
 #[test]
 #[should_panic(expected = "weakened lane handshake hid an admitted reader")]
 fn weakened_lane_store_and_scan_recreates_hidden_reader() {
@@ -546,6 +549,7 @@ fn primitive_activity_lane_never_exposes_a_mixed_epoch_and_tick() {
     });
 }
 
+#[doc = "evidence: idle-transition-current"]
 #[test]
 fn production_idle_transition_revalidates_activity_after_reader_drain() {
     const CLOSED: u64 = 1 << 63;
@@ -657,6 +661,7 @@ fn production_idle_transition_revalidates_activity_after_reader_drain() {
     }
 }
 
+#[doc = "evidence: idle-transition-retired"]
 #[test]
 fn production_idle_transition_ignores_retired_flow_activity() {
     const CLOSED: u64 = 1 << 63;

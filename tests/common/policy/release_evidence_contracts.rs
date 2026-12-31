@@ -1,9 +1,9 @@
-use super::release_evidence_policy::TestContract;
+//! Independent proof requirements. The owner and source location come from test attributes.
+use super::release_evidence_policy::Obligation;
 
-pub(super) const TEST_CONTRACTS: &[TestContract] = &[
-    TestContract::new(
-        "src/worker_support/dispatch/tests.rs",
-        "locked_udp_production_send_path_is_allocation_and_copy_free_with_exact_delivery",
+pub(super) const OBLIGATIONS: &[Obligation] = &[
+    Obligation::positive(
+        "hotpath-udp-c2u-allocation",
         &[
             "count_allocations",
             "count_payload_copies",
@@ -14,9 +14,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "recv_from",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/dispatch/tests.rs",
-        "active_icmp_c2u_production_send_path_is_allocation_copy_and_global_authority_free",
+    Obligation::positive(
+        "hotpath-icmp-c2u-allocation",
         &[
             "count_allocations",
             "count_payload_copies",
@@ -27,9 +26,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "recv_from",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/upstream/tests.rs",
-        "locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_free",
+    Obligation::positive(
+        "hotpath-udp-u2c-allocation",
         &[
             "count_allocations",
             "count_payload_copies",
@@ -39,9 +37,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "recv_from",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/upstream/tests.rs",
-        "active_icmp_u2c_production_send_path_is_allocation_copy_and_global_authority_free",
+    Obligation::positive(
+        "hotpath-icmp-u2c-allocation",
         &[
             "count_allocations",
             "count_payload_copies",
@@ -51,9 +48,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "recv_from",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/tests/handshake_completion.rs",
-        "send_failure_retries_from_internal_state_without_duplicate_ack",
+    Obligation::positive(
+        "payload-copy-initial-handshake",
         &[
             "count_payload_copies",
             "begin_upstream_reply_id_handshake",
@@ -62,18 +58,16 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "shares_payload_storage",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/recovery_tests.rs",
-        "reset_required_recovers_retained_first_payload_without_echoing_it",
+    Obligation::positive(
+        "payload-copy-activation-recovery",
         &[
             "count_payload_copies",
             "retain_first_upstream_recovery_payload",
             "recover_upstream_session",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/tests/rekey_tests.rs",
-        "transmit_rekey_retains_triggering_payload_and_rejects_a_second_buffer",
+    Obligation::positive(
+        "payload-copy-critical-retry",
         &[
             "count_payload_copies",
             "begin_upstream_rekey_from_event",
@@ -82,9 +76,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "shares_payload_storage",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/sync_buffer/tests.rs",
-        "sync_replacement_reports_old_trace_and_keeps_new_trace_pending",
+    Obligation::positive(
+        "payload-copy-sync-replacement",
         &[
             "count_payload_copies",
             "store_sync_payload",
@@ -92,17 +85,15 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "payload_storage_strong_count",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_directions_overlap_through_complete_production_receive_to_send_pipeline",
+    Obligation::positive(
+        "udp-complete-pipeline-overlap",
         &[
             "prove_udp_complete_pipeline_overlap",
             "COMPLETE_PIPELINE_STAGES",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_directions_overlap_through_complete_production_receive_to_send_pipeline",
+    Obligation::positive(
+        "udp-complete-pipeline-overlap",
         &[
             "arm",
             "wait_until_arrived",
@@ -113,23 +104,17 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
         ],
     )
     .through(&["prove_udp_complete_pipeline_overlap"]),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_directions_overlap_through_complete_production_receive_to_send_pipeline",
-        &["recv_from"],
-    )
-    .through(&["prove_udp_complete_pipeline_overlap", "receive_exact"]),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "icmp_directions_overlap_through_complete_production_receive_to_send_pipeline",
+    Obligation::positive("udp-complete-pipeline-overlap", &["recv_from"])
+        .through(&["prove_udp_complete_pipeline_overlap", "receive_exact"]),
+    Obligation::positive(
+        "icmp-complete-pipeline-overlap",
         &[
             "prove_icmp_complete_pipeline_overlap",
             "COMPLETE_PIPELINE_STAGES",
         ],
     ),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "icmp_directions_overlap_through_complete_production_receive_to_send_pipeline",
+    Obligation::positive(
+        "icmp-complete-pipeline-overlap",
         &[
             "arm",
             "wait_until_arrived",
@@ -140,9 +125,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
         ],
     )
     .through(&["prove_icmp_complete_pipeline_overlap"]),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
+    Obligation::positive(
+        "bidirectional-stable-authorities",
         &[
             "arm",
             "wait_until_arrived",
@@ -152,9 +136,24 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
         ],
     )
     .through(&["prove_bidirectional_send_overlap"]),
-    TestContract::new(
-        "src/worker_support/stale_association_loom.rs",
-        "production_stable_send_core_releases_protocol_socket_then_flow",
+    Obligation::positive(
+        "bidirectional-stable-authorities",
+        &["send_user_payload_event"],
+    )
+    .through(&[
+        "prove_bidirectional_send_overlap",
+        "OverlapContext::run_c2u",
+    ]),
+    Obligation::positive(
+        "bidirectional-stable-authorities",
+        &["process_admitted_upstream_event"],
+    )
+    .through(&[
+        "prove_bidirectional_send_overlap",
+        "OverlapContext::run_u2c",
+    ]),
+    Obligation::positive(
+        "stable-send-reset",
         &[
             "new",
             "acquire_socket",
@@ -163,95 +162,15 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "close_epoch_gate",
         ],
     ),
-    TestContract::new(
-        "src/atomic_core/loom_tests.rs",
-        "production_flow_snapshot_core_installs_snapshot_before_visibility",
+    Obligation::positive(
+        "flow-snapshot",
         &["new", "install_snapshot", "publish_visibility"],
     ),
-    TestContract::new(
-        "src/atomic_core/loom_tests.rs",
-        "production_idle_transition_revalidates_activity_after_reader_drain",
-        &["attempt_idle_transition"],
-    ),
-    TestContract::new(
-        "src/atomic_core/loom_tests.rs",
-        "production_idle_transition_ignores_retired_flow_activity",
-        &["attempt_idle_transition"],
-    ),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
-        &["send_user_payload_event"],
-    )
-    .through(&[
-        "prove_bidirectional_send_overlap",
-        "OverlapContext::run_c2u",
-    ]),
-    TestContract::new(
-        "src/worker_support/upstream_overlap_tests.rs",
-        "udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities",
-        &["process_admitted_upstream_event"],
-    )
-    .through(&[
-        "prove_bidirectional_send_overlap",
-        "OverlapContext::run_u2c",
-    ]),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_success_disposes_every_accepted_control_once",
-        &["model_completion"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_failure_rejects_every_deferred_control_once",
-        &["model_completion"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_retirement_cannot_strand_or_double_apply_control",
-        &["model_completion"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_failed_send_retirement_rejects_control_once",
-        &["model_completion"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_duplicate_control_retains_one_disposition_owner",
-        &["observe_peer_control", "complete_send_success"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_reservation_cannot_cross_retirement",
-        &["reserve_send", "request_retirement"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_completion_and_retirement_have_one_terminal_owner",
-        &["complete_send_success", "request_retirement"],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_abandoned_reservation_and_retirement_have_one_terminal_owner",
-        &[
-            "reserve_next",
-            "cancel_unexposed_reservation",
-            "request_retirement",
-        ],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_two_sequences_have_independent_deferred_slots",
-        &[
-            "reserve_send",
-            "observe_peer_control",
-            "complete_send_success",
-        ],
-    ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "production_core_success_disposes_every_accepted_control_once",
+    Obligation::positive("idle-transition-current", &["attempt_idle_transition"]),
+    Obligation::positive("idle-transition-retired", &["attempt_idle_transition"]),
+    Obligation::positive("send-completion-success", &["model_completion"]),
+    Obligation::positive(
+        "send-completion-success",
         &[
             "reserve_send",
             "observe_peer_control",
@@ -261,43 +180,64 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
         ],
     )
     .through(&["model_completion"]),
-    TestContract::new(
-        "src/flow_state/observation_core_loom.rs",
-        "production_observation_lifecycle_never_exposes_partial_or_stale_ownership",
+    Obligation::positive("send-completion-failure", &["model_completion"]),
+    Obligation::positive("send-completion-success-retirement", &["model_completion"]),
+    Obligation::positive("send-completion-failure-retirement", &["model_completion"]),
+    Obligation::positive(
+        "send-completion-duplicate-control",
+        &["observe_peer_control", "complete_send_success"],
+    ),
+    Obligation::positive(
+        "send-completion-reservation-retirement",
+        &["reserve_send", "request_retirement"],
+    ),
+    Obligation::positive(
+        "send-completion-terminal-retirement",
+        &["complete_send_success", "request_retirement"],
+    ),
+    Obligation::positive(
+        "send-reservation-abandonment",
+        &[
+            "reserve_next",
+            "cancel_unexposed_reservation",
+            "request_retirement",
+        ],
+    ),
+    Obligation::positive(
+        "send-completion-two-sequence-slot",
+        &[
+            "reserve_send",
+            "observe_peer_control",
+            "complete_send_success",
+        ],
+    ),
+    Obligation::positive(
+        "observation-lifecycle-publish-clear",
         &["begin", "finish_receive", "observed", "clear"],
     ),
-    TestContract::new(
-        "src/flow_state/observation_core_loom.rs",
-        "production_observation_lifecycle_rejects_publish_after_clear",
+    Obligation::positive(
+        "observation-lifecycle-stale-publish",
         &["begin", "clear", "finish_receive"],
     ),
-    TestContract::new(
-        "src/flow_state/observation_core_loom.rs",
-        "production_observation_lifecycle_clears_polling_when_receive_has_no_control",
+    Obligation::positive(
+        "observation-lifecycle-empty-receive",
         &["begin", "finish_receive"],
     ),
-    TestContract::new(
-        "src/flow_state/observation_core_loom.rs",
-        "production_observation_lifecycle_rejects_overlapping_lane_writers",
-        &["begin", "clear"],
-    ),
-    TestContract::new(
-        "src/flow_state/observation_tests.rs",
-        "polling_without_control_clears_exactly_once_and_allows_the_next_receive",
+    Obligation::positive("observation-overlapping-writer", &["begin", "clear"]),
+    Obligation::positive(
+        "observation-poll-clear",
         &[
             "reserve_control_observation",
             "finish",
             "control_observation_count_for_tests",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/observation_core_loom.rs",
-        "production_observation_expiry_requires_the_exact_binding_and_predeadline_receive",
+    Obligation::positive(
+        "observation-lifecycle-exact-expiry",
         &["begin", "finish_receive", "blocks_exact"],
     ),
-    TestContract::new(
-        "src/flow_state/tests/handshake_completion.rs",
-        "only_the_exact_pending_client_control_transaction_can_delay_expiry",
+    Obligation::positive(
+        "observation-exact-binding",
         &[
             "set_pending_icmp_client_lock_until",
             "reserve_control_observation",
@@ -306,19 +246,16 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "expire_pending_icmp_client_lock",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/tests.rs",
-        "client_flow_reservation_commit_and_rollback_are_consuming",
+    Obligation::positive(
+        "flow-reservation-consuming",
         &["reserve_client_flow", "commit", "rollback"],
     ),
-    TestContract::new(
-        "src/flow_state/tests.rs",
-        "client_flow_reservation_unwind_emergency_cleanup_releases_once",
+    Obligation::positive(
+        "flow-reservation-unwind",
         &["catch_unwind", "reserve_client_flow", "commit"],
     ),
-    TestContract::new(
-        "src/stats/tests.rs",
-        "thread_owned_recorder_packet_updates_use_no_allocation_or_queue_rmw",
+    Obligation::positive(
+        "local-recorder-thread-owned",
         &[
             "recorder",
             "count_allocations",
@@ -327,9 +264,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "flush",
         ],
     ),
-    TestContract::new(
-        "src/stats/tests.rs",
-        "worker_panic_flushes_recorder_before_terminal_publication",
+    Obligation::positive(
+        "local-recorder-panic-cleanup",
         &[
             "recorder",
             "spawn_forwarder_with_stats",
@@ -337,34 +273,28 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "finish",
         ],
     ),
-    TestContract::new(
-        "tests/policy.rs",
-        "interior_mutability_authorities_are_registered",
+    Obligation::positive(
+        "interior-mutability-inventory-policy",
         &["assert_interior_mutability_authorities_are_registered"],
     ),
-    TestContract::new(
-        "tests/policy.rs",
-        "production_types_have_no_mutable_test_only_authority",
+    Obligation::positive(
+        "test-state-authority-policy",
         &["assert_production_types_have_no_mutable_test_only_authority"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_core_allocates_unique_bounded_tickets",
+    Obligation::positive(
+        "fifo-bounded-uniqueness",
         &["FifoReservationCore", "allocate"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_core_cancellation_and_release_cannot_strand_successor",
+    Obligation::positive(
+        "fifo-cancellation-release",
         &["FifoReservationCore", "cancel", "release", "tickets"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_core_current_cancellation_drains_cancelled_successor",
+    Obligation::positive(
+        "fifo-contiguous-cancellation",
         &["FifoReservationCore", "cancel", "release", "tickets"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_core_wrong_owner_cannot_release_current_ticket",
+    Obligation::positive(
+        "fifo-foreign-release",
         &[
             "FifoReservationCore",
             "allocate",
@@ -372,14 +302,12 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "OwnershipLost",
         ],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_reservation_wake_generation_closes_last_owner_race",
+    Obligation::positive(
+        "fifo-wake-generation",
         &["FifoReservationCore", "poll", "wait_required", "release"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/fifo_core_loom.rs",
-        "production_fifo_reservation_shutdown_prevents_new_ownership",
+    Obligation::positive(
+        "fifo-shutdown-cancellation",
         &[
             "FifoReservationCore",
             "allocate",
@@ -388,19 +316,16 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "Shutdown",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/topology/tests.rs",
-        "competing_flow_writers_are_served_fifo_without_reader_barging",
+    Obligation::positive(
+        "flow-writer-fifo-progress",
         &["reserve_until", "try_read_lane", "rollback"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/receiver_transfer_loom.rs",
-        "production_receiver_core_allows_exactly_one_initial_owner",
+    Obligation::positive(
+        "receiver-transfer-unique-owner",
         &["ReceiverTransferCore", "claim", "AlreadyOwned"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/receiver_transfer_loom.rs",
-        "production_receiver_core_publishes_resource_before_transfer_generation",
+    Obligation::positive(
+        "receiver-transfer-publication",
         &[
             "ReceiverTransferCore",
             "publish_replacement",
@@ -408,9 +333,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "transfer_replacement_to_owner",
         ],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/receiver_transfer_loom.rs",
-        "production_receiver_core_exit_and_replacement_never_leave_claimable_authority",
+    Obligation::positive(
+        "receiver-transfer-exit",
         &[
             "ReceiverTransferCore",
             "owner_exit",
@@ -418,9 +342,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "claim",
         ],
     ),
-    TestContract::new(
-        "src/stats/finality_core_loom.rs",
-        "production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta",
+    Obligation::positive(
+        "stats-finality-fifo-marker",
         &[
             "StatsFinalityCore",
             "queue_publication",
@@ -431,14 +354,12 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "acknowledged",
         ],
     ),
-    TestContract::new(
-        "src/stats/finality_core_loom.rs",
-        "production_stats_core_queue_full_returns_owned_delta_for_exact_retry",
+    Obligation::positive(
+        "stats-finality-queue-full",
         &["StatsFinalityCore", "queue_publication", "accept_next"],
     ),
-    TestContract::new(
-        "src/stats/finality_core_loom.rs",
-        "production_stats_core_sealing_and_abandonment_have_one_terminal_owner",
+    Obligation::positive(
+        "stats-finality-abandonment",
         &[
             "StatsFinalityCore",
             "StatsSealingTransaction",
@@ -450,9 +371,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "accept_next",
         ],
     ),
-    TestContract::new(
-        "src/stats/finality_core_loom.rs",
-        "production_stats_core_notification_clear_recheck_cannot_lose_publication",
+    Obligation::positive(
+        "stats-finality-notification",
         &[
             "StatsFinalityCore",
             "queue_publication",
@@ -462,49 +382,40 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "accept_next",
         ],
     ),
-    TestContract::new(
-        "src/authority/wait_core_loom.rs",
-        "production_wait_core_releases_waits_reacquires_and_rechecks_shutdown",
+    Obligation::positive(
+        "wait-reacquire-shutdown",
         &["wait_reacquire", "LoomWaitBackend", "notify_all"],
     ),
-    TestContract::new(
-        "src/authority/wait_core_loom.rs",
-        "production_wait_core_never_restores_authority_after_poison",
+    Obligation::positive(
+        "wait-poison-fail-closed",
         &["wait_reacquire", "FailingWaitBackend", "reacquired"],
     ),
-    TestContract::new(
-        "src/authority/tests.rs",
-        "condition_wait_releases_and_reacquires_audited_authority",
+    Obligation::positive(
+        "wait-authority-reacquire",
         &["AuthorityCondvar", "wait_until", "timed_out"],
     ),
-    TestContract::new(
-        "src/authority/tests.rs",
-        "condition_wait_rechecks_after_a_spurious_notification",
+    Obligation::positive(
+        "wait-spurious-recheck",
         &["AuthorityCondvar", "wait_until", "notify_all"],
     ),
-    TestContract::new(
-        "src/authority/tests.rs",
-        "unwind_releases_the_exact_audit_instance_without_panicking",
+    Obligation::positive(
+        "authority-unwind-cleanup",
         &["catch_unwind", "AuthorityScope"],
     ),
-    TestContract::new(
-        "src/shutdown_publication/loom_tests.rs",
-        "production_shutdown_core_never_exposes_fatal_without_its_cause",
+    Obligation::positive(
+        "shutdown-cause-publication",
         &["ShutdownPublicationCore", "publish_fatal", "load"],
     ),
-    TestContract::new(
-        "src/shutdown_publication/loom_tests.rs",
-        "production_shutdown_core_gives_one_primary_owner_and_retains_secondary_cause",
+    Obligation::positive(
+        "shutdown-primary-election",
         &["ShutdownPublicationCore", "publish_fatal", "primary_won"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/group_publication_loom.rs",
-        "production_group_publication_core_exposes_only_complete_published_state",
+    Obligation::positive(
+        "group-publication-complete",
         &["GroupPublicationCore", "new", "publish_committed"],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/group_publication_loom.rs",
-        "production_group_publication_core_poison_is_terminal_after_session_commit",
+    Obligation::positive(
+        "group-publication-poison",
         &[
             "GroupPublicationCore",
             "new",
@@ -512,14 +423,12 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "Poisoned",
         ],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/group_publication_loom.rs",
-        "production_group_publication_core_validates_before_mutation_and_poison_on_failure",
+    Obligation::positive(
+        "group-publication-mutation-failure",
         &["publish_committed", "fail_receiver", "Poisoned"],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/commit_core_loom.rs",
-        "production_handshake_core_timeout_and_commit_have_one_payload_disposition",
+    Obligation::positive(
+        "handshake-timeout-commit",
         &[
             "HandshakeCommitCore",
             "request_timeout",
@@ -527,14 +436,12 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "complete_success",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/commit_core_loom.rs",
-        "production_handshake_core_reset_and_manager_rollback_cannot_restore_retry",
+    Obligation::positive(
+        "handshake-reset-rollback",
         &["HandshakeCommitCore", "request_reset", "rollback"],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/commit_core_loom.rs",
-        "production_handshake_core_rejects_stale_and_duplicate_completion_tokens",
+    Obligation::positive(
+        "handshake-stale-token",
         &[
             "HandshakeCommitCore",
             "begin_send",
@@ -542,9 +449,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "begin_retry",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/control_send_core_loom.rs",
-        "production_control_send_core_keeps_ack_evidence_during_success_completion",
+    Obligation::positive(
+        "handshake-control-success-evidence",
         &[
             "ControlSendCore",
             "complete_sequence",
@@ -552,9 +458,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "was_sent",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/control_send_core_loom.rs",
-        "production_control_send_core_failure_and_retry_retain_one_lease_owner",
+    Obligation::positive(
+        "handshake-control-failure-retry",
         &[
             "ControlSendCore",
             "complete_sequence",
@@ -562,9 +467,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "in_flight",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/handshake/control_send_core_loom.rs",
-        "production_control_send_core_restart_cannot_clear_an_owned_send",
+    Obligation::positive(
+        "handshake-control-restart",
         &[
             "ControlSendCore",
             "complete_sequence",
@@ -572,14 +476,12 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "was_sent",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/receive_candidate_ack_loom.rs",
-        "production_candidate_core_concurrent_success_and_failure_have_one_ready_state",
+    Obligation::positive(
+        "receive-candidate-success-failure",
         &["ReceiveCandidateAckCore", "begin_send", "complete_send"],
     ),
-    TestContract::new(
-        "src/flow_state/receive_candidate_ack_loom.rs",
-        "production_candidate_core_all_failed_leases_return_to_negotiating",
+    Obligation::positive(
+        "receive-candidate-failed-leases",
         &[
             "ReceiveCandidateAckCore",
             "begin_send",
@@ -587,9 +489,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "is_negotiating",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/receive_candidate_ack_loom.rs",
-        "production_candidate_core_rejects_expired_and_stale_send_authority",
+    Obligation::positive(
+        "receive-candidate-expired-stale",
         &[
             "ReceiveCandidateAckCore",
             "begin_send",
@@ -597,9 +498,8 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "is_expired",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/recovery_core_loom.rs",
-        "production_recovery_core_timeout_and_completion_have_one_terminal_owner",
+    Obligation::positive(
+        "recovery-send-lifecycle",
         &[
             "RecoverySendCore",
             "request_timeout",
@@ -607,20 +507,15 @@ pub(super) const TEST_CONTRACTS: &[TestContract] = &[
             "is_terminal",
         ],
     ),
-    TestContract::new(
-        "src/flow_state/sync_slot/sync_slot_loom.rs",
-        "production_sync_core_models_reset_and_replacement_ownership",
+    Obligation::positive(
+        "sync-send-lifecycle",
         &[
             "model_reset_and_completion",
             "model_replacement_and_failure",
         ],
     ),
-];
-
-pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
-    TestContract::new(
-        "src/authority/worker_audit_core_loom.rs",
-        "weakened_audit_slot_relaxed_terminal_publication_exposes_no_record",
+    Obligation::panic(
+        "audit-slot-terminal-record-weakened",
         &[
             "AuditSlotPublicationCore",
             "WeakState",
@@ -629,20 +524,20 @@ pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
             "terminal_record",
             "join",
         ],
+        "weakened terminal publication exposed no audit record",
     ),
-    TestContract::new(
-        "src/worker_support/reresolve_publication_loom.rs",
-        "weakened_split_reresolution_publication_exposes_mixed_state",
+    Obligation::panic(
+        "reresolution-weakened-split",
         &["AtomicBool", "spawn", "load", "store", "Acquire", "Release"],
+        "weakened re-resolution exposed flow before manager topology",
     ),
-    TestContract::new(
-        "src/atomic_core/loom_tests.rs",
-        "production_core_model_detects_weakened_release_publication",
+    Obligation::panic(
+        "atomic-publication-weakened-release",
         &["AtomicUsize", "spawn", "load", "store", "Relaxed"],
+        "weakened publication exposed stale data",
     ),
-    TestContract::new(
-        "src/atomic_core/loom_tests.rs",
-        "weakened_lane_store_and_scan_recreates_hidden_reader",
+    Obligation::panic(
+        "lane-admission-weakened-store-scan",
         &[
             "AtomicU64",
             "spawn",
@@ -652,15 +547,15 @@ pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
             "Acquire",
             "Release",
         ],
+        "weakened lane handshake hid an admitted reader",
     ),
-    TestContract::new(
-        "src/net/icmp_sequence/send_completion_loom.rs",
-        "weakened_split_pending_check_recreates_the_stranded_control",
+    Obligation::panic(
+        "send-completion-weakened-stranding",
         &["AtomicU32", "Mutex", "spawn", "load", "store"],
+        "weakened split ownership stranded a control",
     ),
-    TestContract::new(
-        "src/stats/finality_core_loom.rs",
-        "weakened_marker_before_delta_is_rejected_by_the_production_consumer",
+    Obligation::rejection(
+        "stats-finality-weakened-order",
         &[
             "StatsFinalityCore",
             "queue_publication",
@@ -671,14 +566,13 @@ pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
             "MarkerBeforeDelta",
         ],
     ),
-    TestContract::new(
-        "src/net/sock_mgr/group_publication_loom.rs",
-        "weakened_split_manager_and_receiver_publication_exposes_mixed_state",
+    Obligation::panic(
+        "group-publication-weakened-split",
         &["AtomicU64", "spawn", "send", "recv", "load", "store"],
+        "weakened split publication exposed mixed topology",
     ),
-    TestContract::new(
-        "src/net/sock_mgr/receiver_transfer_loom.rs",
-        "weakened_split_receiver_generation_exposes_missing_resource",
+    Obligation::panic(
+        "receiver-publication-weakened-split",
         &[
             "AtomicU64",
             "Mutex",
@@ -688,10 +582,10 @@ pub(super) const NEGATIVE_CONTROL_CONTRACTS: &[TestContract] = &[
             "load",
             "store",
         ],
+        "weakened receiver publication exposed a generation without its resource",
     ),
-    TestContract::new(
-        "src/authority/tests.rs",
-        "negative_smoke_reversed_send_order_is_rejected_by_authority_graph",
+    Obligation::rejection(
+        "authority-order-negative-smoke",
         &[
             "ProtocolTransmit",
             "SocketIo",

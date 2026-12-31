@@ -15,6 +15,7 @@ use crate::net::icmp_sequence::SharedIcmpSequenceState;
 use crate::net::payload::PayloadEvent;
 use crate::net::sock_mgr::{SocketHandles, SocketManager};
 use crate::runtime_support::ShutdownController;
+use crate::worker_support::admission_test_support::test_config;
 use crate::worker_support::dispatch::UserPayloadSendDecision;
 use crate::worker_support::pipeline_audit::{
     TestPipelinePause, TestPipelineSuiteGuard, TestPipelineThreadToken,
@@ -231,8 +232,7 @@ fn prove_bidirectional_send_overlap(protocol: SupportedProtocol) {
     let handles = forwarding_handles(protocol, client_address, upstream_address);
     let manager = Arc::new(unused_manager(upstream_address));
     let managers = [Arc::clone(&manager)];
-    let mut cfg =
-        crate::worker_support::admission_test_support::test_config(IcmpReplyIdRequest::Default);
+    let mut cfg = test_config(IcmpReplyIdRequest::Default);
     cfg.listen_proto = protocol;
     cfg.upstream_proto = protocol;
     let flow_state = FlowRuntimeState::new();
@@ -495,8 +495,7 @@ fn prove_udp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) {
     );
     let listener_address = handles.listener.listen_local_kernel_addr;
     let upstream_local_address = handles.upstream.upstream_local_kernel_addr;
-    let mut cfg =
-        crate::worker_support::admission_test_support::test_config(IcmpReplyIdRequest::Default);
+    let mut cfg = test_config(IcmpReplyIdRequest::Default);
     cfg.listen_proto = SupportedProtocol::UDP;
     cfg.upstream_proto = SupportedProtocol::UDP;
     let stats = crate::stats::Stats::new(2, false).expect("disabled pipeline stats");
@@ -646,8 +645,7 @@ fn configure_icmp_pipeline(
         .expect("install ICMP pipeline candidate");
     let handles =
         publish_pipeline_flow(manager, flow_state, client_address, SupportedProtocol::ICMP);
-    let mut cfg =
-        crate::worker_support::admission_test_support::test_config(IcmpReplyIdRequest::Default);
+    let mut cfg = test_config(IcmpReplyIdRequest::Default);
     cfg.listen_proto = SupportedProtocol::ICMP;
     cfg.upstream_proto = SupportedProtocol::ICMP;
     flow_state
@@ -970,6 +968,7 @@ fn prove_icmp_complete_pipeline_overlap(paused_c2u: bool, stage: PipelineStage) 
     });
 }
 
+#[doc = "evidence: bidirectional-stable-authorities"]
 #[test]
 fn udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities() {
     let _suite = TestPipelineSuiteGuard::acquire().expect("serialize singleton pipeline hook");
@@ -977,6 +976,7 @@ fn udp_and_active_icmp_directions_overlap_through_real_stable_send_authorities()
     prove_bidirectional_send_overlap(SupportedProtocol::ICMP);
 }
 
+#[doc = "evidence: udp-complete-pipeline-overlap"]
 #[test]
 fn udp_directions_overlap_through_complete_production_receive_to_send_pipeline() {
     let _suite = TestPipelineSuiteGuard::acquire().expect("serialize singleton pipeline hook");
@@ -987,6 +987,7 @@ fn udp_directions_overlap_through_complete_production_receive_to_send_pipeline()
     }
 }
 
+#[doc = "evidence: icmp-complete-pipeline-overlap"]
 #[test]
 fn icmp_directions_overlap_through_complete_production_receive_to_send_pipeline() {
     let _suite = TestPipelineSuiteGuard::acquire().expect("serialize singleton pipeline hook");

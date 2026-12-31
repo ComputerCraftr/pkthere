@@ -43,6 +43,7 @@ impl AtomicObservationWord for LoomObservationAtomic {
     }
 }
 
+#[doc = "evidence: observation-lifecycle-publish-clear"]
 #[test]
 fn production_observation_lifecycle_never_exposes_partial_or_stale_ownership() {
     loom::model(|| {
@@ -68,6 +69,7 @@ fn production_observation_lifecycle_never_exposes_partial_or_stale_ownership() {
     });
 }
 
+#[doc = "evidence: observation-lifecycle-stale-publish"]
 #[test]
 fn production_observation_lifecycle_rejects_publish_after_clear() {
     loom::model(|| {
@@ -83,6 +85,7 @@ fn production_observation_lifecycle_rejects_publish_after_clear() {
     });
 }
 
+#[doc = "evidence: observation-overlapping-writer"]
 #[test]
 fn production_observation_lifecycle_rejects_overlapping_lane_writers() {
     loom::model(|| {
@@ -102,6 +105,7 @@ fn production_observation_lifecycle_rejects_overlapping_lane_writers() {
     });
 }
 
+#[doc = "evidence: observation-lifecycle-empty-receive"]
 #[test]
 fn production_observation_lifecycle_clears_polling_when_receive_has_no_control() {
     loom::model(|| {
@@ -117,6 +121,7 @@ fn production_observation_lifecycle_clears_polling_when_receive_has_no_control()
     });
 }
 
+#[doc = "evidence: observation-lifecycle-exact-expiry"]
 #[test]
 fn production_observation_expiry_requires_the_exact_binding_and_predeadline_receive() {
     loom::model(|| {

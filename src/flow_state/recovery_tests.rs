@@ -670,6 +670,7 @@ fn draining_overflow_evicts_the_earliest_absolute_expiry() {
     );
 }
 
+#[doc = "evidence: payload-copy-activation-recovery"]
 #[test]
 fn reset_required_recovers_retained_first_payload_without_echoing_it() {
     let state = FlowRuntimeState::new();

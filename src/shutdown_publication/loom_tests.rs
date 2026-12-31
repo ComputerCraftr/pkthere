@@ -98,6 +98,7 @@ fn worker_outcome() -> LoomWorkerOutcome {
     ThreadOutcomeCore::new_worker(LoomU8(AtomicU8::new(0)), LoomOutcomeStore(Mutex::new(None)))
 }
 
+#[doc = "evidence: shutdown-cause-publication"]
 #[test]
 fn production_shutdown_core_never_exposes_fatal_without_its_cause() {
     loom::model(|| {
@@ -124,6 +125,7 @@ fn production_shutdown_core_never_exposes_fatal_without_its_cause() {
     });
 }
 
+#[doc = "evidence: shutdown-primary-election"]
 #[test]
 fn production_shutdown_core_gives_one_primary_owner_and_retains_secondary_cause() {
     loom::model(|| {

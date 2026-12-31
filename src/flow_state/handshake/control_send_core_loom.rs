@@ -6,6 +6,7 @@ use loom::sync::{Arc, Mutex};
 use loom::thread;
 use std::time::{Duration, Instant};
 
+#[doc = "evidence: handshake-control-success-evidence"]
 #[test]
 fn production_control_send_core_keeps_ack_evidence_during_success_completion() {
     loom::model(|| {
@@ -46,6 +47,7 @@ fn production_control_send_core_keeps_ack_evidence_during_success_completion() {
     });
 }
 
+#[doc = "evidence: handshake-control-failure-retry"]
 #[test]
 fn production_control_send_core_failure_and_retry_retain_one_lease_owner() {
     loom::model(|| {
@@ -91,6 +93,7 @@ fn production_control_send_core_failure_and_retry_retain_one_lease_owner() {
     });
 }
 
+#[doc = "evidence: handshake-control-restart"]
 #[test]
 fn production_control_send_core_restart_cannot_clear_an_owned_send() {
     loom::model(|| {

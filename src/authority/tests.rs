@@ -319,6 +319,7 @@ fn packet_operation_requires_socket_io_authority() {
     );
 }
 
+#[doc = "evidence: wait-authority-reacquire"]
 #[test]
 fn condition_wait_releases_and_reacquires_audited_authority() {
     let mutex = AuthorityMutex::<tags::WaitCoordination, _>::new(
@@ -341,6 +342,7 @@ fn condition_wait_releases_and_reacquires_audited_authority() {
     );
 }
 
+#[doc = "evidence: wait-spurious-recheck"]
 #[test]
 fn condition_wait_rechecks_after_a_spurious_notification() {
     let mutex = std::sync::Arc::new(AuthorityMutex::<tags::WaitCoordination, _>::new(
@@ -585,6 +587,7 @@ fn canonical_send_order_accepts_flow_socket_protocol_and_rejects_inversion() {
     drop(protocol);
 }
 
+#[doc = "evidence: authority-order-negative-smoke"]
 #[test]
 fn negative_smoke_reversed_send_order_is_rejected_by_authority_graph() {
     let protocol_instance = AuthorityInstance {
@@ -638,6 +641,7 @@ fn one_thread_cannot_cohold_two_directional_protocol_instances() {
     drop(first);
 }
 
+#[doc = "evidence: authority-unwind-cleanup"]
 #[test]
 fn unwind_releases_the_exact_audit_instance_without_panicking() {
     std::thread::spawn(|| {

@@ -154,6 +154,7 @@ fn core_with_queue(queue: ModeledQueue) -> LoomFinality {
     )
 }
 
+#[doc = "evidence: stats-finality-fifo-marker"]
 #[test]
 fn production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta() {
     loom::model(|| {
@@ -212,6 +213,7 @@ fn production_stats_core_acknowledges_only_a_fifo_marker_after_its_delta() {
     });
 }
 
+#[doc = "evidence: stats-finality-queue-full"]
 #[test]
 fn production_stats_core_queue_full_returns_owned_delta_for_exact_retry() {
     loom::model(|| {
@@ -301,6 +303,7 @@ fn assert_hint_retry_after_drain(lose_retry: bool) {
     assert_eq!(core.accept_next(&mut sequence), Ok(None));
 }
 
+#[doc = "evidence: stats-finality-notification"]
 #[test]
 fn production_stats_core_notification_clear_recheck_cannot_lose_publication() {
     loom::model(|| {
@@ -392,6 +395,7 @@ fn production_stats_core_notification_clear_recheck_cannot_lose_publication() {
     });
 }
 
+#[doc = "evidence: stats-finality-abandonment"]
 #[test]
 fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
     loom::model(|| {
@@ -450,6 +454,7 @@ fn production_stats_core_sealing_and_abandonment_have_one_terminal_owner() {
     });
 }
 
+#[doc = "evidence: stats-finality-weakened-order"]
 #[test]
 fn weakened_marker_before_delta_is_rejected_by_the_production_consumer() {
     loom::model(|| {

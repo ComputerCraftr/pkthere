@@ -182,6 +182,7 @@ fn full_session_key_prevents_stale_generation_ack_with_reused_session_id() {
         ReplyIdHandshakeAck::Matched { .. }
     ));
 }
+#[doc = "evidence: payload-copy-initial-handshake"]
 #[test]
 fn send_failure_retries_from_internal_state_without_duplicate_ack() {
     const INSTANCE: u64 = 33;
@@ -270,6 +271,7 @@ fn unlocked_pending_client_negotiation_expires_without_deadline_refresh() {
     assert_eq!(state.pending_icmp_client_lock(), None);
 }
 
+#[doc = "evidence: observation-exact-binding"]
 #[test]
 fn only_the_exact_pending_client_control_transaction_can_delay_expiry() {
     const EXPECTED_SEQUENCE: u16 = 17;

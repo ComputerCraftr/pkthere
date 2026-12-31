@@ -173,6 +173,7 @@ fn test_handles() -> SocketHandles {
     )
 }
 
+#[doc = "evidence: hotpath-udp-c2u-allocation"]
 #[test]
 fn locked_udp_production_send_path_is_allocation_and_copy_free_with_exact_delivery() {
     const COUNTED_PACKETS: usize = 10_000;
@@ -311,6 +312,7 @@ fn locked_udp_production_send_path_is_allocation_and_copy_free_with_exact_delive
     );
 }
 
+#[doc = "evidence: hotpath-icmp-c2u-allocation"]
 #[test]
 fn active_icmp_c2u_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;

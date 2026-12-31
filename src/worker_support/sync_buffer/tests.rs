@@ -200,6 +200,7 @@ fn cadence_packet_keeps_existing_buffered_payload() {
     assert!(matches!(update, BufferedSyncUpdate::Keep));
 }
 
+#[doc = "evidence: payload-copy-sync-replacement"]
 #[test]
 fn sync_replacement_reports_old_trace_and_keeps_new_trace_pending() {
     let first_trace = crate::diagnostics::PacketTraceId {

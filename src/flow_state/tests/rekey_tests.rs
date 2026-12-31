@@ -7,6 +7,7 @@ use crate::net::framing_shim::SessionId;
 use crate::net::payload::PayloadEvent;
 use std::time::{Duration, Instant};
 
+#[doc = "evidence: payload-copy-critical-retry"]
 #[test]
 fn transmit_rekey_retains_triggering_payload_and_rejects_a_second_buffer() {
     let state = FlowRuntimeState::new();

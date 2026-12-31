@@ -137,6 +137,7 @@ impl Drop for ModeledAuthority {
     }
 }
 
+#[doc = "evidence: stable-send-reset"]
 #[test]
 fn production_stable_send_core_releases_protocol_socket_then_flow() {
     loom::model(|| {

@@ -288,6 +288,7 @@ fn pending_writer_blocks_later_reader_without_serializing_existing_readers() {
     assert!(later.transaction_epoch() > 0);
 }
 
+#[doc = "evidence: flow-writer-fifo-progress"]
 #[test]
 fn competing_flow_writers_are_served_fifo_without_reader_barging() {
     let coordinator = Arc::new(FlowTopologyCoordinator::with_reader_lanes(2));

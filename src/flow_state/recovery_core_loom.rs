@@ -29,6 +29,7 @@ fn sending_core() -> (RecoverySendCore<u8>, RecoverySendLease<u8>) {
     (core, lease)
 }
 
+#[doc = "evidence: recovery-send-lifecycle"]
 #[test]
 fn production_recovery_core_timeout_and_completion_have_one_terminal_owner() {
     loom::model(|| {

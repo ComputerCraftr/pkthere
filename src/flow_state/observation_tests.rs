@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+#[doc = "evidence: observation-poll-clear"]
 #[test]
 fn polling_without_control_clears_exactly_once_and_allows_the_next_receive() {
     let state = FlowRuntimeState::with_session_pool_size_and_reader_lanes(1, 1);

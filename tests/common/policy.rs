@@ -48,6 +48,7 @@ use policy_syntax::{
     path_string, use_tree_has_glob,
 };
 use policy_types::{PolicyFinding, PolicyKind};
+pub use release_evidence_policy::assert_release_evidence_tests_execute_required_semantics;
 pub use test_execution_policy::assert_tests_do_not_return_without_running;
 const POSIX_PRIVATE_TEMP_ROOT: &str = concat!("/private/", "tmp");
 const POSIX_TEMP_ROOT: &str = concat!("/", "tmp");
@@ -87,6 +88,7 @@ struct WorkspaceInventory {
 
 #[derive(Debug)]
 struct WorkspaceAnalysis {
+    evidence_violations: Vec<String>,
     inventory: WorkspaceInventory,
     parsed: BTreeMap<PathBuf, ParsedSource>,
 }
@@ -97,10 +99,6 @@ pub fn assert_rust_items_have_bounded_complexity() {
 
 pub fn assert_ci_workflow_has_executable_semantics() {
     workflow_policy::assert_ci_workflow_has_executable_semantics();
-}
-
-pub fn assert_release_evidence_tests_execute_required_semantics() {
-    release_evidence_policy::assert_release_evidence_tests_execute_required_semantics();
 }
 
 pub(super) fn repository_root() -> PathBuf {
@@ -309,9 +307,13 @@ pub fn assert_portable_build_configuration() {
     portable_policy::assert_configuration(workspace_inventory());
 }
 
+#[cfg(test)]
 fn analyze_rust_source(path: &str, source: &str) -> ParsedSource {
-    let file = parse_file(path, source);
-    let socket_aliases = socket_authority_policy::socket_type_aliases(&file);
+    analyze_syntax(path, &parse_file(path, source))
+}
+
+fn analyze_syntax(path: &str, file: &syn::File) -> ParsedSource {
+    let socket_aliases = socket_authority_policy::socket_type_aliases(file);
     let mut displaced_module_constants = Vec::new();
     finding_assertions::collect_displaced_constants(
         &file.items,
@@ -320,7 +322,7 @@ fn analyze_rust_source(path: &str, source: &str) -> ParsedSource {
     );
     let mut collector = AstCollector::new(path, socket_aliases);
     let file_state = collector.enter_attrs(&file.attrs);
-    collector.visit_file(&file);
+    collector.visit_file(file);
     collector.leave_attrs(file_state);
     ParsedSource {
         findings: collector.findings,

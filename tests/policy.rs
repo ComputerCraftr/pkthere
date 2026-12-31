@@ -97,6 +97,7 @@ fn failure_containment_paths_are_structurally_fail_closed() {
     policy::assert_failure_containment_is_fail_closed();
 }
 
+#[doc = "evidence: interior-mutability-inventory-policy"]
 #[test]
 fn interior_mutability_authorities_are_registered() {
     policy::assert_interior_mutability_authorities_are_registered();
@@ -107,6 +108,7 @@ fn production_protocols_use_explicit_publication_ordering() {
     policy::assert_production_protocols_use_explicit_publication_ordering();
 }
 
+#[doc = "evidence: test-state-authority-policy"]
 #[test]
 fn production_types_have_no_mutable_test_only_authority() {
     policy::assert_production_types_have_no_mutable_test_only_authority();

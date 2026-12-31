@@ -318,6 +318,7 @@ fn thread_owned_recorder_batches_and_explicitly_flushes() {
     assert_eq!(snapshot.c2u.lat_sum_ns, 1_785);
 }
 
+#[doc = "evidence: local-recorder-thread-owned"]
 #[test]
 fn thread_owned_recorder_packet_updates_use_no_allocation_or_queue_rmw() {
     let stats = Stats::with_worker_shards(1);
@@ -506,6 +507,7 @@ fn claimed_but_unstarted_recorder_is_abandoned_and_final_flush_is_incomplete() {
     );
 }
 
+#[doc = "evidence: local-recorder-panic-cleanup"]
 #[test]
 fn worker_panic_flushes_recorder_before_terminal_publication() {
     use crate::runtime_support::{ShutdownController, ThreadRole, ThreadSupervisor};

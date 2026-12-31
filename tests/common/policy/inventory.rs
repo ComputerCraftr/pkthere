@@ -1,4 +1,5 @@
-use super::{WorkspaceAnalysis, WorkspaceInventory, analyze_rust_source};
+use super::release_evidence_policy::EvidenceAudit;
+use super::{WorkspaceAnalysis, WorkspaceInventory, analyze_syntax};
 use crate::common::source_layout_policy::{self, SourceKind};
 use pkthere_test_support::managed_child::{ChildIdentity, ChildLimits, ManagedChild};
 use pkthere_test_support::test_paths as path_policy;
@@ -20,18 +21,22 @@ pub(super) fn workspace_analysis() -> &'static WorkspaceAnalysis {
     static ANALYSIS: OnceLock<WorkspaceAnalysis> = OnceLock::new();
     ANALYSIS.get_or_init(|| {
         let inventory = load_workspace_inventory();
+        let mut audit = EvidenceAudit::workspace();
         let parsed = inventory
             .sources
             .iter()
             .map(|path| {
                 let relative_path = relative(&inventory.repo_root, path);
-                (
-                    path.clone(),
-                    analyze_rust_source(&relative_path, &read(path)),
-                )
+                let file = parse_file(&relative_path, &read(path));
+                audit.inspect(&relative_path, &file);
+                (path.clone(), analyze_syntax(&relative_path, &file))
             })
             .collect();
-        WorkspaceAnalysis { inventory, parsed }
+        WorkspaceAnalysis {
+            inventory,
+            parsed,
+            evidence_violations: audit.finish(),
+        }
     })
 }
 

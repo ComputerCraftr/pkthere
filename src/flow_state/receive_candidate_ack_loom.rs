@@ -10,6 +10,7 @@ struct CandidateModel {
     next_installation_order: u64,
 }
 
+#[doc = "evidence: receive-candidate-success-failure"]
 #[test]
 fn production_candidate_core_concurrent_success_and_failure_have_one_ready_state() {
     loom::model(|| {
@@ -59,6 +60,7 @@ fn production_candidate_core_concurrent_success_and_failure_have_one_ready_state
     });
 }
 
+#[doc = "evidence: receive-candidate-failed-leases"]
 #[test]
 fn production_candidate_core_all_failed_leases_return_to_negotiating() {
     loom::model(|| {
@@ -113,6 +115,7 @@ fn production_candidate_core_all_failed_leases_return_to_negotiating() {
     });
 }
 
+#[doc = "evidence: receive-candidate-expired-stale"]
 #[test]
 fn production_candidate_core_rejects_expired_and_stale_send_authority() {
     loom::model(|| {

@@ -103,6 +103,7 @@ fn audit_slot_publication_never_exposes_terminal_without_its_record() {
     });
 }
 
+#[doc = "evidence: audit-slot-terminal-record-weakened"]
 #[test]
 #[should_panic(expected = "weakened terminal publication exposed no audit record")]
 fn weakened_audit_slot_relaxed_terminal_publication_exposes_no_record() {

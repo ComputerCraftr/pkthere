@@ -52,6 +52,7 @@ fn production_reresolve_core_never_exposes_flow_before_manager_topology() {
     });
 }
 
+#[doc = "evidence: reresolution-weakened-split"]
 #[test]
 #[should_panic(expected = "weakened re-resolution exposed flow before manager topology")]
 fn weakened_split_reresolution_publication_exposes_mixed_state() {

@@ -483,6 +483,7 @@ fn client_flow_reservation_does_not_hold_its_internal_mutex() {
         .expect("reservation remains current");
 }
 
+#[doc = "evidence: flow-reservation-consuming"]
 #[test]
 fn client_flow_reservation_commit_and_rollback_are_consuming() {
     let state = FlowRuntimeState::new();
@@ -500,6 +501,7 @@ fn client_flow_reservation_commit_and_rollback_are_consuming() {
         .expect("neither completion path leaves an owner token behind");
 }
 
+#[doc = "evidence: flow-reservation-unwind"]
 #[test]
 fn client_flow_reservation_unwind_emergency_cleanup_releases_once() {
     let state = FlowRuntimeState::new();

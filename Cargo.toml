@@ -17,11 +17,13 @@ quote = "1.0.47"
 serde_yaml_ng = "0.10.0"
 syn = { version = "3.0.12", features = ["full", "parsing", "visit", "visit-mut"] }
 toml = "1.2.3"
+verified-tooling-test-owners = { path = "verified_tooling/source_ast/test_owners" }
 
 [target.'cfg(not(target_env = "musl"))'.dev-dependencies]
 loom = "0.7.3"
 
 [workspace]
+exclude = ["verified_tooling/source_ast/test_owners"]
 members = [".", "tests/support", "crates/wire", "crates/socket_policy"]
 resolver = "3"
 

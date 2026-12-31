@@ -14,6 +14,7 @@ fn core(receiver: u64) -> (LoomReceiverCore, LoomGenerationView) {
     ReceiverTransferCore::new(receiver, Arc::new(AtomicU64::new(1)))
 }
 
+#[doc = "evidence: receiver-transfer-unique-owner"]
 #[test]
 fn production_receiver_core_allows_exactly_one_initial_owner() {
     loom::model(|| {
@@ -34,6 +35,7 @@ fn production_receiver_core_allows_exactly_one_initial_owner() {
     });
 }
 
+#[doc = "evidence: receiver-transfer-publication"]
 #[test]
 fn production_receiver_core_publishes_resource_before_transfer_generation() {
     loom::model(|| {
@@ -78,6 +80,7 @@ fn production_receiver_core_publishes_resource_before_transfer_generation() {
     });
 }
 
+#[doc = "evidence: receiver-transfer-exit"]
 #[test]
 fn production_receiver_core_exit_and_replacement_never_leave_claimable_authority() {
     loom::model(|| {
@@ -112,6 +115,7 @@ fn production_receiver_core_exit_and_replacement_never_leave_claimable_authority
     });
 }
 
+#[doc = "evidence: receiver-publication-weakened-split"]
 #[test]
 #[should_panic(
     expected = "weakened receiver publication exposed a generation without its resource"

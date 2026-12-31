@@ -93,6 +93,7 @@ fn model_replacement_and_failure() {
     });
 }
 
+#[doc = "evidence: sync-send-lifecycle"]
 #[test]
 fn production_sync_core_models_reset_and_replacement_ownership() {
     model_reset_and_completion();

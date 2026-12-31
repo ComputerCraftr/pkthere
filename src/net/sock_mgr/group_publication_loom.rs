@@ -160,6 +160,7 @@ impl AtomicU64Value for LoomState {
     }
 }
 
+#[doc = "evidence: group-publication-complete"]
 #[test]
 fn production_group_publication_core_exposes_only_complete_published_state() {
     loom::model(|| {
@@ -192,6 +193,7 @@ fn production_group_publication_core_exposes_only_complete_published_state() {
     });
 }
 
+#[doc = "evidence: group-publication-poison"]
 #[test]
 fn production_group_publication_core_poison_is_terminal_after_session_commit() {
     loom::model(|| {
@@ -214,6 +216,7 @@ fn production_group_publication_core_poison_is_terminal_after_session_commit() {
     });
 }
 
+#[doc = "evidence: group-publication-mutation-failure"]
 #[test]
 fn production_group_publication_core_validates_before_mutation_and_poison_on_failure() {
     loom::model(|| {
@@ -236,6 +239,7 @@ fn production_group_publication_core_validates_before_mutation_and_poison_on_fai
     });
 }
 
+#[doc = "evidence: group-publication-weakened-split"]
 #[test]
 #[should_panic(expected = "weakened split publication exposed mixed topology")]
 fn weakened_split_manager_and_receiver_publication_exposes_mixed_state() {

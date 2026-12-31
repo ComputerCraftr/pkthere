@@ -44,6 +44,7 @@ impl<'a, T> WaitReacquireBackend<MutexGuard<'a, T>> for LoomWaitBackend<'a> {
     }
 }
 
+#[doc = "evidence: wait-reacquire-shutdown"]
 #[test]
 fn production_wait_core_releases_waits_reacquires_and_rechecks_shutdown() {
     loom::model(|| {
@@ -114,6 +115,7 @@ impl WaitReacquireBackend<()> for FailingWaitBackend {
     }
 }
 
+#[doc = "evidence: wait-poison-fail-closed"]
 #[test]
 fn production_wait_core_never_restores_authority_after_poison() {
     loom::model(|| {

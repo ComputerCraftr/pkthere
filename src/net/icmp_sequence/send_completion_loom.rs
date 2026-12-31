@@ -269,26 +269,31 @@ fn model_completion(sent: bool, retire: bool) {
     });
 }
 
+#[doc = "evidence: send-completion-success"]
 #[test]
 fn production_core_success_disposes_every_accepted_control_once() {
     model_completion(true, false);
 }
 
+#[doc = "evidence: send-completion-failure"]
 #[test]
 fn production_core_failure_rejects_every_deferred_control_once() {
     model_completion(false, false);
 }
 
+#[doc = "evidence: send-completion-success-retirement"]
 #[test]
 fn production_core_retirement_cannot_strand_or_double_apply_control() {
     model_completion(true, true);
 }
 
+#[doc = "evidence: send-completion-failure-retirement"]
 #[test]
 fn production_core_failed_send_retirement_rejects_control_once() {
     model_completion(false, true);
 }
 
+#[doc = "evidence: send-completion-duplicate-control"]
 #[test]
 fn production_core_duplicate_control_retains_one_disposition_owner() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
@@ -380,6 +385,7 @@ fn production_core_duplicate_control_retains_one_disposition_owner() {
     });
 }
 
+#[doc = "evidence: send-completion-reservation-retirement"]
 #[test]
 fn production_core_reservation_cannot_cross_retirement() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
@@ -494,6 +500,7 @@ fn production_core_arm_control_and_retirement_dispose_every_accepted_control() {
     });
 }
 
+#[doc = "evidence: send-reservation-abandonment"]
 #[test]
 fn production_core_abandoned_reservation_and_retirement_have_one_terminal_owner() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
@@ -528,6 +535,7 @@ fn production_core_abandoned_reservation_and_retirement_have_one_terminal_owner(
     });
 }
 
+#[doc = "evidence: send-completion-terminal-retirement"]
 #[test]
 fn production_core_completion_and_retirement_have_one_terminal_owner() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
@@ -603,6 +611,7 @@ fn production_core_conflicting_controls_have_one_deferred_owner() {
     });
 }
 
+#[doc = "evidence: send-completion-two-sequence-slot"]
 #[test]
 fn production_core_two_sequences_have_independent_deferred_slots() {
     focused_builder(2, FOCUSED_PREEMPTIONS).check(|| {
@@ -657,6 +666,7 @@ fn production_core_two_sequences_have_independent_deferred_slots() {
     });
 }
 
+#[doc = "evidence: send-completion-weakened-stranding"]
 #[test]
 #[should_panic(expected = "weakened split ownership stranded a control")]
 fn weakened_split_pending_check_recreates_the_stranded_control() {

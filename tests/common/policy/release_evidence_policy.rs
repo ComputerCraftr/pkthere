@@ -1,28 +1,51 @@
-use super::release_evidence_contracts::{NEGATIVE_CONTROL_CONTRACTS, TEST_CONTRACTS};
+use super::release_evidence_contracts::OBLIGATIONS;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
 use syn::visit::Visit;
+use verified_tooling_test_owners::{Owner, collect};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Positive,
+    Rejection,
+    ExpectedPanic(&'static str),
+}
 
 #[derive(Clone, Copy)]
-pub(super) struct TestContract {
-    path: &'static str,
-    function: &'static str,
+pub(super) struct Obligation {
+    id: &'static str,
+    outcome: Outcome,
     helpers: &'static [&'static str],
     required_semantics: &'static [&'static str],
 }
 
-impl TestContract {
-    pub(super) const fn new(
-        path: &'static str,
-        function: &'static str,
+impl Obligation {
+    pub(super) const fn positive(
+        id: &'static str,
         required_semantics: &'static [&'static str],
     ) -> Self {
         Self {
-            path,
-            function,
+            id,
+            outcome: Outcome::Positive,
             helpers: &[],
             required_semantics,
+        }
+    }
+
+    pub(super) const fn rejection(id: &'static str, operations: &'static [&'static str]) -> Self {
+        Self {
+            outcome: Outcome::Rejection,
+            ..Self::positive(id, operations)
+        }
+    }
+
+    pub(super) const fn panic(
+        id: &'static str,
+        operations: &'static [&'static str],
+        expected: &'static str,
+    ) -> Self {
+        Self {
+            outcome: Outcome::ExpectedPanic(expected),
+            ..Self::positive(id, operations)
         }
     }
 
@@ -282,13 +305,14 @@ fn helper_body<'a>(
 }
 
 fn contract_semantics(
-    syntax: &syn::File,
-    contract: &TestContract,
+    function: &syn::ItemFn,
+    module: &[syn::Item],
+    contract: &Obligation,
 ) -> Result<FunctionSemantics, String> {
-    let (function, module) = test_owner(syntax, contract.function)?;
     let mut initial = FunctionSemantics::default();
     initial.visit_block(&function.block);
-    let mut name = contract.function;
+    let owner = function.sig.ident.to_string();
+    let mut name = owner.as_str();
     for helper in contract.helpers {
         let block = helper_body(module, &initial, helper)
             .ok_or_else(|| format!("unresolved evidence call {name} -> {helper}"))?;
@@ -299,157 +323,174 @@ fn contract_semantics(
     reachable_semantics(module, name, initial)
 }
 
-// Only module-level functions can be harness entries. Looking inside function
-// bodies or impl blocks would also credit nested declarations and methods.
-fn test_owner<'a>(
-    syntax: &'a syn::File,
-    name: &str,
-) -> Result<(&'a syn::ItemFn, &'a [syn::Item]), &'static str> {
-    let mut pending = vec![syntax.items.as_slice()];
-    let mut owner = None;
-    while let Some(module) = pending.pop() {
-        for item in module {
-            match item {
-                syn::Item::Mod(child) => {
-                    if let Some((_, items)) = &child.content {
-                        pending.push(items);
-                    }
-                }
-                syn::Item::Fn(function) if function.sig.ident == name => {
-                    if owner.replace((function, module)).is_some() {
-                        return Err("ambiguous test owner");
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let (function, module) = owner.ok_or("missing module-level test")?;
-    let tests = function
-        .attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("test") && matches!(attr.meta, syn::Meta::Path(_)));
-    if tests.count() != 1
-        || function.attrs.iter().any(|attr| {
-            attr.path().is_ident("ignore")
-                || super::policy_syntax::cfg_attr_has_ident(attr, "ignore")
-        })
-    {
-        return Err("expected one non-ignored #[test]");
-    }
-    Ok((function, module))
+struct PanicControls<'a> {
+    owners: &'a [Owner<'a>],
+    missing: Vec<String>,
 }
 
-#[derive(Default)]
-struct ShouldPanicCollector {
-    functions: BTreeSet<String>,
-}
-
-impl<'ast> Visit<'ast> for ShouldPanicCollector {
-    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        if function
-            .attrs
+impl Visit<'_> for PanicControls<'_> {
+    fn visit_item_fn(&mut self, function: &syn::ItemFn) {
+        if function.attrs.iter().any(|attr| {
+            attr.path().is_ident("should_panic")
+                || super::policy_syntax::cfg_attr_has_ident(attr, "should_panic")
+        }) && !self
+            .owners
             .iter()
-            .any(|attribute| attribute.path().is_ident("should_panic"))
+            .any(|owner| std::ptr::eq(owner.function, function))
         {
-            self.functions.insert(function.sig.ident.to_string());
+            self.missing.push(function.sig.ident.to_string());
         }
         syn::visit::visit_item_fn(self, function);
     }
 }
 
-fn unallowlisted_should_panic_controls(root: &Path) -> Vec<String> {
-    let allowlisted = NEGATIVE_CONTROL_CONTRACTS
-        .iter()
-        .map(|contract| (contract.path, contract.function))
-        .collect::<BTreeSet<_>>();
-    let source_root = root.join("src");
-    let mut violations = Vec::new();
-    for source in &super::workspace_inventory().sources {
-        if !source.starts_with(&source_root) {
-            continue;
+/// One definition can have several independently required call paths. Neither
+/// the presence of a tag nor calls in a sibling path satisfy those requirements.
+#[derive(Default)]
+pub(super) struct EvidenceAudit {
+    obligations: BTreeMap<&'static str, Vec<Obligation>>,
+    owners: BTreeMap<String, String>,
+    violations: Vec<String>,
+}
+
+impl EvidenceAudit {
+    pub(super) fn workspace() -> Self {
+        Self::new(OBLIGATIONS)
+    }
+
+    fn new(requirements: &[Obligation]) -> Self {
+        let mut audit = Self::default();
+        if requirements.is_empty() {
+            audit.violations.push("empty evidence requirements".into());
         }
-        let relative = source
-            .strip_prefix(root)
-            .expect("workspace source must remain below repository root");
-        let relative = relative
-            .to_str()
-            .expect("governed Rust source paths are UTF-8")
-            .replace('\\', "/");
-        let text =
-            fs::read_to_string(source).unwrap_or_else(|error| panic!("read {relative}: {error}"));
-        let syntax =
-            syn::parse_file(&text).unwrap_or_else(|error| panic!("parse {relative}: {error}"));
-        let mut collector = ShouldPanicCollector::default();
-        collector.visit_file(&syntax);
-        for function in collector.functions {
-            if !allowlisted.contains(&(relative.as_str(), function.as_str())) {
-                violations.push(format!(
-                    "{relative}::{function}: #[should_panic] test is not an allowlisted negative control"
+        for &requirement in requirements {
+            let id = requirement.id;
+            let paths = audit.obligations.entry(id).or_default();
+            if id.is_empty()
+                || requirement.required_semantics.is_empty()
+                || paths.iter().any(|other| {
+                    other.helpers == requirement.helpers || other.outcome != requirement.outcome
+                })
+            {
+                audit.violations.push(format!(
+                    "{id}: empty, inconsistent or duplicate test obligation"
                 ));
+            }
+            paths.push(requirement);
+        }
+        audit
+    }
+
+    pub(super) fn inspect(&mut self, path: &str, syntax: &syn::File) {
+        let owners = match collect(syntax) {
+            Ok(owners) => owners,
+            Err(error) => {
+                self.violations.push(format!("{path}: {error}"));
+                return;
+            }
+        };
+        if path.starts_with("src/") {
+            let mut controls = PanicControls {
+                owners: &owners,
+                missing: Vec::new(),
+            };
+            controls.visit_file(syntax);
+            self.violations.extend(
+                controls
+                    .missing
+                    .into_iter()
+                    .map(|name| format!("{path}::{name}: untagged panic control")),
+            );
+        }
+        for owner in &owners {
+            self.check_owner(path, owner);
+        }
+    }
+
+    fn check_owner(&mut self, path: &str, owner: &Owner<'_>) {
+        let id = owner.id.as_str();
+        let function = owner.function;
+        let module = owner.items;
+        let location = format!(
+            "{path}:{}::{}",
+            super::line(function.sig.ident.span()),
+            function.sig.ident
+        );
+        if owner.ignored
+            || function.attrs.iter().any(|attr| {
+                super::policy_syntax::cfg_attr_has_ident(attr, "ignore")
+                    || super::policy_syntax::cfg_attr_has_ident(attr, "should_panic")
+                    || attr.path().is_ident("cfg")
+            })
+        {
+            self.violations.push(format!(
+                "{location}: ignored or conditional evidence owner {id}"
+            ));
+        }
+        if let Some(first) = self.owners.insert(id.to_owned(), location.clone()) {
+            self.violations
+                .push(format!("{id}: duplicate owners {first} and {location}"));
+            return;
+        }
+        let Some(paths) = self.obligations.get(id) else {
+            self.violations
+                .push(format!("{location}: unexpected evidence owner {id}"));
+            return;
+        };
+        for requirement in paths {
+            let expected = match requirement.outcome {
+                Outcome::ExpectedPanic(text) => Some(Some(text)),
+                Outcome::Positive | Outcome::Rejection => None,
+            };
+            if owner.should_panic.as_ref().map(|text| text.as_deref()) != expected {
+                self.violations
+                    .push(format!("{location}: wrong panic expectation for {id}"));
+            }
+            let semantics = match contract_semantics(function, module, requirement) {
+                Ok(semantics) => semantics,
+                Err(error) => {
+                    self.violations.push(format!("{location} ({id}): {error}"));
+                    continue;
+                }
+            };
+            for required in requirement.required_semantics {
+                if !semantics.identifiers.contains(*required) {
+                    self.violations.push(format!(
+                        "{location} ({id}): missing semantic operation {required}"
+                    ));
+                }
             }
         }
     }
-    violations
+
+    pub(super) fn finish(mut self) -> Vec<String> {
+        for &id in self.obligations.keys() {
+            if !self.owners.contains_key(id) {
+                self.violations
+                    .push(format!("{id}: missing evidence owner"));
+            }
+        }
+        self.violations
+    }
 }
 
-pub(super) fn assert_release_evidence_tests_execute_required_semantics() {
-    let root_path = crate::common::policy::repository_root();
-    let root = root_path.as_path();
-    let mut parsed = BTreeMap::<&str, syn::File>::new();
-    let contracts = [TEST_CONTRACTS, NEGATIVE_CONTROL_CONTRACTS].concat();
-    for contract in &contracts {
-        if parsed.contains_key(contract.path) {
-            continue;
-        }
-        let source = fs::read_to_string(root.join(contract.path))
-            .unwrap_or_else(|error| panic!("read {}: {error}", contract.path));
-        let syntax = syn::parse_file(&source)
-            .unwrap_or_else(|error| panic!("parse {}: {error}", contract.path));
-        parsed.insert(contract.path, syntax);
-    }
-    let mut violations = validate_contracts(&parsed, &contracts);
-    violations.extend(unallowlisted_should_panic_controls(root));
+pub fn assert_release_evidence_tests_execute_required_semantics() {
+    let violations = &super::workspace_analysis().evidence_violations;
     assert!(
         violations.is_empty(),
-        "Release evidence or allowlisted negative controls lost required executable semantics:\n{}",
+        "Release evidence or negative controls lost required executable semantics:\n{}",
         violations.join("\n")
     );
 }
 
+#[cfg(test)]
 pub(super) fn validate_contracts(
     parsed: &BTreeMap<&str, syn::File>,
-    contracts: &[TestContract],
+    requirements: &[Obligation],
 ) -> Vec<String> {
-    let mut violations = Vec::new();
-    let mut owners = BTreeSet::new();
-    for contract in contracts {
-        if !owners.insert((contract.path, contract.function, contract.helpers)) {
-            violations.push(format!(
-                "{}::{}: duplicate test contract",
-                contract.path, contract.function
-            ));
-            continue;
-        }
-        let Some(syntax) = parsed.get(contract.path) else {
-            violations.push(format!("{}: source is missing", contract.path));
-            continue;
-        };
-        let semantics = match contract_semantics(syntax, contract) {
-            Ok(semantics) => semantics,
-            Err(error) => {
-                violations.push(format!("{}::{}: {error}", contract.path, contract.function));
-                continue;
-            }
-        };
-        for required in contract.required_semantics {
-            if !semantics.identifiers.contains(*required) {
-                violations.push(format!(
-                    "{}::{}: missing semantic operation {required}",
-                    contract.path, contract.function
-                ));
-            }
-        }
+    let mut audit = EvidenceAudit::new(requirements);
+    for (path, syntax) in parsed {
+        audit.inspect(path, syntax);
     }
-    violations
+    audit.finish()
 }

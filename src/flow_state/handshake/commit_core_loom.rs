@@ -32,6 +32,7 @@ fn publish_session<Payload>(
     activation
 }
 
+#[doc = "evidence: handshake-timeout-commit"]
 #[test]
 fn production_handshake_core_timeout_and_commit_have_one_payload_disposition() {
     loom::model(|| {
@@ -66,6 +67,7 @@ fn production_handshake_core_timeout_and_commit_have_one_payload_disposition() {
     });
 }
 
+#[doc = "evidence: handshake-reset-rollback"]
 #[test]
 fn production_handshake_core_reset_and_manager_rollback_cannot_restore_retry() {
     loom::model(|| {
@@ -94,6 +96,7 @@ fn production_handshake_core_reset_and_manager_rollback_cannot_restore_retry() {
     });
 }
 
+#[doc = "evidence: handshake-stale-token"]
 #[test]
 fn production_handshake_core_rejects_stale_and_duplicate_completion_tokens() {
     loom::model(|| {

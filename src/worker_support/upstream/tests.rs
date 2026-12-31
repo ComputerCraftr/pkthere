@@ -17,6 +17,7 @@ use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[doc = "evidence: hotpath-udp-u2c-allocation"]
 #[test]
 fn locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;
@@ -149,6 +150,7 @@ fn locked_udp_u2c_production_send_path_is_allocation_copy_and_global_authority_f
     assert_eq!(receiving.join().expect("join U2C UDP sink"), TOTAL_PACKETS);
 }
 
+#[doc = "evidence: hotpath-icmp-u2c-allocation"]
 #[test]
 fn active_icmp_u2c_production_send_path_is_allocation_copy_and_global_authority_free() {
     const COUNTED_PACKETS: usize = 10_000;
