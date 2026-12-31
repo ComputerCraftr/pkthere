@@ -1,5 +1,7 @@
 """Quality delegation retains the candidate inventory and shared strict preset."""
 
+import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -20,6 +22,7 @@ from ci.pkthere_ci.ci_commands import (
 )
 from ci.pkthere_ci.ci_tool_versions import load_ci_tool_versions
 from ci.pkthere_ci.command_runner import CommandResult
+from verified_tooling.quality import pyright_runtime
 from verified_tooling.quality import python_quality as shared_quality
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,6 +97,49 @@ class SharedPythonQualityTests(unittest.TestCase):
         self.assertEqual(selected, files)
         self.assertIs(check.call_args.kwargs["verify_output"], True)
         self.assertEqual(len(check.call_args.kwargs["settings"]), 3)
+
+    def test_successful_tools_cannot_hide_an_inconsistent_pyright_report(self) -> None:
+        selected = "ci/pkthere_ci/python_quality.py"
+        runtime = pyright_runtime.Runtime(ROOT / "node", ROOT / "pyright.js")
+        summary = {
+            "filesAnalyzed": 1,
+            "errorCount": 0,
+            "warningCount": 0,
+            "informationCount": 0,
+            "timeInSec": 1,
+        }
+        for field, value in (("warningCount", 1), ("timeInSec", -1)):
+            report = json.dumps(
+                {
+                    "version": pyright_runtime.PYRIGHT,
+                    "generalDiagnostics": [],
+                    "summary": {**summary, field: value},
+                }
+            )
+            outputs = (
+                str(Path.cwd() / selected),
+                "1 file already formatted",
+                "All checks passed!",
+                "Success: no issues found in 1 source file",
+                report,
+            )
+            with (
+                self.subTest(field=field),
+                patch("sys.argv", ["python_quality", selected]),
+                patch.object(pyright_runtime, "resolve", return_value=runtime),
+                patch.object(shared_quality, "version", return_value="fixture"),
+                patch.object(
+                    shared_quality.process,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0, out) for out in outputs
+                    ],
+                ) as run,
+                self.assertRaisesRegex(ValueError, "Pyright"),
+            ):
+                python_quality.main()
+            self.assertIn("--outputjson", run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0][-1], str(Path.cwd() / selected))
 
     def test_unselected_duplicate_configuration_still_blocks_quality(self) -> None:
         with (
