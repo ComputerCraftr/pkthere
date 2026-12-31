@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import json
-import re
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+from verified_tooling.build_policy.cargo_events import (
+    parse_messages,
+    rendered_diagnostics,
+)
 from verified_tooling.ci_plan.libtest import libtest_inventory
 from verified_tooling.ci_plan.workspace import cargo_harness, verify_binary
 
@@ -16,11 +18,6 @@ from .command_runner import CommandResult, CommandRunner, run_with_build_evidenc
 from .evidence_types import DiscoveredTestEvidence
 from .selection_arguments import CargoTestSelection
 from .timing import ARTIFACT_BUILD_TIMEOUT_SECONDS
-
-_RUSTUP_TOOLCHAIN_STATUS = re.compile(
-    r"\s*(?:stable|beta|nightly)(?:-[A-Za-z0-9_.-]+)?\s+"
-    r"(?:installed|unchanged|updated)\s+-\s+.+"
-)
 
 
 def cargo_executables(
@@ -58,7 +55,7 @@ def cargo_executables(
             f"command was {' '.join(command)}"
         )
     try:
-        messages = cargo_messages(
+        messages = parse_messages(
             completed.stdout,
             allow_rustup_status=Path(cargo_command[0]).name == "cross",
         )
@@ -123,41 +120,6 @@ def resolve_test_executable(
         environment=environment,
     )
     return executables[test_name]
-
-
-def cargo_messages(
-    output: str,
-    *,
-    allow_rustup_status: bool = False,
-) -> list[dict[str, object]]:
-    messages: list[dict[str, object]] = []
-    for line_number, line in enumerate(output.splitlines(), start=1):
-        if not line.strip():
-            continue
-        if allow_rustup_status and _RUSTUP_TOOLCHAIN_STATUS.fullmatch(line):
-            continue
-        try:
-            value: object = json.loads(line)
-        except json.JSONDecodeError as error:
-            preview = line if len(line) <= 200 else f"{line[:197]}..."
-            raise ValueError(f"line {line_number} was not JSON: {preview!r}") from error
-        if not isinstance(value, dict):
-            raise TypeError(
-                f"line {line_number} was a JSON value that was not an object"
-            )
-        # JSON object keys are strings by construction.
-        messages.append(cast(dict[str, object], value))
-    return messages
-
-
-def rendered_diagnostics(messages: Iterable[dict[str, object]]) -> Iterable[str]:
-    for message in messages:
-        compiler_message = message.get("message")
-        if not isinstance(compiler_message, dict):
-            continue
-        rendered = cast(Mapping[str, object], compiler_message).get("rendered")
-        if isinstance(rendered, str):
-            yield rendered
 
 
 def verify_selected_execution(

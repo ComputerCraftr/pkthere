@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 from ci.pkthere_ci.cargo import (
     bind_selected_inventory,
     cargo_executables,
-    cargo_messages,
     resolve_test_executable,
     verify_selected_execution,
 )
@@ -162,24 +161,76 @@ class CargoArtifactDiscoveryTests(unittest.TestCase):
         self.assertEqual(executable, expected)
         self.assertEqual(runner.run.call_args.kwargs["env"], environment)
 
-    def test_non_json_stdout_reports_the_exact_line(self) -> None:
-        with self.assertRaisesRegex(
-            ValueError,
-            r"line 2 was not JSON: 'cross status text'",
+    def test_invalid_artifact_records_never_select_a_binary(self) -> None:
+        for record in (
+            '{"reason":"compiler-artifact","target":{"name":"old","name":"app"},"executable":"replacement"}',
+            '{"reason":"compiler-artifact","target":{"name":"app"},"executable":"old","executable":"new"}',
+            '["not an object"]',
         ):
-            cargo_messages('{"reason":"build-finished"}\ncross status text\n')
+            runner = Mock(spec=CommandRunner)
+            runner.run.return_value = CommandResult(
+                ("cargo",), 0, "{}\n" + record, "", 0.1
+            )
+            with (
+                self.subTest(record=record),
+                self.assertRaisesRegex(RuntimeError, "invalid Cargo JSON: line 2"),
+            ):
+                cargo_executables(
+                    ["build", "--locked"], {"app"}, root=Path.cwd(), runner=runner
+                )
+
+    def test_failure_preserves_unicode_diagnostic_and_cargo_status(self) -> None:
+        runner = Mock(spec=CommandRunner)
+        runner.run.return_value = CommandResult(
+            ("cargo",),
+            101,
+            '{"reason":"compiler-message","message":{"rendered":"first\u2028second"}}\r\n',
+            "cargo stderr\n",
+            0.1,
+        )
+        captured = io.StringIO()
+        with (
+            redirect_stderr(captured),
+            self.assertRaisesRegex(RuntimeError, "exited with status 101"),
+        ):
+            cargo_executables(
+                ["build", "--locked"], {"app"}, root=Path.cwd(), runner=runner
+            )
+        self.assertEqual(captured.getvalue(), "cargo stderr\nfirst\u2028second")
+
+    def test_non_json_stdout_reports_the_exact_line(self) -> None:
+        runner = Mock(spec=CommandRunner)
+        runner.run.return_value = CommandResult(
+            ("cargo",), 0, '{"reason":"build-finished"}\ncross status text\n', "", 0.1
+        )
+        with self.assertRaisesRegex(
+            RuntimeError, r"line 2 was not JSON: 'cross status text'"
+        ):
+            cargo_executables(
+                ["build", "--locked"], {"app"}, root=Path.cwd(), runner=runner
+            )
 
     def test_cross_rustup_status_can_precede_cargo_json(self) -> None:
-        messages = cargo_messages(
+        output = (
             "  stable-x86_64-unknown-linux-gnu installed "
             "- (error reading rustc version)\n"
-            '{"reason":"build-finished","success":true}\n',
-            allow_rustup_status=True,
+            '{"reason":"compiler-artifact","target":{"name":"app"},"executable":"binary"}\n'
+            '{"reason":"build-finished","success":true}\n'
         )
-        self.assertEqual(
-            messages,
-            [{"reason": "build-finished", "success": True}],
+        runner = Mock(spec=CommandRunner)
+        runner.run.return_value = CommandResult(("cross",), 0, output, "", 0.1)
+        with self.assertRaisesRegex(RuntimeError, "line 1 was not JSON"):
+            cargo_executables(
+                ["build", "--locked"], {"app"}, root=Path.cwd(), runner=runner
+            )
+        binaries = cargo_executables(
+            ["build", "--locked"],
+            {"app"},
+            root=Path.cwd(),
+            runner=runner,
+            cargo_command=("cross",),
         )
+        self.assertEqual(binaries, {"app": Path("binary")})
 
     def test_cross_host_fallback_is_rejected_with_preserved_stderr(self) -> None:
         runner = Mock(spec=CommandRunner)
