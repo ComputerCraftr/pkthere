@@ -73,6 +73,15 @@ def main() -> None:
     args = parse_args()
     if args.command == "commit-range":
         before, after = os.environ.get("BEFORE"), os.environ.get("GITHUB_SHA")
+        # A branch creation has no previous tip. Verify the push payload and
+        # use the fetched main boundary only for our named validation branch.
+        if (
+            after
+            and before == "0" * len(after)
+            and os.environ.get("GITHUB_REF") == "refs/heads/codex/validate-v2"
+            and os.environ.get("GITHUB_EVENT_NAME") == "push"
+        ):
+            before, after = commit_policy.event_range(ROOT, dict(os.environ))
         if not before or not after or before == after:
             raise RuntimeError("commit-range requires distinct push boundaries")
         commit_policy.main(["check", before, after])

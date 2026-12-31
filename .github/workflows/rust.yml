@@ -1,13 +1,14 @@
 name: Rust
 
-on:
+"on":
   push:
-    branches: ["main"]
+    branches: ["main", "codex/validate-v2"]
   pull_request:
     branches: ["main"]
 
 env:
   CARGO_TERM_COLOR: always
+  CACHE_SCOPE: ${{ github.ref == 'refs/heads/main' && 'main' || 'validation' }}
 
 jobs:
   selection:
@@ -61,8 +62,8 @@ jobs:
           node-version: "26.15.1"
           package-manager-cache: false
 
-      - name: Validate new main commits
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Validate pushed commits
+        if: github.event_name == 'push'
         env:
           BEFORE: ${{ github.event.before }}
         run: python -m ci.pkthere_ci commit-range
@@ -98,6 +99,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: authority-audit
 
       - uses: ./.github/actions/enable_icmp_ping
@@ -128,6 +131,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: msrv-1.97.1
 
       - uses: ./.github/actions/enable_icmp_ping
@@ -158,6 +163,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: macos-profile-portable
 
       - name: Build and verify portable profiling artifact
@@ -207,6 +214,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: miri-production-units
 
       - name: Run targeted Miri boundary tests
@@ -249,6 +258,9 @@ jobs:
           python-version: "3.13"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
 
       - uses: ./.github/actions/enable_icmp_ping
 
@@ -300,6 +312,9 @@ jobs:
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
 
       - uses: ./.github/actions/enable_icmp_ping
 
@@ -329,6 +344,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: aarch64-musl-cross
 
       - name: Run canonical AArch64 musl artifact plan
@@ -367,6 +384,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: pkthere-${{ env.CACHE_SCOPE }}
+          save-if: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
           shared-key: alpine-musl
 
       - uses: ./.github/actions/enable_icmp_ping
@@ -386,8 +405,10 @@ jobs:
           load: true
           network: host
           tags: pkthere-alpine-reality
-          cache-from: type=gha,scope=alpine-reality
-          cache-to: type=gha,mode=max,scope=alpine-reality
+          cache-from: type=gha,scope=alpine-reality-${{ env.CACHE_SCOPE }}
+          cache-to: >-
+            ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere'
+            && format('type=gha,mode=max,scope=alpine-reality-{0}', env.CACHE_SCOPE) || '' }}
 
       - name: Run privileged Alpine profiles
         run: >-
