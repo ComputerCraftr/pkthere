@@ -273,6 +273,68 @@ class CommandRunnerTests(unittest.TestCase):
 
         self.assertEqual(exception_exit_code(error), 101)
 
+    def test_failed_report_preserves_status_and_raw_streams(self) -> None:
+        from ci.pkthere_ci.runner import TestRunner
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        completed = CommandResult(("probe",), 37, "raw\x00text", "error: failed", 0.1)
+        for log, summary in ((root, root / "summary"), (root / "log", root)):
+            for failure in (None, CommandTimeoutError(completed, 2)):
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                    patch.object(
+                        CommandRunner,
+                        "run",
+                        return_value=completed,
+                        side_effect=failure,
+                    ) as execute,
+                    self.assertRaises(
+                        (CommandTimeoutError, subprocess.CalledProcessError)
+                    ) as raised,
+                ):
+                    TestRunner(log).msrv()
+                self.assertEqual(execute.call_count, 1)
+                error = raised.exception
+                if failure is None:
+                    self.assertIsInstance(error, subprocess.CalledProcessError)
+                    self.assertEqual(exception_exit_code(error), 37)
+                else:
+                    self.assertIs(error, failure)
+                    self.assertEqual(exception_exit_code(error), 124)
+                self.assertIn("Could not write", exception_details(error)[-1])
+                if log == root:
+                    self.assertIn("error: failed", summary.read_text(encoding="utf-8"))
+                if log != root:
+                    self.assertIn(completed.stdout, log.read_text(encoding="utf-8"))
+
+    def test_binary_diagnostic_cannot_break_the_summary(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "summary"
+        completed = CommandResult(("probe",), 1, "", "error: a\x00b", 0.1)
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}),
+        ):
+            report_failure("Probe", completed)
+        summary = path.read_text(encoding="utf-8")
+        self.assertIn("error: a", summary)
+        self.assertNotIn("\x00", summary)
+        self.assertEqual(completed.stderr, "error: a\x00b")
+
+    def test_group_retirement_failure_is_not_a_timeout(self) -> None:
+        unverified = process_group.GroupUnverified("still live")
+        with (
+            patch.object(process_group, "run_group", side_effect=unverified),
+            self.assertRaises(process_group.GroupUnverified) as caught,
+        ):
+            CommandRunner().run(
+                ("probe",),
+                timeout_seconds=TEST_COMMAND_BOUND_SECONDS,
+                capture_output=True,
+            )
+        self.assertIs(caught.exception, unverified)
+
     def test_timeout_preserves_partial_output_and_returns_boundedly(self) -> None:
         runner = CommandRunner()
         with tempfile.TemporaryDirectory() as temporary:

@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections import deque
 from contextlib import ExitStack
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -217,7 +217,13 @@ def _failure_leaves(error: BaseException) -> Iterator[BaseException]:
 
 
 def exception_details(error: BaseException) -> list[str]:
-    return [_failure_detail(leaf) for leaf in _failure_leaves(error)]
+    details: list[str] = []
+    for leaf in _failure_leaves(error):
+        details.append(_failure_detail(leaf))
+        for note in getattr(leaf, "__notes__", ()):
+            if isinstance(note, str) and note.startswith("Could not write "):
+                details.append(_bounded_console_line(ascii(note)[1:-1]))
+    return details
 
 
 def _failure_detail(error: BaseException) -> str:
@@ -362,10 +368,25 @@ def failure_headline(completed: CommandResult) -> str:
     return f"command exited with status {completed.returncode}"
 
 
+def record_failure(
+    label: str,
+    completed: CommandResult,
+    error: BaseException,
+    record: Callable[[str, CommandResult], None],
+) -> None:
+    """Keep the original failure even if either diagnostic sink is unavailable."""
+    for sink, write in (("CI log", record), ("failure report", report_failure)):
+        try:
+            write(label, completed)
+        except (OSError, ValueError) as failure:
+            error.add_note(f"Could not write {sink}: {type(failure).__name__}")
+
+
 def report_failure(label: str, completed: CommandResult) -> None:
     console_stdout, console_stderr = console_output(label, completed)
     excerpt = "".join((console_stdout, console_stderr)).strip()
-    headline = failure_headline(completed)
+    excerpt = excerpt.replace("\x00", "\ufffd")
+    headline = failure_headline(completed).replace("\x00", "\ufffd")
     reporting.error(label, headline)
     reporting.excerpt(f"=== {label} FAILED (exit {completed.returncode}) ===")
     reporting.excerpt(excerpt)

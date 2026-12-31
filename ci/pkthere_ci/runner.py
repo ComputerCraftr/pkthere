@@ -45,7 +45,7 @@ from ci.pkthere_ci.command_runner import (
     CommandTimeoutError,
     console_output,
     exception_details,
-    report_failure,
+    record_failure,
 )
 from ci.pkthere_ci.evidence_types import ArtifactIdentity
 from ci.pkthere_ci.macos_profile import (
@@ -952,19 +952,19 @@ class TestRunner:
                     windows_restricted=windows_restricted,
                 )
             except CommandTimeoutError as error:
-                self._record(label, error.result)
-                report_failure(label, error.result)
+                record_failure(label, error.result, error, self._record)
                 raise
-            self._record(label, completed)
-        if completed.returncode != 0:
-            report_failure(label, completed)
-            raise subprocess.CalledProcessError(
-                completed.returncode,
-                completed.argv,
-                output=completed.stdout,
-                stderr=completed.stderr,
-            )
-        return completed
+            if completed.returncode == 0:
+                self._record(label, completed)
+                return completed
+        failure = subprocess.CalledProcessError(
+            completed.returncode,
+            completed.argv,
+            output=completed.stdout,
+            stderr=completed.stderr,
+        )
+        record_failure(label, completed, failure, self._record)
+        raise failure
 
     def _record(self, label: str, completed: CommandResult) -> None:
         rendered = (
