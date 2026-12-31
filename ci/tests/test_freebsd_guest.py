@@ -7,6 +7,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -25,7 +26,7 @@ class GuestCacheTests(unittest.TestCase):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root = self.base / "source"
         (self.root / ".git").mkdir(parents=True)
-        (self.root / ".git/pkthere-release").write_text("14.4")
+        (self.root / ".git/pkthere-release").write_text("14.5")
         (self.root / ".git/pkthere-scope").write_text("main")
         lock = self.root / "Cargo.lock"
         lock.write_text(
@@ -36,9 +37,9 @@ class GuestCacheTests(unittest.TestCase):
         )
         (self.root / ".cargo").mkdir()
         (self.root / ".cargo/config.toml").touch()
-        identity = GuestIdentity(
+        self.identity = GuestIdentity(
             "FreeBSD",
-            "14.4-RELEASE-p1",
+            "14.5-RELEASE-p1",
             "amd64",
             "x86_64-unknown-freebsd",
             "rustc",
@@ -51,7 +52,9 @@ class GuestCacheTests(unittest.TestCase):
         )
         self.enterContext(patch.object(freebsd_guest, "ensure_guest_account"))
         self.enterContext(
-            patch.object(guest_cache_session, "observe_guest", return_value=identity)
+            patch.object(
+                guest_cache_session, "observe_guest", return_value=self.identity
+            )
         )
         self.enterContext(patch.object(guest_transport, "verify_staged_source"))
         self.enterContext(patch.object(freebsd_guest, "inputs", return_value="0" * 64))
@@ -60,7 +63,7 @@ class GuestCacheTests(unittest.TestCase):
 
     def collect(self) -> None:
         with freebsd_guest.guest_build(
-            self.root, Mock(), "14.4", cache_hit=False
+            self.root, Mock(), "14.5", cache_hit=False
         ) as env:
             archive = Path(env["CARGO_HOME"]).parent / ARCHIVE
             archive.parent.mkdir(parents=True)
@@ -73,7 +76,7 @@ class GuestCacheTests(unittest.TestCase):
 
     def verify(self, key: str) -> None:
         guest_cache_session.verify_copyback(
-            freebsd_transport.platform("14.4"),
+            freebsd_transport.platform("14.5"),
             self.root / "Cargo.lock",
             self.exchange,
             scope="main",
@@ -94,7 +97,7 @@ class GuestCacheTests(unittest.TestCase):
         (self.base / "build").rename(self.base / "previous")
         self.exchange.rename(self.base / "incoming")
         with freebsd_guest.guest_build(
-            self.root, Mock(), "14.4", cache_hit=True
+            self.root, Mock(), "14.5", cache_hit=True
         ) as warm:
             cargo = Path(warm["CARGO_HOME"])
             self.assertEqual((cargo.parent / ARCHIVE).read_bytes(), b"locked")
@@ -109,20 +112,36 @@ class GuestCacheTests(unittest.TestCase):
         (self.exchange / ARCHIVE).write_bytes(b"wrong!")
         with self.assertRaisesRegex(ValueError, "cache file mismatch"):
             self.verify(self.key)
-        with self.assertRaisesRegex(ValueError, "guest release changed"):
-            with freebsd_guest.guest_build(self.root, Mock(), "15.1", cache_hit=True):
-                self.fail("mismatched release reached suite")
+        with (
+            self.assertRaisesRegex(ValueError, "guest release changed"),
+            freebsd_guest.guest_build(self.root, Mock(), "15.1", cache_hit=True),
+        ):
+            self.fail("mismatched release reached suite")
+
+    def test_previous_minor_guest_cannot_restore_the_staged_cache(self) -> None:
+        self.collect()
+        self.exchange.rename(self.base / "incoming")
+        (self.base / "build").rename(self.base / "previous")
+        previous = replace(self.identity, release="14.4-RELEASE-p1")
+        with (
+            patch.object(guest_cache_session, "observe_guest", return_value=previous),
+            self.assertRaisesRegex(ValueError, "guest identity mismatch"),
+            freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=True),
+        ):
+            self.fail("previous minor release reached suite")
 
     def test_failed_suite_keeps_diagnostics_and_cannot_publish(self) -> None:
         result = self.root / "result.json"
         runner = TestRunner(self.root / "test.log")
-        with freebsd_guest.guest_build(
-            self.root, runner.runner, "14.4", cache_hit=False
-        ):
-            with patch.object(
+        with (
+            freebsd_guest.guest_build(
+                self.root, runner.runner, "14.5", cache_hit=False
+            ),
+            patch.object(
                 runner, "platform_ci", side_effect=RuntimeError("suite failed")
-            ):
-                self.assertFalse(runner.platform_ci_vm(result))
+            ),
+        ):
+            self.assertFalse(runner.platform_ci_vm(result))
         with self.assertRaisesRegex(ValueError, "missing successful"):
             freebsd_guest.cache_command(self.root, "stage-cache")
         self.assertFalse(self.exchange.exists())
@@ -151,9 +170,11 @@ class GuestCacheTests(unittest.TestCase):
             runner.verify_platform_ci_result(result)
 
     def test_missing_host_restore_is_not_a_cold_start(self) -> None:
-        with self.assertRaisesRegex(ValueError, "disagrees"):
-            with freebsd_guest.guest_build(self.root, Mock(), "14.4", cache_hit=True):
-                self.fail("missing cache reached suite")
+        with (
+            self.assertRaisesRegex(ValueError, "disagrees"),
+            freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=True),
+        ):
+            self.fail("missing cache reached suite")
 
 
 class HostBoundaryTests(unittest.TestCase):
@@ -191,7 +212,7 @@ class HostBoundaryTests(unittest.TestCase):
     def test_guest_interruption_remains_primary_when_copy_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runner = Mock()
-            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.4")
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.5")
             interrupted = SystemExit(143)
             runner.run.side_effect = [interrupted, RuntimeError("copy refused")]
             with self.assertRaises(SystemExit) as failed:
@@ -214,7 +235,7 @@ class HostBoundaryTests(unittest.TestCase):
             patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request"),
         ):
             runner = Mock()
-            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.4")
+            host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "14.5")
             with self.assertRaisesRegex(ValueError, "cold main"):
                 host.collect("key", "digest")
             runner.run.assert_not_called()

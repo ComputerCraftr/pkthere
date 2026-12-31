@@ -400,7 +400,7 @@ fn assert_freebsd_workflow(workflow: &Value) {
         .iter()
         .map(|release| release.as_str().expect("quoted FreeBSD release"))
         .collect::<Vec<_>>();
-    assert_eq!(releases, ["14.4", "15.1"]);
+    assert_eq!(releases, ["14.5", "15.1"]);
 
     assert!(freebsd.get("env").is_none());
     let restore = named_step(workflow, "freebsd", "Restore FreeBSD Cargo cache");
