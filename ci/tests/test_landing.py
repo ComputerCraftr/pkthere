@@ -1,5 +1,6 @@
 """Inert receipt controls. No hosted writes or test execution."""
 
+import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -66,7 +67,7 @@ class LandingTests(TestCase):
             "success",
             42,
             self.identity.revision,
-            self.selected.plan.plan_sha256,
+            self.selected.plan_for(42, 2).plan_sha256,
             sha256(evidence).hexdigest(),
             evidence,
         )
@@ -196,6 +197,19 @@ class LandingTests(TestCase):
         with self.assertRaisesRegex(ValueError, "reused"):
             self.decide()
 
+    def test_independent_execution_cannot_replay_a_prior_attempt(self) -> None:
+        for run_id, attempt in ((42, 1), (41, 2)):
+            prior = json.loads(selection_bytes(self.selected, run_id, attempt))
+            receipt = replace(
+                self.execution.receipt, plan_sha256=prior["plan"]["plan_sha256"]
+            )
+            self.execution = replace(self.execution, receipt=receipt)
+            with (
+                self.subTest(run=run_id, attempt=attempt),
+                self.assertRaises(ValueError),
+            ):
+                self.decide()
+
     def test_prior_revision_with_same_test_names_cannot_substitute(self) -> None:
         prior = replace(self.identity, revision="a" * 40)
         self.execution = replace(
@@ -296,7 +310,9 @@ class LandingTests(TestCase):
             self.selected, workflow=_WORKFLOW.replace(b"echo plan", b"echo forged")
         )
         self.assertEqual(other.targets, self.selected.targets)
-        self.assertNotEqual(other.plan.plan_sha256, self.selected.plan.plan_sha256)
+        self.assertNotEqual(
+            other.plan_for(42, 2).plan_sha256, self.selected.plan_for(42, 2).plan_sha256
+        )
         data = selection_bytes(other, 42, 2)
         self.selection = replace(
             self.selection, evidence=data, evidence_sha256=sha256(data).hexdigest()

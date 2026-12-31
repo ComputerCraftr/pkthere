@@ -54,7 +54,7 @@ def assess_attempt(
     resolve: Callable[[TargetReceipt, Lane], Execution],
 ) -> Landing:
     """Require a real selection receipt and every expanded job of one attempt."""
-    plan = selected.plan
+    plan = selected.plan_for(run.run_id, attempt)
     targets = selected.targets
     if selection.evidence != selection_bytes(selected, run.run_id, attempt):
         raise ValueError(
@@ -65,8 +65,8 @@ def assess_attempt(
         for lane in lanes.values()
     ):
         raise ValueError("lane differs from authenticated tree or tooling pin")
-    if type(attempt) is not int or attempt <= 0 or plan.mode != "full":
-        raise ValueError("expected a positive attempt and full workflow plan")
+    if plan.mode != "full":
+        raise ValueError("expected a full workflow plan")
     if (
         targets.pop("selection", ()) != (selection.target,)
         or selection.job != "selection"

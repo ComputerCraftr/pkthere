@@ -32,8 +32,14 @@ class WorkflowSelection:
     def targets(self) -> dict[str, tuple[str, ...]]:
         return dict(self._matrix)
 
-    @cached_property
-    def plan(self) -> SelectedPlan:
+    def plan_for(self, run_id: int, attempt: int) -> SelectedPlan:
+        """Bind every execution receipt to one hosted selection, including retries."""
+        if (
+            type(run_id) is not int
+            or type(attempt) is not int
+            or min(run_id, attempt) < 1
+        ):
+            raise ValueError("invalid selection run")
         targets = self.targets
         if targets.get("selection") != ("selection",) or len(targets) < 2:
             raise ValueError("missing independent selection job or empty matrix")
@@ -44,7 +50,9 @@ class WorkflowSelection:
         )
         body = json.dumps(
             {
-                "schema": "pkthere-workflow-selection-v1",
+                "schema": "pkthere-workflow-selection-v2",
+                "run_id": run_id,
+                "attempt": attempt,
                 "revision": self.revision,
                 "tree": self.tree,
                 "links": self.links,
@@ -89,14 +97,12 @@ def select_workflow(root: Path, revision: str, expected_pin: str) -> WorkflowSel
 
 def selection_bytes(selected: WorkflowSelection, run_id: int, attempt: int) -> bytes:
     """Deterministic bytes for comparison with the independent job artifact."""
-    if type(run_id) is not int or type(attempt) is not int or min(run_id, attempt) < 1:
-        raise ValueError("invalid selection run")
     return json.dumps(
         {
-            "schema": "pkthere-selection-v1",
+            "schema": "pkthere-selection-v2",
             "run_id": run_id,
             "attempt": attempt,
-            "plan": asdict(selected.plan),
+            "plan": asdict(selected.plan_for(run_id, attempt)),
             "tree": selected.tree,
             "links": selected.links,
             "workflow": sha256(selected.workflow).hexdigest(),
