@@ -8,8 +8,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
+from verified_tooling.ci_plan.landing import attempt_bound_plan
 from verified_tooling.ci_plan.matrix_targets import workflow_targets
-from verified_tooling.ci_plan.verdict import JobSpec, SelectedPlan, selected_plan
+from verified_tooling.ci_plan.verdict import JobSpec, SelectedPlan
 from verified_tooling.git_support.checkout import git_bytes, require_clean
 from verified_tooling.git_support.workflow_preflight import workflow_document
 from verified_tooling.source_ast.git_inventory import snapshot_git
@@ -34,12 +35,6 @@ class WorkflowSelection:
 
     def plan_for(self, run_id: int, attempt: int) -> SelectedPlan:
         """Bind every execution receipt to one hosted selection, including retries."""
-        if (
-            type(run_id) is not int
-            or type(attempt) is not int
-            or min(run_id, attempt) < 1
-        ):
-            raise ValueError("invalid selection run")
         targets = self.targets
         if targets.get("selection") != ("selection",) or len(targets) < 2:
             raise ValueError("missing independent selection job or empty matrix")
@@ -48,23 +43,15 @@ class WorkflowSelection:
             JobSpec(name, "selection" if name == "selection" else "platform")
             for name in sorted(targets)
         )
-        body = json.dumps(
-            {
-                "schema": "pkthere-workflow-selection-v2",
-                "run_id": run_id,
-                "attempt": attempt,
-                "revision": self.revision,
-                "tree": self.tree,
-                "links": self.links,
-                "workflow": sha256(self.workflow).hexdigest(),
-                "targets": targets,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-        return selected_plan(
+        return attempt_bound_plan(
+            schema="pkthere-workflow-selection-v2",
             revision=self.revision,
-            plan_sha256=sha256(body).hexdigest(),
+            tree=self.tree,
+            links=self.links,
+            workflow=self.workflow,
+            targets=targets,
+            run_id=run_id,
+            attempt=attempt,
             mode="full",
             jobs=jobs,
         )
