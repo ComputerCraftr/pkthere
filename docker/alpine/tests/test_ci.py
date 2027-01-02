@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,31 @@ from ci.pkthere_ci.timing import (
 )
 from docker.alpine.ci import Orchestrator
 
+CONTAINER_ID = "a" * 64
+
+
+def inspection(service: str, status: int = 0, project: str = "pkthere-test") -> str:
+    return json.dumps(
+        [
+            {
+                "Id": CONTAINER_ID,
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": project,
+                        "com.docker.compose.service": service,
+                    }
+                },
+                "State": {
+                    "Status": "exited",
+                    "Running": False,
+                    "ExitCode": status,
+                    "OOMKilled": False,
+                    "Error": "",
+                },
+            }
+        ]
+    )
+
 
 class FakeRunner(CommandRunner):
     def __init__(
@@ -24,6 +50,8 @@ class FakeRunner(CommandRunner):
         fail_when_arguments_contain: str | None = None,
         failure: BaseException | None = None,
         service_logs: str = "",
+        inspect_output: str | None = None,
+        wait_output: str | None = None,
     ) -> None:
         self.commands: list[list[str]] = []
         self.timeouts: list[float] = []
@@ -31,6 +59,9 @@ class FakeRunner(CommandRunner):
         self.fail_when_arguments_contain = fail_when_arguments_contain
         self.failure = failure
         self.service_logs = service_logs
+        self.inspect_output = inspect_output
+        self.wait_output = wait_output
+        self.service = ""
 
     def run(
         self,
@@ -55,11 +86,19 @@ class FakeRunner(CommandRunner):
                 raise self.failure
             raise RuntimeError(f"forced {self.fail_when_arguments_contain} failure")
         if rendered[:2] == ["docker", "wait"]:
-            stdout = f"{self.verdict}\n"
+            stdout = (
+                f"{self.verdict}\n" if self.wait_output is None else self.wait_output
+            )
         elif "ps" in rendered and "-q" in rendered:
-            stdout = "container-id\n"
+            if "--no-trunc" in rendered:
+                self.service = rendered[-1]
+            stdout = CONTAINER_ID + "\n"
         elif rendered[:2] == ["docker", "inspect"]:
-            stdout = "[]\n"
+            stdout = (
+                inspection(self.service, self.verdict)
+                if self.inspect_output is None
+                else self.inspect_output
+            )
         elif "logs" in rendered:
             stdout = self.service_logs
         else:
@@ -116,6 +155,60 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertLess(logs_at, teardown_at)
 
+    def test_zero_wait_requires_matching_terminal_inspection(self) -> None:
+        for data in (
+            "[]",
+            "invalid JSON",
+            inspection("driver").replace(CONTAINER_ID, "b" * 64),
+            inspection("reality"),
+            inspection("driver", project="another-project"),
+            inspection("driver", status=7),
+        ):
+            runner = FakeRunner(inspect_output=data)
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                orchestrator = Orchestrator(
+                    root, runner=runner, project_name="pkthere-test"
+                )
+                with (
+                    patch.object(orchestrator, "_require_artifacts") as artifacts,
+                    self.assertRaises(ValueError),
+                ):
+                    orchestrator.topology()
+                artifacts.assert_not_called()
+                self.assertEqual(
+                    (root / "topology-container-inspect.json").read_text(
+                        encoding="utf-8"
+                    ),
+                    data,
+                )
+                self.assertIn("down", runner.commands[-1])
+
+    def test_wait_text_is_validated_before_accepting_zero(self) -> None:
+        runner = FakeRunner(wait_output="+0\n")
+        with tempfile.TemporaryDirectory() as directory:
+            orchestrator = Orchestrator(
+                Path(directory), runner=runner, project_name="pkthere-test"
+            )
+            with self.assertRaises(ValueError):
+                orchestrator.topology()
+        self.assertIn("down", runner.commands[-1])
+
+    def test_inspection_failure_preserves_nonzero_wait(self) -> None:
+        runner = FakeRunner(verdict=7, fail_when_arguments_contain="inspect")
+        with tempfile.TemporaryDirectory() as directory:
+            orchestrator = Orchestrator(
+                Path(directory), runner=runner, project_name="pkthere-test"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "authoritative status 7"
+            ) as raised:
+                orchestrator.topology()
+        self.assertTrue(
+            any("forced inspect failure" in n for n in raised.exception.__notes__)
+        )
+        self.assertIn("down", runner.commands[-1])
+
     def test_collection_failure_still_tears_down(self) -> None:
         runner = FakeRunner(fail_when_arguments_contain="logs")
         with tempfile.TemporaryDirectory() as directory:
@@ -136,10 +229,12 @@ class OrchestratorTests(unittest.TestCase):
                 orchestrator.timeout()
         compose_ps = next(command for command in runner.commands if "ps" in command)
         self.assertIn("timeout-driver", compose_ps)
+        self.assertIn("--no-trunc", compose_ps)
+        self.assertIn("-a", compose_ps)
         docker_wait = next(
             command for command in runner.commands if command[:2] == ["docker", "wait"]
         )
-        self.assertEqual(docker_wait[-1], "container-id")
+        self.assertEqual(docker_wait[-1], CONTAINER_ID)
 
     def test_reality_profile_has_room_for_measured_suites_but_other_profiles_do_not(
         self,

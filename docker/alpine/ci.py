@@ -22,11 +22,20 @@ from ci.pkthere_ci.timing import (
     DOCKER_REALITY_PROFILE_TIMEOUT_SECONDS,
     DOCKER_TEARDOWN_TIMEOUT_SECONDS,
 )
+from verified_tooling.process.container_lifecycle import verify_terminal
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "compose.yaml"
 ENV_FILE = ROOT / "docker/alpine/topology.env"
 FAILURE_LOG_TAIL_LINES = 200
+_PROFILE_ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    subprocess.SubprocessError,
+    KeyboardInterrupt,
+    SystemExit,
+)
 
 
 class Orchestrator:
@@ -107,7 +116,7 @@ class Orchestrator:
         try:
             self.compose(["--profile", profile, "up", "-d", "--no-build"])
             container_id = self.compose(
-                ["--profile", profile, "ps", "-q", verdict_service],
+                ["--profile", profile, "ps", "-a", "-q", "--no-trunc", verdict_service],
                 capture=True,
             ).stdout.strip()
             if not container_id:
@@ -124,39 +133,29 @@ class Orchestrator:
                 capture_output=True,
             )
             exit_code = int(waited.stdout.strip())
-            inspection = self.runner.run(
-                ["docker", "inspect", container_id],
-                timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-                cwd=ROOT,
-                env=self.environment,
-                capture_output=True,
-            )
-            (self.artifact_dir / f"{profile}-container-inspect.json").write_text(
-                inspection.stdout, encoding="utf-8"
-            )
             if exit_code != 0:
-                raise RuntimeError(
+                primary = RuntimeError(
                     f"{verdict_service} exited with authoritative status {exit_code}"
                 )
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            subprocess.SubprocessError,
-            KeyboardInterrupt,
-            SystemExit,
-        ) as primary_error:
-            primary = primary_error
+            inspected = self._record_inspection(profile, container_id)
+            if exit_code == 0:
+                verify_terminal(
+                    container_id,
+                    {
+                        "com.docker.compose.project": self.project_name,
+                        "com.docker.compose.service": verdict_service,
+                    },
+                    inspected,
+                    waited.stdout,
+                )
+        except _PROFILE_ERRORS as error:
+            if primary is None:
+                primary = error
+            else:
+                secondary.append(("container inspection", error))
         try:
             self._collect(profile)
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            subprocess.SubprocessError,
-            KeyboardInterrupt,
-            SystemExit,
-        ) as collection_error:
+        except _PROFILE_ERRORS as collection_error:
             secondary.append(("artifact collection", collection_error))
         if primary is not None:
             try:
@@ -165,13 +164,7 @@ class Orchestrator:
                 secondary.append(("failure log rendering", log_error))
         try:
             self._teardown()
-        except (
-            OSError,
-            RuntimeError,
-            subprocess.SubprocessError,
-            KeyboardInterrupt,
-            SystemExit,
-        ) as teardown_error:
+        except _PROFILE_ERRORS as teardown_error:
             secondary.append(("teardown", teardown_error))
 
         if primary is None and secondary:
@@ -180,6 +173,19 @@ class Orchestrator:
             for label, secondary_error in secondary:
                 primary.add_note(f"secondary {label} failure: {secondary_error}")
             raise primary
+
+    def _record_inspection(self, profile: str, container_id: str) -> str:
+        inspection = self.runner.run(
+            ["docker", "inspect", container_id],
+            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
+            cwd=ROOT,
+            env=self.environment,
+            capture_output=True,
+        )
+        (self.artifact_dir / f"{profile}-container-inspect.json").write_text(
+            inspection.stdout, encoding="utf-8"
+        )
+        return inspection.stdout
 
     def _print_failure_log_tail(self, profile: str) -> None:
         for stream in ("out", "err"):
