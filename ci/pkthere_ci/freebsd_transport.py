@@ -90,8 +90,7 @@ class FreeBSDHost:
         append_action_file("GITHUB_OUTPUT", f"digest={digest}")
 
     def execute(self, hit: bool) -> None:
-        if self.cache.is_symlink() or self.cache.exists() != hit:
-            raise ValueError("FreeBSD cache restore disagrees with host")
+        guest_cache_session.verify_incoming(self.cache, cache_hit=hit)
         if hit:
             guest_transport.send_cache(TRANSPORT, str(self.cache), self.run)
         stem = f".artifacts/freebsd-{self.row.release}"

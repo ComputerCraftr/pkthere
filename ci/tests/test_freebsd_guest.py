@@ -257,7 +257,7 @@ class GuestCacheTests(unittest.TestCase):
 
     def test_missing_host_restore_is_not_a_cold_start(self) -> None:
         with (
-            self.assertRaisesRegex(ValueError, "disagrees"),
+            self.assertRaisesRegex(ValueError, "missing guest cache directory"),
             freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=True),
         ):
             self.fail("missing cache reached suite")
@@ -269,9 +269,14 @@ class HostBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             runner = Mock()
             host = freebsd_transport.FreeBSDHost(Path(tmp), runner, "15.1")
-            with self.assertRaisesRegex(ValueError, "disagrees"):
+            with self.assertRaisesRegex(ValueError, "missing guest cache directory"):
                 host.execute(True)
             runner.run.assert_not_called()
+            host.cache.touch()
+            with self.assertRaisesRegex(ValueError, "cache path disagrees"):
+                host.execute(True)
+            runner.run.assert_not_called()
+            host.cache.unlink()
             runner.run.side_effect = [RuntimeError("guest failed"), None]
             with self.assertRaisesRegex(RuntimeError, "guest failed"):
                 host.execute(False)

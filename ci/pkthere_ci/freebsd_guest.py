@@ -69,8 +69,7 @@ def guest_build(
     base = root.parent
     build = base / "build"
     incoming = base / "incoming"
-    if incoming.is_symlink() or incoming.exists() != cache_hit:
-        raise ValueError("FreeBSD cache restore disagrees with host")
+    guest_cache_session.verify_incoming(incoming, cache_hit=cache_hit)
     if cache_hit:
         transfer(root, "restore")
     else:
