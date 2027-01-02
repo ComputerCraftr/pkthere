@@ -11,9 +11,8 @@ const APPROVED_CI_ACTIONS: &[&str] = &[
     "actions/setup-node@v7",
     "actions/setup-python@v7",
     "actions/upload-artifact@v7",
-    "docker/build-push-action@v7",
-    "docker/setup-buildx-action@v4",
     "dtolnay/rust-toolchain@v1",
+    "./verified_tooling/.github/actions/container",
     "./verified_tooling/.github/actions/freebsd",
 ];
 
@@ -380,6 +379,44 @@ pub(super) fn assert_ci_workflow_has_executable_semantics() {
         &root.join("docker/alpine/Dockerfile"),
     ));
     assert!(!dockerfile.contains("PKTHERE_ALLOW_RAW_ICMP"));
+
+    let image = named_step(
+        &workflow,
+        "alpine-socket-reality",
+        "Build Alpine reality image",
+    );
+    assert_eq!(
+        image["uses"].as_str(),
+        Some("./verified_tooling/.github/actions/container")
+    );
+    assert_eq!(
+        active_steps(job(&workflow, "alpine-socket-reality"))
+            .filter(|step| {
+                step.get("uses").and_then(Value::as_str)
+                    == Some("./verified_tooling/.github/actions/container")
+            })
+            .count(),
+        1
+    );
+    let build = image["with"]
+        .as_mapping()
+        .expect("shared container build configuration");
+    assert_eq!(build.len(), 5);
+    for (key, expected) in [
+        ("mode", "build-only"),
+        ("dockerfile", "docker/alpine/Dockerfile"),
+        ("tag", "pkthere-alpine-reality"),
+        ("cache-scope", "alpine-reality-${{ env.CACHE_SCOPE }}"),
+        (
+            "cache-write",
+            "${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}",
+        ),
+    ] {
+        assert_eq!(
+            build.get(Value::from(key)).and_then(Value::as_str),
+            Some(expected)
+        );
+    }
 
     assert_freebsd_workflow(&workflow);
 }

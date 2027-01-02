@@ -395,20 +395,14 @@ jobs:
           python -m ci.pkthere_ci alpine-build
           --log docker-artifacts/alpine-build.log
 
-      - uses: docker/setup-buildx-action@v4
-
       - name: Build Alpine reality image
-        uses: docker/build-push-action@v7
+        uses: ./verified_tooling/.github/actions/container
         with:
-          context: .
-          file: docker/alpine/Dockerfile
-          load: true
-          network: host
-          tags: pkthere-alpine-reality
-          cache-from: type=gha,scope=alpine-reality-${{ env.CACHE_SCOPE }}
-          cache-to: >-
-            ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere'
-            && format('type=gha,mode=max,scope=alpine-reality-{0}', env.CACHE_SCOPE) || '' }}
+          mode: build-only
+          dockerfile: docker/alpine/Dockerfile
+          tag: pkthere-alpine-reality
+          cache-scope: alpine-reality-${{ env.CACHE_SCOPE }}
+          cache-write: ${{ github.event_name == 'push' && github.repository == 'ComputerCraftr/pkthere' }}
 
       - name: Run privileged Alpine profiles
         run: >-
