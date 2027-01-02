@@ -18,9 +18,13 @@ from .freebsd_transport import LINKS, PIN, inputs, platform
 from .timing import DOCKER_CONTROL_TIMEOUT_SECONDS
 
 
-def ensure_guest_account(runner: CommandRunner) -> None:
+def _require_root_guest() -> None:
     if not sys.platform.startswith("freebsd") or os.geteuid() != 0:
         raise RuntimeError("platform-ci-vm requires the FreeBSD root guest")
+
+
+def ensure_guest_account(runner: CommandRunner) -> None:
+    _require_root_guest()
     accounts = importlib.import_module("pwd")
     try:
         accounts.getpwnam("pkthere-ci")
@@ -72,7 +76,7 @@ def cache_command(root: Path, action: str) -> None:
 def guest_build(
     root: Path, runner: CommandRunner, release: str, *, cache_hit: bool
 ) -> Generator[dict[str, str], None, None]:
-    ensure_guest_account(runner)
+    _require_root_guest()
     if (root / ".git/pkthere-release").read_text(encoding="ascii") != release:
         raise ValueError("guest release changed")
     base = root.parent
@@ -88,6 +92,7 @@ def guest_build(
         (build / "cargo").mkdir()
     # The unprivileged test user needs traversal to executables only.
     (build / "cargo").chmod(0o700)
+    ensure_guest_account(runner)
     build.chmod(0o711)
     base.chmod(0o711)
     try:

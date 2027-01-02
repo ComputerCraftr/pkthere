@@ -50,7 +50,12 @@ class GuestCacheTests(unittest.TestCase):
             "0" * 64,
             lock_digest(lock),
         )
-        self.enterContext(patch.object(freebsd_guest, "ensure_guest_account"))
+        self.enterContext(patch.object(freebsd_guest, "sys", platform="freebsd14"))
+        self.guest_os = self.enterContext(patch.object(freebsd_guest, "os"))
+        self.guest_os.geteuid.return_value = 0
+        self.account = self.enterContext(
+            patch.object(freebsd_guest, "ensure_guest_account")
+        )
         self.enterContext(
             patch.object(
                 guest_cache_session, "observe_guest", return_value=self.identity
@@ -87,6 +92,8 @@ class GuestCacheTests(unittest.TestCase):
 
     def test_cold_then_warm_never_transfers_executables_or_cargo_config(self) -> None:
         self.collect()
+        self.account.assert_called_once()
+        self.account.reset_mock()
         self.assertFalse((self.exchange / "target").exists())
         self.verify(self.key)
         config = self.exchange / "cargo/config.toml"
@@ -99,6 +106,7 @@ class GuestCacheTests(unittest.TestCase):
         with freebsd_guest.guest_build(
             self.root, Mock(), "14.5", cache_hit=True
         ) as warm:
+            self.account.assert_called_once()
             cargo = Path(warm["CARGO_HOME"])
             self.assertEqual((cargo.parent / ARCHIVE).read_bytes(), b"locked")
             self.assertFalse((cargo / "config.toml").exists())
@@ -107,6 +115,7 @@ class GuestCacheTests(unittest.TestCase):
 
     def test_mismatched_guest_or_tampered_archive_fails_before_build(self) -> None:
         self.collect()
+        self.account.reset_mock()
         with self.assertRaisesRegex(ValueError, "staged key"):
             self.verify(self.key + "stale")
         (self.exchange / ARCHIVE).write_bytes(b"wrong!")
@@ -117,9 +126,11 @@ class GuestCacheTests(unittest.TestCase):
             freebsd_guest.guest_build(self.root, Mock(), "15.1", cache_hit=True),
         ):
             self.fail("mismatched release reached suite")
+        self.account.assert_not_called()
 
     def test_previous_minor_guest_cannot_restore_the_staged_cache(self) -> None:
         self.collect()
+        self.account.reset_mock()
         self.exchange.rename(self.base / "incoming")
         (self.base / "build").rename(self.base / "previous")
         previous = replace(self.identity, release="14.4-RELEASE-p1")
@@ -129,6 +140,7 @@ class GuestCacheTests(unittest.TestCase):
             freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=True),
         ):
             self.fail("previous minor release reached suite")
+        self.account.assert_not_called()
 
     def test_failed_suite_keeps_diagnostics_and_cannot_publish(self) -> None:
         result = self.root / "result.json"
@@ -169,12 +181,48 @@ class GuestCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing harness"):
             runner.verify_platform_ci_result(result)
 
+    def test_account_setup_failure_keeps_the_guest_workspace_private(self) -> None:
+        self.base.chmod(0o700)
+        self.account.side_effect = RuntimeError("account rejected")
+        with (
+            self.assertRaisesRegex(RuntimeError, "account rejected"),
+            freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=False),
+        ):
+            self.fail("rejected guest account reached suite")
+        self.account.assert_called_once()
+        self.assertEqual(self.base.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.base / "build/cargo").stat().st_mode & 0o777, 0o700)
+
+    def test_nonroot_guest_fails_before_staging_or_account_setup(self) -> None:
+        self.guest_os.geteuid.return_value = 1001
+        with (
+            patch.object(guest_transport, "verify_staged_source") as verify,
+            self.assertRaisesRegex(RuntimeError, "FreeBSD root guest"),
+            freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=False),
+        ):
+            self.fail("nonroot guest reached suite")
+        verify.assert_not_called()
+        self.account.assert_not_called()
+        self.assertFalse((self.base / "build").exists())
+
+    def test_unverified_source_cannot_trigger_guest_account_setup(self) -> None:
+        with (
+            patch.object(
+                guest_transport, "verify_staged_source", side_effect=ValueError("stale")
+            ),
+            self.assertRaisesRegex(ValueError, "stale"),
+            freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=False),
+        ):
+            self.fail("unverified guest reached suite")
+        self.account.assert_not_called()
+
     def test_missing_host_restore_is_not_a_cold_start(self) -> None:
         with (
             self.assertRaisesRegex(ValueError, "disagrees"),
             freebsd_guest.guest_build(self.root, Mock(), "14.5", cache_hit=True),
         ):
             self.fail("missing cache reached suite")
+        self.account.assert_not_called()
 
 
 class HostBoundaryTests(unittest.TestCase):
