@@ -7,14 +7,19 @@ import json
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ci.pkthere_ci import freebsd_guest, freebsd_transport
+from ci.pkthere_ci.command_runner import CommandResult
+from ci.pkthere_ci.platform_selection import NativePlatform
 from ci.pkthere_ci.runner import TestRunner
+from ci.pkthere_ci.timing import DOCKER_CONTROL_TIMEOUT_SECONDS
 from verified_tooling.ci_plan import guest_cache_session, guest_transport
 from verified_tooling.ci_plan.guest_identity import GuestIdentity, lock_digest
+from verified_tooling.process.role_accounts import GuestRole
 
 ARCHIVE = Path(
     "cargo/registry/cache/index.crates.io-0123456789abcdef/example-1.0.0.crate"
@@ -54,7 +59,7 @@ class GuestCacheTests(unittest.TestCase):
         self.guest_os = self.enterContext(patch.object(freebsd_guest, "os"))
         self.guest_os.geteuid.return_value = 0
         self.account = self.enterContext(
-            patch.object(freebsd_guest, "ensure_guest_account")
+            patch.object(freebsd_guest, "create_guest", return_value=1001)
         )
         self.enterContext(
             patch.object(
@@ -107,6 +112,7 @@ class GuestCacheTests(unittest.TestCase):
             self.root, Mock(), "14.5", cache_hit=True
         ) as warm:
             self.account.assert_called_once()
+            self.assertEqual(warm["SUDO_UID"], "1001")
             cargo = Path(warm["CARGO_HOME"])
             self.assertEqual((cargo.parent / ARCHIVE).read_bytes(), b"locked")
             self.assertFalse((cargo / "config.toml").exists())
@@ -180,6 +186,39 @@ class GuestCacheTests(unittest.TestCase):
         self.assertIn("missing harness", log.read_text(encoding="utf-8"))
         with self.assertRaisesRegex(RuntimeError, "missing harness"):
             runner.verify_platform_ci_result(result)
+
+    def test_changed_guest_uid_stops_before_build(self) -> None:
+        commands = Mock()
+        commands.run.return_value = CommandResult(
+            ("id", "-u", "pkthere-ci"), 0, "1002\n", "", 0.1
+        )
+        runner = TestRunner(
+            self.root / "run.log", runner=commands, platform=NativePlatform.FREEBSD
+        )
+
+        def create(role: GuestRole, invoke: Callable[[tuple[str, ...]], object]) -> int:
+            self.assertIs(role, GuestRole.PKTHERE_CI)
+            invoke(("inert-fixture",))
+            return 1001
+
+        self.account.side_effect = create
+        with freebsd_guest.guest_build(
+            self.root, commands, "14.5", cache_hit=False
+        ) as guest:
+            runner.platform_environment.update(guest)
+        commands.run.assert_called_once_with(
+            ("inert-fixture",), timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS
+        )
+        commands.reset_mock()
+        with (
+            patch.object(runner, "_discover_workspace_tests") as discover,
+            self.assertRaisesRegex(RuntimeError, "guest UID changed"),
+        ):
+            runner.platform_ci(app_bin=self.root / "fixture")
+        commands.run.assert_called_once()
+        self.assertEqual(commands.run.call_args.args[0], ("id", "-u", "pkthere-ci"))
+        discover.assert_not_called()
+        self.assertEqual(runner.platform_environment["SUDO_UID"], "1001")
 
     def test_account_setup_failure_keeps_the_guest_workspace_private(self) -> None:
         self.base.chmod(0o700)

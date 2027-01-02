@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 import sys
 from collections.abc import Generator
@@ -12,6 +11,7 @@ from typing import Literal
 
 from verified_tooling.ci_plan import guest_cache_session, guest_transport
 from verified_tooling.ci_plan.platform_matrix import ArchiveReceipt
+from verified_tooling.process.role_accounts import GuestRole, create_guest
 
 from .command_runner import CommandRunner
 from .freebsd_transport import LINKS, PIN, inputs, platform
@@ -21,19 +21,6 @@ from .timing import DOCKER_CONTROL_TIMEOUT_SECONDS
 def _require_root_guest() -> None:
     if not sys.platform.startswith("freebsd") or os.geteuid() != 0:
         raise RuntimeError("platform-ci-vm requires the FreeBSD root guest")
-
-
-def ensure_guest_account(runner: CommandRunner) -> None:
-    _require_root_guest()
-    accounts = importlib.import_module("pwd")
-    try:
-        accounts.getpwnam("pkthere-ci")
-    except KeyError:
-        runner.run(
-            ("pw", "useradd", "pkthere-ci", "-m", "-s", "/bin/sh"),
-            timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
-        )
-        accounts.getpwnam("pkthere-ci")
 
 
 def transfer(
@@ -92,11 +79,15 @@ def guest_build(
         (build / "cargo").mkdir()
     # The unprivileged test user needs traversal to executables only.
     (build / "cargo").chmod(0o700)
-    ensure_guest_account(runner)
+    uid = create_guest(
+        GuestRole.PKTHERE_CI,
+        lambda argv: runner.run(argv, timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS),
+    )
     build.chmod(0o711)
     base.chmod(0o711)
     try:
         yield {
+            "SUDO_UID": str(uid),
             "CARGO_HOME": str(build / "cargo"),
             "CARGO_TARGET_DIR": str(build / "target"),
             "PKTHERE_AUTHORITY_TARGET_DIR": str(build / "authority-target"),

@@ -100,6 +100,7 @@ from verified_tooling.ci_plan.workspace import (
     verify_binary,
 )
 from verified_tooling.process import python_process, quality_bootstrap, reporting
+from verified_tooling.process.role_accounts import GuestRole
 
 ROOT = Path(__file__).resolve().parents[2]
 CI_PHASE_FAILURES = (
@@ -426,7 +427,7 @@ class TestRunner:
     def _configure_freebsd_privilege_drop(self) -> None:
         identity = self._run(
             "Resolve FreeBSD unprivileged CI identity",
-            ("id", "-u", "pkthere-ci"),
+            ("id", "-u", GuestRole.PKTHERE_CI.value),
             timeout_seconds=DOCKER_CONTROL_TIMEOUT_SECONDS,
         ).stdout.strip()
         try:
@@ -437,6 +438,8 @@ class TestRunner:
             ) from error
         if uid <= 0:
             raise RuntimeError("FreeBSD CI identity must be non-root")
+        if self.platform_environment.get("SUDO_UID", str(uid)) != str(uid):
+            raise RuntimeError("FreeBSD guest UID changed after validation")
         self.platform_environment["SUDO_UID"] = str(uid)
 
     def authority_audit(self) -> None:
@@ -821,7 +824,8 @@ class TestRunner:
         windows_restricted: bool = False,
     ) -> CommandResult:
         if self.platform is NativePlatform.FREEBSD:
-            command = ("su", "-m", "pkthere-ci", "-c", shlex.join(command))
+            role = GuestRole.PKTHERE_CI.value
+            command = ("su", "-m", role, "-c", shlex.join(command))
         elif os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
             raise RuntimeError(
                 "unprivileged reality cannot run under a root process without a platform adapter"
